@@ -5,7 +5,9 @@ export default defineConfig({
   description: 'Документация Stratum',
   lang: 'ru-RU',
   base: process.env.DOCS_BASE || '/',
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}stratum.svg` }]],
   themeConfig: {
+    logo: '/stratum.svg',
     nav: [{ text: 'Документация', link: '/guide/status' }, { text: 'Дорожная карта', link: '/roadmap' }],
     search: { provider: 'local' },
     outline: { label: 'На этой странице', level: [2, 3] },
