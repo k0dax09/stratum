@@ -42,7 +42,7 @@ ctl=core/bin/stratumctl
 python3 tools/measure-agent/measure_agent.py PID --seconds 30
 ```
 
-Подпишите железо, ОС, длительность, интервал опроса агента и вид задания. RSS здесь измерен в начале и конце интервала, а не как пик. Детали: [методика замера](../../tools/measure-agent/README.md).
+Подпишите железо, ОС, длительность, интервал опроса агента и вид задания. RSS здесь измерен в начале и конце интервала, а не как пик. Детали: [методика замера](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md).
 
 ## Проверка читабельного CLI
 
