@@ -1,8 +1,12 @@
 mod agent;
+#[path = "../modules/alt-packages/mod.rs"]
+mod alt_packages;
 mod api;
 mod contract;
 mod enrollment;
 mod external_module;
+mod host;
+mod inventory;
 mod transport;
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf};
@@ -33,6 +37,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 command.as_deref() == Some("agent-reissue"),
             )?;
         }
+        Some("os-release-check") => {
+            println!("{}", external_module::read_os_release()?);
+        }
         Some("agent-once" | "agent-run") => {
             let base = env::var("STRATUM_CORE_URL")?;
             let db = env::var("STRATUM_CORE_AGENT_DB")?;
@@ -52,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|agent-enroll|agent-reissue|agent-once|agent-run}"
+                "usage: stratum-core {server|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check}"
                     .into(),
             )
         }

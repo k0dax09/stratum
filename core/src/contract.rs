@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     DeviceLabel { label: String },
     OsRelease {},
+    Inventory {},
+    PackageCheck { package: String },
+    PackageListCheck { packages: Vec<String> },
+    PackageListInstall { packages: Vec<String> },
 }
 
 impl Action {
@@ -16,9 +20,32 @@ impl Action {
                     && label.len() <= 80
                     && !label.chars().any(char::is_control)
             }
-            Self::OsRelease {} => true,
+            Self::OsRelease {} | Self::Inventory {} => true,
+            Self::PackageCheck { package } => valid_package(package),
+            Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => {
+                !packages.is_empty()
+                    && packages.len() <= MAX_PACKAGES
+                    && packages.iter().all(|name| valid_package(name))
+                    && packages
+                        .iter()
+                        .enumerate()
+                        .all(|(index, name)| !packages[..index].contains(name))
+            }
         }
     }
+}
+
+pub const MAX_PACKAGES: usize = 8;
+
+pub fn valid_package(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

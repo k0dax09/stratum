@@ -956,3 +956,68 @@ async fn reissue_keeps_the_device_and_fences_old_credentials_and_attempts() {
     assert_eq!(replacements[0]["actor"], "agent/pc-a");
     assert!(!events.to_string().contains(invitation));
 }
+
+#[tokio::test]
+async fn guarded_dispatch_rejects_mismatched_group_and_replay_targets() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let path = "/v1/tasks";
+    let mut body = action("class-a", "guard test");
+    body["expected_devices"] = json!(["pc-a", "pc-b"]);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            path,
+            OPERATOR,
+            body.clone(),
+            Some("guard-test")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/tasks?group=class-a",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await,
+        (StatusCode::OK, json!([]))
+    );
+    body["expected_devices"] = json!(["pc-a"]);
+    let (created_status, created) = request(
+        &app,
+        "POST",
+        path,
+        OPERATOR,
+        body.clone(),
+        Some("guard-test"),
+    )
+    .await;
+    assert_eq!(created_status, StatusCode::CREATED);
+    assert_eq!(created["task_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            path,
+            OPERATOR,
+            body.clone(),
+            Some("guard-test")
+        )
+        .await,
+        (StatusCode::OK, created)
+    );
+    body["expected_devices"] = json!(["pc-b"]);
+    assert_eq!(
+        request(&app, "POST", path, OPERATOR, body, Some("guard-test"))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}

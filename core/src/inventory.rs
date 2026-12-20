@@ -1,0 +1,123 @@
+use crate::host::{os_field, read_text, system_command};
+use serde_json::{json, Value};
+
+#[path = "inventory_hardware.rs"]
+mod hardware;
+
+const DETAIL_LIMIT: usize = 1024;
+
+fn encode(value: Value) -> Result<String, &'static str> {
+    let detail = value.to_string();
+    if detail.len() > DETAIL_LIMIT {
+        return Err("inventory report exceeds size limit");
+    }
+    Ok(detail)
+}
+
+pub fn inventory() -> Result<String, &'static str> {
+    let os = read_text("/etc/os-release", 16384).map_err(|_| "cannot read os-release")?;
+    let os_id = os_field(&os, "ID").ok_or("os-release lacks a valid ID")?;
+    let memory = read_text("/proc/meminfo", 32768).map_err(|_| "cannot read memory information")?;
+    let memory_bytes = memory
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|line| {
+            let mut fields = line.split_whitespace();
+            let kb = fields.next()?.parse::<u64>().ok()?;
+            (fields.next()? == "kB").then_some(kb)
+        })
+        .and_then(|kb| kb.checked_mul(1024))
+        .ok_or("cannot parse total memory")?;
+    let cpu =
+        read_text("/proc/cpuinfo", 4 * 1024 * 1024).map_err(|_| "cannot read CPU information")?;
+    let cpu_model = cpu
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| matches!(name.trim(), "model name" | "Hardware"))
+        .map(|(_, value)| value.trim())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+        });
+    let cpu_count = cpu
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim() == "processor")
+        .count();
+    let cpu_count = if cpu_count == 0 {
+        std::thread::available_parallelism().map_or(1, usize::from)
+    } else {
+        cpu_count
+    };
+    let disk = system_command("/usr/bin/df", &["-B1", "--output=size,avail", "--", "/"])
+        .map_err(|_| "cannot query root filesystem")?;
+    if !disk.status.success() || !disk.stderr.is_empty() {
+        return Err("cannot query root filesystem");
+    }
+    let mut fields = std::str::from_utf8(&disk.stdout)
+        .ok()
+        .and_then(|text| text.lines().nth(1))
+        .ok_or("cannot parse root filesystem size")?
+        .split_whitespace();
+    let size = |field: Option<&str>| {
+        field
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or("cannot parse root filesystem size")
+    };
+    let summary = json!({
+        "distribution": os_id,
+        "version": os_field(&os, "VERSION_ID"),
+        "architecture": std::env::consts::ARCH,
+        "cpu_model": cpu_model,
+        "logical_cpus": cpu_count,
+        "ram_bytes": memory_bytes,
+        "root_total_bytes": size(fields.next())?,
+        "root_available_bytes": size(fields.next())?,
+    });
+    extend_hardware(summary, std::path::Path::new("/sys"))
+}
+
+fn extend_hardware(mut summary: Value, sys: &std::path::Path) -> Result<String, &'static str> {
+    let original = encode(summary.clone())?;
+    let fields = ["block_devices", "network_interfaces", "usb_devices"];
+    for key in fields {
+        summary[key] = json!([]);
+    }
+    if summary.to_string().len() > DETAIL_LIMIT {
+        return Ok(original);
+    }
+    let blocks = hardware::block_devices(sys).into_iter().map(|d| json!({
+        "name": d.name, "size_bytes": d.size_bytes, "rotational": d.rotational, "removable": d.removable,
+    }));
+    let net = hardware::network_interfaces(sys).into_iter().map(|d| {
+        json!({
+            "name": d.name, "state": d.state,
+        })
+    });
+    let usb = hardware::usb_devices(sys).into_iter().map(|d| {
+        json!({
+            "vendor_id": d.vendor_id, "product_id": d.product_id, "product": d.product,
+        })
+    });
+    // Give each category a turn. Measure encoded bytes (including JSON escaping)
+    // and keep the base summary even if none of the optional records fit.
+    let mut buckets: [(Box<dyn Iterator<Item = Value>>, &str); 3] = [
+        (Box::new(blocks), fields[0]),
+        (Box::new(net), fields[1]),
+        (Box::new(usb), fields[2]),
+    ];
+    loop {
+        let mut progress = false;
+        for (items, key) in &mut buckets {
+            if let Some(item) = items.next() {
+                progress = true;
+                summary[*key].as_array_mut().unwrap().push(item);
+                if summary.to_string().len() > DETAIL_LIMIT {
+                    summary[*key].as_array_mut().unwrap().pop();
+                }
+            }
+        }
+        if !progress {
+            return encode(summary);
+        }
+    }
+}
