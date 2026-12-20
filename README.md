@@ -18,4 +18,4 @@ cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets --
 
 [Видение продукта и открытые вопросы](docs/vision.md)
 
-[Оглавление документации](docs/index.md) · [Описание проекта](docs/project.md) · [Методика сравнительного эксперимента](docs/experiment.md)
+[Сайт документации](https://k0dax09.github.io/stratum/) · [Оглавление в репозитории](docs/index.md) · [Описание проекта](docs/project.md) · [Методика сравнительного эксперимента](docs/experiment.md)
