@@ -1,0 +1,75 @@
+name: Core CI
+
+on:
+  pull_request:
+    paths: ['core/**', '.github/workflows/core.yml']
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['core/**', '.github/workflows/core.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
+      - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+      - run: bash core/deploy/build.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - name: Verify archive and staged installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="stratum-linux-$(uname -m)"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          (
+            cd core/target/dist
+            sha256sum -c "$archive.tar.gz.sha256"
+            tar -xzf "$archive.tar.gz" -C "$work"
+          )
+          export DESTDIR="$work/root"
+          mkdir "$DESTDIR"
+          bash "$work/$archive/install.sh" server
+          bash "$work/$archive/install.sh" agent
+          printf '%s\n' 'STRATUM_CORE_BIND=127.0.0.1:8093' > "$DESTDIR/etc/stratum/server.env"
+          bash "$work/$archive/install.sh" server
+          grep -Fx 'STRATUM_CORE_BIND=127.0.0.1:8093' "$DESTDIR/etc/stratum/server.env"
+          test -x "$DESTDIR/usr/local/bin/stratum-core"
+          test -f "$DESTDIR/etc/systemd/system/stratum-server.service"
+          test -f "$DESTDIR/etc/systemd/system/stratum-agent.service"
+          test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stratum-linux-x86_64
+          path: core/target/dist/stratum-linux-*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stratum-linux-x86_64
+      - name: Publish tagged archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 --verify-tag --generate-notes
+          fi

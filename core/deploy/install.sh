@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  server|agent) role=$1 ;;
+  *) printf 'Usage: %s server|agent\n' "$0" >&2; exit 2 ;;
+esac
+if [[ $# != 1 ]]; then
+  printf 'Expected one service role\n' >&2
+  exit 2
+fi
+
+deploy=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+binary="${STRATUM_INSTALL_BINARY:-$deploy/stratum-core}"
+if [[ ! -f $binary || ! -x $binary ]]; then
+  printf 'Missing executable: %s\n' "$binary" >&2
+  exit 1
+fi
+
+root=${DESTDIR:-}
+if [[ -n $root ]]; then
+  if [[ $root != /* || ! -d $root || $(realpath -- "$root") == / ]]; then
+    printf 'DESTDIR must be an existing absolute staging directory outside /\n' >&2
+    exit 2
+  fi
+else
+  if (( EUID != 0 )); then
+    printf 'System installation requires root\n' >&2
+    exit 1
+  fi
+  command -v systemctl >/dev/null
+  unit_user="stratum-$role"
+  if ! getent group "$unit_user" >/dev/null; then
+    groupadd --system "$unit_user"
+  fi
+  if ! id -u "$unit_user" >/dev/null 2>&1; then
+    useradd --system --gid "$unit_user" --no-create-home --home-dir "/var/lib/$unit_user" +      --shell "$(command -v nologin)" "$unit_user"
+  fi
+  install -d -m 0700 -o "$unit_user" -g "$unit_user" "/var/lib/$unit_user"
+fi
+
+bin_dir="$root/usr/local/bin"
+(umask 022; mkdir -p -- "$bin_dir" "$root/etc/systemd/system" "$root/etc/stratum")
+temporary_binary=$(mktemp "$bin_dir/.stratum-core.XXXXXXXX")
+trap 'rm -f -- "$temporary_binary"' EXIT
+install -m 0755 "$binary" "$temporary_binary"
+mv -Tf -- "$temporary_binary" "$bin_dir/stratum-core"
+install -m 0644 "$deploy/stratum-$role.service" "$root/etc/systemd/system/"
+
+config="$root/etc/stratum/$role.env"
+if [[ ! -e $config && ! -L $config ]]; then
+  (umask 077; set -o noclobber; cat "$deploy/$role.env.example" > "$config")
+fi
+
+if [[ -z $root ]]; then
+  systemctl daemon-reload
+  printf 'Installed stratum-%s. Configure %s before starting the service.\n' "$role" "$config"
+fi

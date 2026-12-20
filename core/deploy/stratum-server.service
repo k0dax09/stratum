@@ -1,0 +1,23 @@
+[Unit]
+Description=Stratum server
+After=network.target
+
+[Service]
+Type=exec
+User=stratum-server
+Group=stratum-server
+StateDirectory=stratum-server
+StateDirectoryMode=0700
+UMask=0077
+Environment=STRATUM_CORE_DB=/var/lib/stratum-server/server.sqlite
+EnvironmentFile=/etc/stratum/server.env
+ExecStart=/usr/local/bin/stratum-core server
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
