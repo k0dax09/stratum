@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+  cat <<'EOF'
+Usage:
+  stratumctl devices GROUP
+  stratumctl tasks GROUP
+  stratumctl os-release GROUP REQUEST_ID
+
+Set STRATUM_CORE_URL and STRATUM_CORE_TOKEN before running.
+Set STRATUM_CORE_CA_CERT to trust a private HTTPS CA.
+Reuse REQUEST_ID when retrying the same assignment.
+EOF
+}
+
+fail() {
+  printf 'stratumctl: %s\n' "$1" >&2
+  exit 2
+}
+
+if [[ $# == 0 || $1 == --help || $1 == -h ]]; then
+  usage
+  exit 0
+fi
+
+id_pattern='^[a-zA-Z0-9_-]{1,64}$'
+action=$1
+group=${2:-}
+[[ $group =~ $id_pattern ]] || fail 'expected a valid group ID'
+case "$action" in
+  devices|tasks) [[ $# == 2 ]] || fail 'expected a command and group' ;;
+  os-release)
+    [[ $# == 3 && $3 =~ $id_pattern ]] || fail 'expected group and request ID'
+    ;;
+  *) fail 'unknown command; see --help' ;;
+esac
+
+token=${STRATUM_CORE_TOKEN:-}
+[[ $token =~ ^[[:xdigit:]]{64}$ ]] || fail 'set STRATUM_CORE_TOKEN to a 64-character hexadecimal key'
+url=${STRATUM_CORE_URL:-}
+url=${url%/}
+https_pattern='^https://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(:[0-9]{1,5})?$'
+loopback_pattern='^http://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$'
+tls=()
+if [[ $url =~ $https_pattern ]]; then
+  if [[ -n ${STRATUM_CORE_CA_CERT:-} ]]; then
+    tls=(--cacert "$STRATUM_CORE_CA_CERT")
+  fi
+elif [[ ! $url =~ $loopback_pattern ]]; then
+  fail 'set STRATUM_CORE_URL to an HTTPS origin or a numeric loopback HTTP origin'
+fi
+
+request() {
+  printf 'Authorization: Bearer %s\n' "$token" |
+    env -u STRATUM_CORE_TOKEN curl -q --noproxy '*' --silent --show-error \
+      --fail-with-body --max-time 10 --header @- "${tls[@]}" "$@"
+}
+
+table() {
+  jq -r "$1" | column -t -s $'\t'
+}
+
+case "$action" in
+  devices)
+    request "$url/v1/devices?group=$group" |
+      table '(["DEVICE","LAST SEEN"], (.[] | [.id, (.last_seen_at | if . == null then "never" else todateiso8601 end)])) | @tsv'
+    ;;
+  tasks)
+    request "$url/v1/tasks?group=$group" |
+      table 'if length == 0 then ["No tasks"] else
+        (["TASK","DEVICE","ACTION","STATUS","RESULT"], (.[] | [.id,.device,.action.type,.status,(.detail // "-")]))
+        end | @tsv'
+    ;;
+  os-release)
+    payload=$(jq -nc --arg group "$group" '{group:$group,action:{type:"os_release"}}')
+    request "$url/v1/tasks" --header 'Content-Type: application/json' \
+      --header "Idempotency-Key: $3" --data "$payload" |
+      jq -r '"Batch \(.batch_id) queued. Tasks: \(.task_ids | join(", "))"'
+    ;;
+esac

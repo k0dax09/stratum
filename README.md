@@ -12,6 +12,8 @@ cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets --
 
 Соберите архив для ручной установки командой `bash core/deploy/build.sh`. Инструкции для служб сервера и агента приведены в [руководстве по установке](docs/guide/installation.md).
 
+Для работы из терминала используйте `core/bin/stratumctl`. CLI показывает устройства и задания группы и назначает сбор версии Linux. [Пример команд](docs/guide/cli.md).
+
 Команды локального запуска, перевыпуска ключа и проверки агента через systemd на двух виртуальных машинах ALT p11 приведены в [core/README.md](core/README.md). Для офлайн-сборки зависимости должны быть заранее доступны в кеше Cargo.
 
 [Границы ядра и план модулей](docs/core-scope.md) · [План стенда и протокол испытаний](docs/prototype.md)
