@@ -4,9 +4,10 @@ use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, Sta
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{
+    alt_packages,
     api::valid_token,
     contract::{Action, Assignment, Outcome, Report},
-    external_module,
+    external_module, inventory,
 };
 
 pub fn run_once(
@@ -62,11 +63,12 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         status => return Err(format!("unexpected claim status: {status}").into()),
     };
     let (outcome, detail) = match &assignment.action {
-        Action::OsRelease {} => match external_module::read_os_release() {
-            Ok(detail) => (Outcome::Applied, detail),
+        Action::DeviceLabel { .. } => (Outcome::Applied, apply(local_db, &assignment)?),
+        action if !action.validate() => (Outcome::Failed, "invalid assignment".into()),
+        action => match inventory_or_package_action(action) {
+            Ok(report) => report,
             Err(error) => (Outcome::Failed, error.to_owned()),
         },
-        Action::DeviceLabel { .. } => (Outcome::Applied, apply(local_db, &assignment)?),
     };
     let report = Report {
         attempt: assignment.attempt,
@@ -89,6 +91,103 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         assignment.attempt
     );
     Ok(())
+}
+
+fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'static str> {
+    match action {
+        Action::OsRelease {} => {
+            external_module::read_os_release().map(|detail| (Outcome::Applied, detail))
+        }
+        Action::Inventory {} => {
+            if std::env::var("STRATUM_CORE_INVENTORY_GRANT").as_deref() != Ok("inventory.read") {
+                return Err("inventory.read is not granted");
+            }
+            inventory::inventory().map(|detail| (Outcome::Applied, detail))
+        }
+        Action::PackageCheck { package } => {
+            if std::env::var("STRATUM_CORE_PACKAGE_GRANT").as_deref() != Ok("package.read") {
+                return Err("package.read is not granted");
+            }
+            package_detail(package, alt_packages::package_check)
+                .map(|detail| (Outcome::Applied, detail))
+        }
+        Action::PackageListCheck { packages } => {
+            if std::env::var("STRATUM_CORE_PACKAGE_GRANT").as_deref() != Ok("package.read") {
+                return Err("package.read is not granted");
+            }
+            package_report(packages, |package| {
+                package_detail(package, alt_packages::package_check)
+            })
+        }
+        Action::PackageListInstall { packages } => {
+            if std::env::var("STRATUM_CORE_PACKAGE_INSTALL_GRANT").as_deref()
+                != Ok("package.install")
+            {
+                return Err("package.install is not granted");
+            }
+            let allowlist = std::env::var("STRATUM_CORE_PACKAGE_INSTALL_ALLOWLIST")
+                .map_err(|_| "package install allowlist is not configured")?;
+            if !packages
+                .iter()
+                .all(|name| allowlist.split(',').any(|allowed| allowed == name))
+            {
+                return Err("package is outside the local install allowlist");
+            }
+            package_report(packages, |package| {
+                package_detail(package, alt_packages::package_install)
+            })
+        }
+        Action::DeviceLabel { .. } => Err("expected a separate assignment"),
+    }
+}
+
+fn package_detail(
+    package: &str,
+    operation: impl FnOnce(&str) -> Result<alt_packages::PackageReport, &'static str>,
+) -> Result<String, &'static str> {
+    let report = operation(package)?;
+    let detail = serde_json::json!({
+        "package": package,
+        "installed": report.version.is_some(),
+        "version": report.version,
+    })
+    .to_string();
+    if detail.len() > 1024 {
+        return Err("inventory report exceeds size limit");
+    }
+    Ok(detail)
+}
+
+fn package_report(
+    packages: &[String],
+    operation: fn(&str) -> Result<String, &'static str>,
+) -> Result<(Outcome, String), &'static str> {
+    let mut results = Vec::with_capacity(packages.len());
+    let mut failed = false;
+    for package in packages {
+        let result = operation(package).and_then(|detail| {
+            if detail.len() > 384 {
+                return Err("package result is too long");
+            }
+            serde_json::from_str(&detail).map_err(|_| "invalid package result")
+        });
+        results.push(match result {
+            Ok(detail) => detail,
+            Err(error) => {
+                failed = true;
+                serde_json::json!({"package": package, "error": error})
+            }
+        });
+    }
+    let detail = serde_json::to_string(&results).map_err(|_| "could not encode package results")?;
+    Ok((
+        if failed {
+            Outcome::Failed
+        } else {
+            Outcome::Applied
+        },
+        detail,
+    ))
 }
 
 pub(crate) fn server_client(
@@ -175,7 +274,7 @@ fn apply(path: &str, assignment: &Assignment) -> Result<String, Box<dyn Error>> 
             tx.commit()?;
             Ok(current)
         }
-        Action::OsRelease {} => Err("expected a device label assignment".into()),
+        _ => Err("expected a device label assignment".into()),
     }
 }
 

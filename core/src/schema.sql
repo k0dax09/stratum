@@ -4,6 +4,11 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS groups (
     id TEXT PRIMARY KEY NOT NULL
 );
+CREATE TABLE IF NOT EXISTS group_packages (
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    name TEXT NOT NULL,
+    PRIMARY KEY (group_id, name)
+);
 CREATE TABLE IF NOT EXISTS devices (
     id TEXT PRIMARY KEY NOT NULL,
     group_id TEXT NOT NULL REFERENCES groups(id),

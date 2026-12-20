@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use crate::contract::{Action, Assignment, Report, Role};
 
+mod catalog;
 mod enrollment;
 
 #[derive(Clone, Copy)]
@@ -87,9 +88,11 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/v1/groups", get(groups).post(create_group))
         .route("/v1/devices", get(devices).post(register_device))
+        .route("/v1/devices/{id}", get(device))
         .route("/v1/devices/{id}/key", delete(enrollment::revoke))
         .route("/v1/devices/{id}/key/reissue", post(enrollment::reissue))
         .route("/v1/invitations", post(enrollment::create_invitation))
+        .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(register_operator))
         .route("/v1/tasks", get(tasks).post(dispatch))
         .route("/v1/events", get(events))
@@ -422,11 +425,56 @@ async fn devices(
     Ok(Json(rows.collect::<Result<_, _>>()?))
 }
 
+async fn device(
+    actor: Actor,
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(scope): Query<GroupQuery>,
+) -> Result<Json<Value>, ApiError> {
+    actor.operator_group(&scope.group, false)?;
+    if !valid_id(&id) {
+        return Err(ApiError::bad("invalid device identifier"));
+    }
+    let db = app.db()?;
+    let last_seen_at: Option<i64> = db
+        .query_row(
+            "SELECT last_seen_at FROM devices WHERE id = ?1 AND group_id = ?2",
+            params![id, scope.group],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(ApiError::missing)?;
+    let latest_observation = |action| -> Result<Option<String>, ApiError> {
+        Ok(db
+            .query_row(
+                "SELECT detail FROM tasks JOIN batches ON batches.id = tasks.batch_id
+                 WHERE device_id = ?1 AND group_id = ?2 AND status = 'applied'
+                 AND json_extract(action, '$.type') = ?3
+                 ORDER BY tasks.id DESC LIMIT 1",
+                params![id, scope.group, action],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    };
+    let last_known_os = latest_observation("os_release")?;
+    let last_inventory = latest_observation("inventory")?
+        .and_then(|detail| serde_json::from_str::<Value>(&detail).ok());
+    Ok(Json(json!({
+        "id": id,
+        "group": scope.group,
+        "last_seen_at": last_seen_at,
+        "last_known_os": last_known_os,
+        "last_inventory": last_inventory,
+    })))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DispatchInput {
     group: String,
     action: Action,
+    expected_devices: Option<Vec<String>>,
 }
 
 async fn dispatch(
@@ -444,6 +492,18 @@ async fn dispatch(
     if !valid_id(&input.group) || !input.action.validate() {
         return Err(ApiError::bad("invalid group identifier or action payload"));
     }
+    let expected = if let Some(mut ids) = input.expected_devices {
+        ids.sort_unstable();
+        if ids.is_empty()
+            || ids.iter().any(|id| !valid_id(id))
+            || ids.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(ApiError::bad("invalid expected device set"));
+        }
+        Some(ids)
+    } else {
+        None
+    };
     let action = serde_json::to_string(&input.action).map_err(ApiError::internal)?;
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -467,8 +527,34 @@ async fn dispatch(
                 "idempotency key was used with a different request",
             ));
         }
+        if let Some(expected) = &expected {
+            let mut query =
+                tx.prepare("SELECT device_id FROM tasks WHERE batch_id = ?1 ORDER BY device_id")?;
+            let rows = query.query_map([id], |row| row.get::<_, String>(0))?;
+            if &rows.collect::<Result<Vec<_>, _>>()? != expected {
+                return Err(ApiError::conflict(
+                    "existing batch differs from expected devices",
+                ));
+            }
+        }
         (StatusCode::OK, id)
     } else {
+        if let Some(expected) = &expected {
+            let mut query = tx.prepare("SELECT id FROM devices WHERE group_id = ?1 ORDER BY id")?;
+            let rows = query.query_map([&input.group], |row| row.get::<_, String>(0))?;
+            if &rows.collect::<Result<Vec<_>, _>>()? != expected {
+                return Err(ApiError::conflict("group differs from expected devices"));
+            }
+        }
+        if let Action::PackageListCheck { packages } | Action::PackageListInstall { packages } =
+            &input.action
+        {
+            if catalog::read(&tx, &input.group)? != *packages {
+                return Err(ApiError::conflict(
+                    "group package list changed; refresh it before assigning",
+                ));
+            }
+        }
         tx.execute(
             "INSERT INTO batches (actor, request_key, group_id, action) VALUES (?1, ?2, ?3, ?4)",
             params![actor.audit_id(), key, input.group, action],
@@ -504,20 +590,39 @@ async fn dispatch(
     ))
 }
 
+#[derive(Deserialize)]
+struct TaskQuery {
+    group: String,
+    #[serde(default)]
+    after: i64,
+    device: Option<String>,
+    #[serde(default)]
+    recent: bool,
+}
+
 async fn tasks(
     actor: Actor,
     State(app): State<App>,
-    Query(scope): Query<GroupQuery>,
+    Query(scope): Query<TaskQuery>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     actor.operator_group(&scope.group, false)?;
+    if scope.device.as_deref().is_some_and(|id| !valid_id(id)) {
+        return Err(ApiError::bad("invalid device identifier"));
+    }
     let db = app.db()?;
     require_group(&db, &scope.group)?;
-    let mut query = db.prepare(
+    let order = if scope.recent {
+        "DESC LIMIT 5"
+    } else {
+        "ASC LIMIT 200"
+    };
+    let mut query = db.prepare(&format!(
         "SELECT tasks.id, batch_id, device_id, action, status, attempt, lease_until, detail
          FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE group_id = ?1 AND tasks.id > ?2 ORDER BY tasks.id LIMIT 200",
-    )?;
-    let rows = query.query_map(params![scope.group, scope.after], |row| {
+         WHERE group_id = ?1 AND tasks.id > ?2 AND (?3 IS NULL OR device_id = ?3)
+         ORDER BY tasks.id {order}",
+    ))?;
+    let rows = query.query_map(params![scope.group, scope.after, scope.device], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, i64>(1)?,
@@ -598,11 +703,16 @@ async fn claim(actor: Actor, State(app): State<App>) -> Result<Response, ApiErro
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    let action = serde_json::from_str(&payload).map_err(ApiError::internal)?;
+    let action: Action = serde_json::from_str(&payload).map_err(ApiError::internal)?;
     let attempt = previous_attempt
         .checked_add(1)
         .ok_or_else(|| ApiError::internal("attempt overflow"))?;
-    let lease_until = now + LEASE_SECONDS;
+    let lease_until = now
+        + match action {
+            Action::PackageListInstall { .. } => 1800,
+            Action::PackageListCheck { .. } => 150,
+            _ => LEASE_SECONDS,
+        };
     tx.execute(
         "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
         params![attempt, lease_until, id],
@@ -632,7 +742,7 @@ async fn report(
     Json(input): Json<Report>,
 ) -> Result<StatusCode, ApiError> {
     let (device, group, credential) = actor.agent()?;
-    if input.attempt <= 0 || input.detail.len() > 1024 {
+    if input.attempt <= 0 || input.detail.len() > 4096 {
         return Err(ApiError::bad("invalid report fields"));
     }
     let mut db = app.db()?;

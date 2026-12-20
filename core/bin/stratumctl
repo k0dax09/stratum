@@ -4,14 +4,50 @@ export LC_ALL=C
 
 usage() {
   cat <<'EOF'
-Usage:
-  stratumctl devices GROUP
-  stratumctl tasks GROUP
-  stratumctl os-release GROUP REQUEST_ID
+Stratum. Управление группами компьютеров
 
-Set STRATUM_CORE_URL and STRATUM_CORE_TOKEN before running.
-Set STRATUM_CORE_CA_CERT to trust a private HTTPS CA.
-Reuse REQUEST_ID when retrying the same assignment.
+  groups                           Показать доступные группы
+  group-create ГРУППА              Создать группу (администратор)
+  invite ГРУППА УСТРОЙСТВО [СЕК]    Выдать приглашение (администратор)
+  enroll (join)                    Подключить этот компьютер по приглашению
+  devices ГРУППА                   Показать устройства и время последней связи
+  device ГРУППА УСТРОЙСТВО         Открыть карточку и пять последних заданий
+  tasks ГРУППА [ПОСЛЕ_ID]          Показать задания группы
+  os-release ГРУППА ID_ЗАПРОСА     Запросить дистрибутив и версию
+  inventory ГРУППА ID_ЗАПРОСА     Собрать сведения об ОС и оборудовании
+  package-check ГРУППА ID_ЗАПРОСА ПАКЕТ  Проверить наличие и версию пакета
+  packages ГРУППА                  Показать список нужных пакетов
+  packages-set ГРУППА [ПАКЕТ...]   Задать список группы (до 8 пакетов)
+  packages-check ГРУППА ID_ЗАПРОСА  Проверить пакеты из списка группы
+  package-results ГРУППА [ПОСЛЕ_ID] Показать версии и ошибки по устройствам
+  packages-install ГРУППА ID_ЗАПРОСА  Установить недостающие пакеты (ALT)
+  label ГРУППА ID_ЗАПРОСА МЕТКА    Сохранить тестовую метку на компьютерах
+  module-check                     Проверить os_release на этом компьютере
+  --help                           Показать справку
+
+Примеры
+  stratumctl group-create classroom
+  stratumctl invite classroom pc-01
+  stratumctl inventory classroom info-01
+  stratumctl package-check classroom pkg-01 bash
+  stratumctl packages-set classroom bash coreutils
+  stratumctl packages-check classroom pkg-02
+  stratumctl package-results classroom
+  stratumctl device classroom pc-01
+
+На стороне оператора задайте STRATUM_CORE_URL и STRATUM_CORE_TOKEN.
+Для собственного центра сертификации задайте STRATUM_CORE_CA_CERT.
+Для enroll задайте HTTPS-адрес, STRATUM_CORE_CA_CERT и STRATUM_CORE_AGENT_DB.
+Для module-check задайте STRATUM_CORE_OS_RELEASE_MODULE_DIR
+и STRATUM_CORE_OS_RELEASE_GRANT=os_release.read. Право задаётся явно.
+Для enroll и module-check путь к stratum-core задаётся через STRATUM_CORE_BIN,
+если команда отсутствует в PATH.
+
+Используйте прежний ID запроса при повторе того же назначения.
+Для нового назначения выберите новый ID.
+Статусы задач: queued — ждёт, leased — выдано, applied — выполнено,
+failed — ошибка. Даты указаны в UTC. Последняя связь не показывает,
+включён ли компьютер сейчас.
 EOF
 }
 
@@ -20,25 +56,74 @@ fail() {
   exit 2
 }
 
-if [[ $# == 0 || $1 == --help || $1 == -h ]]; then
+if [[ $# == 0 || $1 == --help || $1 == -h || $1 == help || ${2:-} == --help ]]; then
   usage
   exit 0
 fi
 
+package_pattern='^[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,127}$'
 id_pattern='^[a-zA-Z0-9_-]{1,64}$'
 action=$1
 group=${2:-}
-[[ $group =~ $id_pattern ]] || fail 'expected a valid group ID'
 case "$action" in
-  devices|tasks) [[ $# == 2 ]] || fail 'expected a command and group' ;;
-  os-release)
-    [[ $# == 3 && $3 =~ $id_pattern ]] || fail 'expected group and request ID'
+  groups|enroll|join|module-check)
+    [[ $# == 1 ]] || fail 'команда не принимает аргументы'
     ;;
-  *) fail 'unknown command; see --help' ;;
+  group-create|devices|packages)
+    [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите ID группы'
+    ;;
+  tasks|package-results)
+    [[ $# -ge 2 && $# -le 3 && $group =~ $id_pattern && ${3:-0} =~ ^[0-9]+$ ]] ||
+      fail 'укажите ID группы и, при необходимости, номер последнего просмотренного задания'
+    ;;
+  invite)
+    [[ $# -ge 3 && $# -le 4 && $group =~ $id_pattern && $3 =~ $id_pattern &&
+      ${4:-600} =~ ^[1-9][0-9]{0,4}$ && ${4:-600} -le 86400 ]] ||
+      fail 'укажите группу, ID устройства и срок от 1 до 86400 секунд'
+    ;;
+  device|os-release|inventory|packages-check|packages-install)
+    [[ $# == 3 && $group =~ $id_pattern && $3 =~ $id_pattern ]] ||
+      fail 'укажите группу и ID устройства или запроса'
+    ;;
+  package-check)
+    [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern &&
+      $4 =~ $package_pattern ]] ||
+      fail 'укажите группу, ID запроса и имя пакета'
+    ;;
+  packages-set)
+    [[ $# -ge 2 && $# -le 10 && $group =~ $id_pattern ]] ||
+      fail 'укажите группу и до 8 имён пакетов'
+    for package in "${@:3}"; do
+      [[ $package =~ $package_pattern ]] || fail 'неверное имя пакета'
+    done
+    ;;
+  label)
+    [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern && -n $4 && ${#4} -le 80 ]] ||
+      fail 'укажите группу, ID запроса и тестовую метку до 80 байт'
+    ;;
+  *) fail 'неизвестная команда. Список команд выводит stratumctl --help' ;;
 esac
 
+if [[ $action == enroll || $action == join || $action == module-check ]]; then
+  bin=${STRATUM_CORE_BIN:-stratum-core}
+  command -v -- "$bin" >/dev/null || fail 'укажите путь к stratum-core в STRATUM_CORE_BIN'
+  unset STRATUM_CORE_TOKEN STRATUM_CORE_ADMIN_TOKEN STRATUM_CORE_AGENT_TOKEN
+  if [[ $action == module-check ]]; then
+    exec "$bin" os-release-check
+  fi
+  if [[ -t 0 ]]; then
+    read -rs -p 'Код приглашения: ' invitation || fail 'не удалось прочитать приглашение'
+    printf '\n' >&2
+    printf '%s\n' "$invitation" | "$bin" agent-enroll
+  else
+    "$bin" agent-enroll
+  fi
+  printf '%s\n' 'Устройство зарегистрировано. Теперь запустите агент командой stratum-core agent-run.'
+  exit 0
+fi
+
 token=${STRATUM_CORE_TOKEN:-}
-[[ $token =~ ^[[:xdigit:]]{64}$ ]] || fail 'set STRATUM_CORE_TOKEN to a 64-character hexadecimal key'
+[[ $token =~ ^[[:xdigit:]]{64}$ ]] || fail 'задайте STRATUM_CORE_TOKEN (64 шестнадцатеричных символа)'
 url=${STRATUM_CORE_URL:-}
 url=${url%/}
 https_pattern='^https://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(:[0-9]{1,5})?$'
@@ -49,34 +134,159 @@ if [[ $url =~ $https_pattern ]]; then
     tls=(--cacert "$STRATUM_CORE_CA_CERT")
   fi
 elif [[ ! $url =~ $loopback_pattern ]]; then
-  fail 'set STRATUM_CORE_URL to an HTTPS origin or a numeric loopback HTTP origin'
+  fail 'задайте STRATUM_CORE_URL (HTTPS или HTTP на 127.0.0.1 либо [::1])'
 fi
 
 request() {
   printf 'Authorization: Bearer %s\n' "$token" |
-    env -u STRATUM_CORE_TOKEN curl -q --noproxy '*' --silent --show-error \
+    env -u STRATUM_CORE_TOKEN -u STRATUM_CORE_ADMIN_TOKEN -u STRATUM_CORE_AGENT_TOKEN curl -q --noproxy '*' --silent --show-error \
       --fail-with-body --max-time 10 --header @- "${tls[@]}" "$@"
 }
 
 table() {
-  jq -r "$1" | column -t -s $'\t'
+  local filter="def cell: if type == \"string\" then gsub(\"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]\"; \"�\") else . end; ${1% | @tsv} | map(cell) | @tsv"
+  if command -v column >/dev/null 2>&1; then
+    jq -r "$filter" | LC_ALL=C.UTF-8 column -t -s $'\t'
+  else
+    jq -r "$filter"
+  fi
+}
+
+post() {
+  local endpoint=$1 payload=$2
+  shift 2
+  request "$url/v1/$endpoint" --header 'Content-Type: application/json' --data "$payload" "$@"
+}
+
+render_tasks() {
+  table 'if length == 0 then ["No tasks"] else
+    (["TASK","DEVICE","ACTION","STATUS","RESULT"], (.[] | [.id,.device,.action.type,.status,(.detail // "-")]))
+    end | @tsv'
 }
 
 case "$action" in
+  groups)
+    request "$url/v1/groups" | table '(["GROUP"], (.[] | [.])) | @tsv'
+    ;;
+  group-create)
+    post groups "$(jq -nc --arg id "$group" '{id:$id}')" >/dev/null
+    printf 'Группа %s создана.\n' "$group"
+    ;;
+  invite)
+    post invitations "$(jq -nc --arg group "$group" --arg device "$3" --argjson ttl "${4:-600}" \
+      '{group:$group,device:$device,ttl_seconds:$ttl}')" |
+      jq -er '.token | select(type == "string")'
+    ;;
   devices)
     request "$url/v1/devices?group=$group" |
       table '(["DEVICE","LAST SEEN"], (.[] | [.id, (.last_seen_at | if . == null then "never" else todateiso8601 end)])) | @tsv'
     ;;
-  tasks)
-    request "$url/v1/tasks?group=$group" |
-      table 'if length == 0 then ["No tasks"] else
-        (["TASK","DEVICE","ACTION","STATUS","RESULT"], (.[] | [.id,.device,.action.type,.status,(.detail // "-")]))
-        end | @tsv'
+  device)
+    entry=$(request "$url/v1/devices/$3?group=$group") ||
+      fail 'не удалось открыть карточку. Проверьте группу, ID устройства и права'
+    recent_tasks=$(request "$url/v1/tasks?group=$group&device=$3&recent=true")
+    jq -r '
+      def safe: tostring | gsub("[\u007f-\u009f\u2028-\u202e\u2066-\u2069]"; "�") | @json | .[1:-1];
+      def list_section($title; $items; render):
+        if ($items|type) != "array" then "\($title): нет данных в отчёте"
+        else ($items | map(select(type == "object"))) as $rows
+        | if ($rows|length) == 0 then "\($title): нет устройств"
+          else "\($title):", ($rows[] | "  " + render) end
+        end;
+      def gib: if type == "number" then "\(. / 1073741824 * 100 | round / 100) ГиБ" else "нет данных" end;
+      .last_inventory as $info |
+      "Устройство: \(.id | safe)",
+      "Группа: \(.group | safe)",
+      "Последняя связь: \(.last_seen_at | if . == null then "ещё не выходило на связь" else todateiso8601 end)",
+      if $info then
+        "Дистрибутив и версия: \([$info.distribution, $info.version] | map(select(. != null) | safe) | join(" "))",
+        "Процессор: \(($info.cpu_model // "нет данных") | safe)",
+        "Архитектура: \(($info.architecture // "нет данных") | safe)",
+        "Логические процессоры: \(($info.logical_cpus // "нет данных") | safe)",
+        "Установлено памяти: \($info.ram_bytes | gib)",
+        "Корневой раздел: \($info.root_available_bytes | gib) свободно из \($info.root_total_bytes | gib)",
+        list_section("Блочные устройства"; $info.block_devices;
+          "\((.name // "—") | safe): \(.size_bytes | gib)"+
+          (if .rotational == true then ", HDD" elif .rotational == false then ", без вращения" else "" end)+
+          (if .removable == true then ", съёмное" else "" end)),
+        list_section("Сетевые интерфейсы"; $info.network_interfaces;
+          "\((.name // "—") | safe): \((.state // "неизвестно") | safe)"),
+        list_section("Устройства USB"; $info.usb_devices;
+          "\((.vendor_id // "?") | safe):\((.product_id // "?") | safe)"+
+          (if (.product | type) == "string" and .product != "" then "  " + (.product | safe) else "" end))
+      else
+        "Дистрибутив и версия: \((.last_known_os // "нет отчёта os_release") | safe)",
+        "Инвентаризация: отчёта пока нет"
+      end
+    ' <<<"$entry"
+    printf '\n%s\n' 'Последние задания'
+    table 'if length == 0 then ["Заданий пока нет"] else
+      (["НОМЕР","ДЕЙСТВИЕ","СТАТУС","РЕЗУЛЬТАТ"], (.[] | [.id,.action.type,.status,(.detail // "-")]))
+      end | @tsv' <<<"$recent_tasks"
     ;;
-  os-release)
-    payload=$(jq -nc --arg group "$group" '{group:$group,action:{type:"os_release"}}')
-    request "$url/v1/tasks" --header 'Content-Type: application/json' \
-      --header "Idempotency-Key: $3" --data "$payload" |
+  tasks)
+    request "$url/v1/tasks?group=$group&after=${3:-0}" | render_tasks
+    ;;
+  package-results)
+    request "$url/v1/tasks?group=$group&after=${3:-0}" |
+      table '
+        def result_rows:
+          . as $task
+          | [$task.id,$task.device,$task.action.type,$task.status] as $prefix
+          | (try ($task.detail | fromjson) catch null) as $data
+          | (if ($data|type) == "array" then $data
+             elif ($data|type) == "object" then [$data] else [] end
+             | map(select(type == "object" and (.package|type == "string")))) as $reports
+          | if ($reports|length) > 0 then
+              $reports[] | $prefix + [ .package,
+                (if .error then "ошибка"
+                 elif .installed == true then "установлен"
+                 elif .installed == false then "не установлен"
+                 else "нет данных" end),
+                (.error // .version // "-") ]
+            else
+              $prefix + ["-",
+                (if $task.status == "failed" then "ошибка"
+                 elif $task.status == "queued" or $task.status == "leased" then "ожидание"
+                 else "нет данных" end),
+                ($task.detail // "-")]
+            end;
+        map(select(.action.type == "package_check" or .action.type == "package_list_check"
+          or .action.type == "package_list_install"))
+        | if length == 0 then ["Нет пакетных заданий"]
+          else (["ЗАДАНИЕ","УСТРОЙСТВО","ДЕЙСТВИЕ","СТАТУС","ПАКЕТ","НАЛИЧИЕ","ВЕРСИЯ / ОШИБКА"],
+                (.[] | result_rows))
+          end | @tsv'
+    ;;
+  packages)
+    request "$url/v1/packages?group=$group" | jq -r 'if .packages|length==0 then "Список пуст" else .packages[] end'
+    ;;
+  packages-set)
+    payload=$(jq -nc '$ARGS.positional | {packages:.}' --args "${@:3}")
+    request "$url/v1/packages?group=$group" --request PUT --header 'Content-Type: application/json'       --data "$payload" >/dev/null
+    printf 'Список пакетов группы %s сохранён.\n' "$group"
+    ;;
+  os-release|label|inventory|package-check|packages-check|packages-install)
+    case "$action" in
+      label)
+        payload=$(jq -nc --arg group "$group" --arg label "$4" '{group:$group,action:{type:"device_label",label:$label}}')
+        ;;
+      package-check)
+        payload=$(jq -nc --arg group "$group" --arg package "$4" '{group:$group,action:{type:"package_check",package:$package}}')
+        ;;
+      packages-check|packages-install)
+        catalog=$(request "$url/v1/packages?group=$group")
+        type=package_list_check
+        if [[ $action == packages-install ]]; then type=package_list_install; fi
+        payload=$(jq -ce --arg group "$group" --arg type "$type" '
+          select(.packages|length>0) | {group:$group,action:{type:$type,packages:.packages}}
+        ' <<<"$catalog") || fail 'задайте непустой список через packages-set'
+        ;;
+      os-release|inventory)
+        payload=$(jq -nc --arg group "$group" --arg type "${action//-/_}" '{group:$group,action:{type:$type}}')
+        ;;
+    esac
+    post tasks "$payload" --header "Idempotency-Key: $3" |
       jq -r '"Batch \(.batch_id) queued. Tasks: \(.task_ids | join(", "))"'
     ;;
 esac
