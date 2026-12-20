@@ -1,0 +1,206 @@
+use std::{error::Error, fs, path::Path, time::Duration};
+
+use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, StatusCode, Url};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+use crate::{
+    api::valid_token,
+    contract::{Action, Assignment, Outcome, Report},
+    external_module,
+};
+
+pub fn run_once(
+    base: &str,
+    token: &str,
+    local_db: &str,
+    ca_cert: Option<&Path>,
+) -> Result<(), Box<dyn Error>> {
+    let (base, client) = server_client(base, ca_cert)?;
+    if !valid_token(token) {
+        return Err("agent token must contain 64 hexadecimal characters".into());
+    }
+    poll(&client, &base, token, local_db)
+}
+
+pub fn run(
+    base: &str,
+    token: &str,
+    local_db: &str,
+    ca_cert: Option<&Path>,
+) -> Result<(), Box<dyn Error>> {
+    let (base, client) = server_client(base, ca_cert)?;
+    if !valid_token(token) {
+        return Err("agent token must contain 64 hexadecimal characters".into());
+    }
+    loop {
+        if let Err(error) = poll(&client, &base, token, local_db) {
+            if error
+                .downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                == Some(StatusCode::UNAUTHORIZED)
+            {
+                eprintln!("agent credential rejected (HTTP 401)");
+                std::process::exit(77);
+            }
+            eprintln!("agent poll failed: {error}");
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), Box<dyn Error>> {
+    let response = client
+        .post(base.join("v1/agent/claim")?)
+        .bearer_auth(token)
+        .send()?;
+    let response = response.error_for_status()?;
+    let assignment: Assignment = match response.status() {
+        StatusCode::OK => response.json()?,
+        StatusCode::NO_CONTENT => {
+            return Ok(());
+        }
+        status => return Err(format!("unexpected claim status: {status}").into()),
+    };
+    let (outcome, detail) = match &assignment.action {
+        Action::OsRelease {} => match external_module::read_os_release() {
+            Ok(detail) => (Outcome::Applied, detail),
+            Err(error) => (Outcome::Failed, error.to_owned()),
+        },
+        Action::DeviceLabel { .. } => (Outcome::Applied, apply(local_db, &assignment)?),
+    };
+    let report = Report {
+        attempt: assignment.attempt,
+        outcome,
+        detail,
+    };
+    let confirmation = client
+        .post(base.join(&format!("v1/agent/tasks/{}/report", assignment.id))?)
+        .bearer_auth(token)
+        .json(&report)
+        .send()?
+        .error_for_status()?;
+    if confirmation.status() != StatusCode::NO_CONTENT {
+        return Err(format!("unexpected report status: {}", confirmation.status()).into());
+    }
+    println!(
+        "task {} {}, attempt {}",
+        assignment.id,
+        outcome.as_str(),
+        assignment.attempt
+    );
+    Ok(())
+}
+
+pub(crate) fn server_client(
+    base: &str,
+    ca_cert: Option<&Path>,
+) -> Result<(Url, Client), Box<dyn Error>> {
+    let base = Url::parse(base)?;
+    let loopback = base.host_str().is_some_and(|host| {
+        host.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    });
+    if !base.username().is_empty()
+        || base.password().is_some()
+        || base.path() != "/"
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err(
+            "agent requires a server origin without credentials, path, query or fragment".into(),
+        );
+    }
+    let mut client = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(Policy::none())
+        .no_proxy()
+        .tls_built_in_root_certs(false);
+    match (base.scheme(), ca_cert) {
+        ("https", Some(path)) => {
+            let roots = Certificate::from_pem_bundle(&fs::read(path)?)?;
+            if roots.is_empty() {
+                return Err("STRATUM_CORE_CA_CERT must contain a PEM certificate".into());
+            }
+            client = client.https_only(true).min_tls_version(Version::TLS_1_2);
+            for root in roots {
+                client = client.add_root_certificate(root);
+            }
+        }
+        ("https", None) => return Err("HTTPS requires STRATUM_CORE_CA_CERT".into()),
+        ("http", None) if loopback => {}
+        _ => {
+            return Err(
+                "HTTP requires a numeric loopback address and no STRATUM_CORE_CA_CERT".into(),
+            )
+        }
+    }
+    Ok((base, client.build()?))
+}
+
+fn apply(path: &str, assignment: &Assignment) -> Result<String, Box<dyn Error>> {
+    if !assignment.action.validate() || assignment.id <= 0 {
+        return Err("invalid assignment".into());
+    }
+    match &assignment.action {
+        Action::DeviceLabel { label } => {
+            let mut db = Connection::open(path)?;
+            db.busy_timeout(Duration::from_secs(5))?;
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS device_label (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    task_id INTEGER NOT NULL,
+                    label TEXT NOT NULL
+                )",
+            )?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let previous = tx
+                .query_row("SELECT task_id, label FROM device_label", [], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((id, previous_label)) = previous {
+                if id > assignment.id || (id == assignment.id && previous_label != *label) {
+                    return Err("assignment conflicts with local state".into());
+                }
+            }
+            tx.execute(
+                "INSERT INTO device_label (singleton, task_id, label) VALUES (1, ?1, ?2)
+                 ON CONFLICT(singleton) DO UPDATE SET task_id = excluded.task_id, label = excluded.label
+                 WHERE device_label.task_id < excluded.task_id",
+                params![assignment.id, label],
+            )?;
+            let current: String =
+                tx.query_row("SELECT label FROM device_label", [], |row| row.get(0))?;
+            tx.commit()?;
+            Ok(current)
+        }
+        Action::OsRelease {} => Err("expected a device label assignment".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_does_not_restore_stale_local_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("agent.sqlite");
+        let db = db.to_str().unwrap();
+        let assignment = |id, label: &str| Assignment {
+            id,
+            attempt: 1,
+            lease_until: 0,
+            action: Action::DeviceLabel {
+                label: label.to_owned(),
+            },
+        };
+        assert_eq!(apply(db, &assignment(1, "one")).unwrap(), "one");
+        assert_eq!(apply(db, &assignment(1, "one")).unwrap(), "one");
+        assert!(apply(db, &assignment(1, "changed")).is_err());
+        assert_eq!(apply(db, &assignment(2, "two")).unwrap(), "two");
+        assert!(apply(db, &assignment(1, "one")).is_err());
+        assert_eq!(apply(db, &assignment(2, "two")).unwrap(), "two");
+    }
+}
