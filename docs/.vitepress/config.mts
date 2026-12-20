@@ -8,7 +8,11 @@ export default defineConfig({
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}stratum.svg` }]],
   themeConfig: {
     logo: '/stratum.svg',
-    nav: [{ text: 'Документация', link: '/guide/status' }, { text: 'Дорожная карта', link: '/roadmap' }],
+    nav: [
+      { text: 'Документация', link: '/guide/status' },
+      { text: 'Дорожная карта', link: '/roadmap' },
+      { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
+    ],
     search: { provider: 'local' },
     outline: { label: 'На этой странице', level: [2, 3] },
     sidebar: [
