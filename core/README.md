@@ -13,7 +13,7 @@ cargo build --locked --manifest-path core/Cargo.toml
 cargo test --locked --manifest-path core/Cargo.toml
 ```
 
-При заполненном кеше Cargo можно добавить `--offline`.
+При заполненном кеше Cargo можно добавить `--offline`. Для release-архива запустите `bash core/deploy/build.sh`. [Установка из архива](../docs/guide/installation.md).
 
 ## Локальная проверка
 

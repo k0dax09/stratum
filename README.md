@@ -2,8 +2,6 @@
 
 Stratum — модульная платформа централизованного управления Linux-инфраструктурой для российского рынка. Новый компонент [Stratum Core](core/README.md) хранит группы, устройства, задания и события в SQLite. Сервер проверяет права оператора и удостоверение устройства. API доступен по HTTPS. Локальный демонстрационный HTTP ограничен loopback.
 
-Прежний прототип сохранён локально в `legacy/original/` и исключён из Git. Его панель можно использовать как основу будущего интерфейса. В новом ядре проверяется первый внешний модуль `os_release` с локально выдаваемым правом и изоляцией Bubblewrap.
-
 ## Сборка и проверка
 
 ```sh
@@ -11,6 +9,8 @@ cargo build --locked --offline --manifest-path core/Cargo.toml
 cargo test --locked --offline --manifest-path core/Cargo.toml
 cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets -- -D warnings
 ```
+
+Соберите архив для ручной установки командой `bash core/deploy/build.sh`. Инструкции для служб сервера и агента приведены в [руководстве по установке](docs/guide/installation.md).
 
 Команды локального запуска, перевыпуска ключа и проверки агента через systemd на двух виртуальных машинах ALT p11 приведены в [core/README.md](core/README.md). Для офлайн-сборки зависимости должны быть заранее доступны в кеше Cargo.
 
