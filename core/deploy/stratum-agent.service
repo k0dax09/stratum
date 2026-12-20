@@ -1,0 +1,25 @@
+[Unit]
+Description=Stratum agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=stratum-agent
+Group=stratum-agent
+StateDirectory=stratum-agent
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/stratum/agent.env
+Environment=STRATUM_CORE_AGENT_DB=/var/lib/stratum-agent/device.sqlite
+ExecStart=/usr/local/bin/stratum-core agent-run
+Restart=on-failure
+RestartSec=5s
+RestartPreventExitStatus=77
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
