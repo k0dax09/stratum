@@ -17,6 +17,7 @@ export default defineConfig({
         { text: 'Текущее состояние', link: '/guide/status' },
         { text: 'Сборка и проверка', link: '/guide/core' },
         { text: 'Установка и агенты', link: '/guide/installation' },
+        { text: 'Командная строка', link: '/guide/cli' },
       ] },
       { text: 'Архитектура', items: [
         { text: 'Ядро и агенты', link: '/architecture/core' },
