@@ -21,6 +21,7 @@ trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/$archive" "$out"
 install -m 0755 "$target/release/stratum-core" "$deploy/install.sh" "$stage/$archive/"
 install -m 0644 "$deploy"/*.service "$deploy"/*.env.example "$core/README.md" "$stage/$archive/"
+install -m 0644 "$core/../LICENSE" "$stage/$archive/LICENSE"
 tar -czf "$out/$archive.tar.gz" -C "$stage" "$archive"
 (
   cd -- "$out"

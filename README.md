@@ -21,3 +21,7 @@ cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets --
 [Видение продукта и открытые вопросы](docs/vision.md)
 
 [Сайт документации](https://k0dax09.github.io/stratum/) · [Оглавление в репозитории](docs/index.md) · [Описание проекта](docs/project.md) · [Методика сравнительного эксперимента](docs/experiment.md)
+
+## Лицензия
+
+Исходный код Stratum распространяется по [GNU AGPL версии 3](LICENSE) (`AGPL-3.0-only`). Сторонние зависимости сохраняют свои лицензии.
