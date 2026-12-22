@@ -9,12 +9,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_RELEASES: usize = 64;
+pub(crate) const MAX_RELEASES: usize = 64;
 struct Entry {
     signed: SignedRelease,
     executable: PathBuf,
 }
 pub(crate) struct Catalog {
+    #[allow(dead_code)] // Standalone bundle fixture only verifies catalog contents.
+    root: PathBuf,
     trust: TrustStore,
     entries: BTreeMap<(String, String), Entry>,
 }
@@ -104,7 +106,19 @@ impl Catalog {
                 }
             }
         }
-        Ok(Self { trust, entries })
+        Ok(Self {
+            root: root.to_path_buf(),
+            trust,
+            entries,
+        })
+    }
+    #[allow(dead_code)] // Not used by the standalone verification fixture.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+    #[allow(dead_code)]
+    pub(crate) fn trust_store(&self) -> TrustStore {
+        self.trust.clone()
     }
     pub(crate) fn list(&self) -> Vec<Release> {
         self.entries
