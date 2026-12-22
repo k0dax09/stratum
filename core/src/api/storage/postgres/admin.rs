@@ -1,8 +1,10 @@
 use super::*;
 use crate::api::{
     fingerprint,
+    registry::{DeviceInput, GroupInput, GroupQuery, OperatorInput},
     storage::{AuditRecord, TaskSummary},
-    valid_id, valid_token, DeviceInput, GroupInput, GroupQuery, OperatorInput, TaskQuery,
+    task_routes::TaskQuery,
+    valid_id, valid_token,
 };
 use tokio_postgres::{error::SqlState, GenericClient};
 
@@ -230,7 +232,7 @@ pub(super) mod tests {
     use super::*;
     use crate::api::enrollment::InvitationInput;
     use crate::api::storage::{DispatchInput, DispatchRequest};
-    use crate::api::Role;
+    use crate::contract::Role;
 
     const GROUP: &str = "admin-test";
     fn group(id: &str) -> GroupInput {
