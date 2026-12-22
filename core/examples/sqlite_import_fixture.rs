@@ -13,7 +13,7 @@ const SOURCE: &str = "/work";
 #[path = "../src/contract.rs"]
 #[allow(dead_code)]
 mod contract;
-#[path = "../src/migration.rs"]
+#[path = "../src/db/migration.rs"]
 #[allow(dead_code)]
 mod migration;
 #[allow(dead_code)]
@@ -120,7 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &source,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         )?;
-        db.execute_batch(include_str!("../src/schema.sql"))?;
+        db.execute_batch(include_str!("../src/db/schema.sql"))?;
         db.execute_batch(r#"BEGIN;
           INSERT INTO groups VALUES ('lab'),('other');
           INSERT INTO group_packages VALUES ('lab','bash');
