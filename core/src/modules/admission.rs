@@ -1,0 +1,382 @@
+//! Global offline admission of an already-signed module. This command never
+//! appoints a publisher, dispatches a task, runs an artifact, or edits trust.
+use crate::{
+    module_bundle::{self, SignedRelease, MAX_ARTIFACT},
+    module_catalog::{self, Catalog, MAX_RELEASES},
+    publisher_trust::TrustStore,
+};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::Serialize;
+use std::{
+    env,
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::fd::AsRawFd,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Admission {
+    pub status: &'static str,
+    pub id: String,
+    pub version: String,
+    pub publisher: String,
+    pub sha256: String,
+    pub restart_required: bool,
+}
+
+fn receipt(signed: &SignedRelease, status: &'static str) -> Admission {
+    Admission {
+        status,
+        id: signed.release.id.clone(),
+        version: signed.release.version.clone(),
+        publisher: signed.release.publisher.clone(),
+        sha256: signed.release.sha256.clone(),
+        restart_required: true, // catalog is read at server startup; live state is not queried
+    }
+}
+
+fn read_bundle(path: &Path) -> Result<(SignedRelease, Vec<u8>), &'static str> {
+    module_catalog::real_directory(path)?;
+    let signed: SignedRelease = serde_json::from_slice(&module_catalog::safe_read(
+        &path.join("release.json"),
+        16384,
+    )?)
+    .map_err(|_| "invalid signed module release")?;
+    if path.file_name().and_then(|name| name.to_str()) != Some(&signed.release.version)
+        || path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            != Some(&signed.release.id)
+    {
+        return Err("staged directory must be ID/VERSION");
+    }
+    let mut names = fs::read_dir(path)
+        .map_err(|_| "cannot enumerate staged release")?
+        .map(|e| e.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "cannot enumerate staged release")?;
+    names.sort();
+    if names != ["module", "release.json"] {
+        return Err("staged release must contain exactly module and release.json");
+    }
+    let artifact = module_catalog::safe_read(&path.join("module"), MAX_ARTIFACT)?;
+    Ok((signed, artifact))
+}
+
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn staging(parent: &Path) -> Result<Staging, &'static str> {
+    module_catalog::real_directory(parent)?;
+    let rng = SystemRandom::new();
+    for _ in 0..4 {
+        let mut random = [0u8; 16];
+        rng.fill(&mut random)
+            .map_err(|_| "could not generate staging name")?;
+        let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let path = parent.join(format!(".stratum-catalog-import-{nonce}"));
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(Staging(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("cannot create protected import staging directory"),
+        }
+    }
+    Err("cannot allocate import staging directory")
+}
+
+fn write_file(path: &Path, data: &[u8]) -> Result<(), &'static str> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)
+        .map_err(|_| "cannot create staged release file")?;
+    file.write_all(data)
+        .map_err(|_| "cannot write staged release file")?;
+    file.set_permissions(fs::Permissions::from_mode(0o644))
+        .map_err(|_| "cannot set release file permissions")?;
+    file.sync_all()
+        .map_err(|_| "cannot sync staged release file")
+}
+fn sync_dir(path: &Path) -> Result<(), &'static str> {
+    File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| "cannot sync catalog directory")
+}
+fn rename_noreplace(from: &Path, to: &Path) -> Result<(), &'static str> {
+    let from = CString::new(from.as_os_str().as_bytes()).map_err(|_| "invalid source path")?;
+    let to = CString::new(to.as_os_str().as_bytes()).map_err(|_| "invalid destination path")?;
+    // SAFETY: both paths are valid owned NUL-terminated C strings; Linux
+    // renameat2 with RENAME_NOREPLACE never replaces an existing destination.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err("atomic no-replace publication failed; catalog was not overwritten")
+    }
+}
+
+fn lock_catalog(root: &Path) -> Result<File, &'static str> {
+    module_catalog::real_directory(root)?;
+    let file = File::open(root).map_err(|_| "cannot open catalog directory for admission lock")?;
+    // SAFETY: file is a live directory descriptor; flock's scope is this
+    // open file description and the lock releases when the File is dropped.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Ok(file)
+    } else {
+        Err("another catalog import is active")
+    }
+}
+
+pub(crate) fn admit(
+    root: &Path,
+    trust: TrustStore,
+    source: &Path,
+    apply: bool,
+) -> Result<Admission, &'static str> {
+    let (signed, artifact) = read_bundle(source)?;
+    admit_signed(root, trust, signed, artifact, apply)
+}
+
+pub(crate) fn admit_signed(
+    root: &Path,
+    trust: TrustStore,
+    signed: SignedRelease,
+    artifact: Vec<u8>,
+    apply: bool,
+) -> Result<Admission, &'static str> {
+    let _lock = if apply {
+        Some(lock_catalog(root)?)
+    } else {
+        None
+    };
+    let catalog = Catalog::open_with_trust(root, trust.clone())?;
+    let release = &signed.release;
+    let (publisher, key) = trust.select(&release.id, Some(&release.publisher))?;
+    module_bundle::verify_bundle(&signed, &publisher, &key, &artifact)?;
+    if let Some(existing) = catalog.get(&release.id, &release.version) {
+        if existing != &signed || catalog.artifact(existing)? != artifact {
+            return Err("release ID/version is already registered with different contents");
+        }
+        return Ok(receipt(&signed, "already_present"));
+    }
+    if catalog.list().len() >= MAX_RELEASES {
+        return Err("catalog capacity reached");
+    }
+    let id = root.join(&release.id);
+    let destination = id.join(&release.version);
+    match fs::symlink_metadata(&id) {
+        Ok(_) => module_catalog::real_directory(&id)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if fs::read_dir(root)
+                .map_err(|_| "catalog unavailable")?
+                .count()
+                >= MAX_RELEASES
+            {
+                return Err("catalog module ID capacity reached");
+            }
+        }
+        Err(_) => return Err("cannot inspect catalog module directory"),
+    }
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err("catalog destination appeared; retry plan");
+    }
+    if !apply {
+        return Ok(receipt(&signed, "planned"));
+    }
+    let parent = root
+        .parent()
+        .ok_or("catalog must have a parent directory")?;
+    let stage = staging(parent)?;
+    let staged_id = stage.0.join(&release.id);
+    let staged_version = staged_id.join(&release.version);
+    for directory in [&staged_id, &staged_version] {
+        fs::DirBuilder::new()
+            .mode(0o755)
+            .create(directory)
+            .map_err(|_| "cannot create staged release directory")?;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+            .map_err(|_| "cannot set release directory permissions")?;
+    }
+    write_file(&staged_version.join("module"), &artifact)?;
+    write_file(
+        &staged_version.join("release.json"),
+        &serde_json::to_vec(&signed).map_err(|_| "cannot serialize release")?,
+    )?;
+    sync_dir(&staged_version)?;
+    sync_dir(&staged_id)?;
+    // Publish complete ID/version directory atomically into a protected root.
+    // Any concurrent writer must win create, never overwrite an existing release.
+    module_catalog::real_directory(root)?;
+    if id.exists() {
+        module_catalog::real_directory(&id)?;
+        rename_noreplace(&staged_version, &destination)?;
+        sync_dir(&id)?;
+    } else {
+        rename_noreplace(&staged_id, &id)?;
+    }
+    sync_dir(root)?;
+    Ok(receipt(&signed, "imported"))
+}
+
+pub(crate) fn configured(source: &Path, apply: bool) -> Result<Admission, &'static str> {
+    let root = env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR")
+        .ok_or("explicit global catalog directory required")?;
+    let trust = TrustStore::configured(
+        "STRATUM_CORE_MODULE_TRUST_FILE",
+        "STRATUM_CORE_MODULE_PUBLISHER",
+        "STRATUM_CORE_MODULE_PUBLISHER_KEY",
+    )?
+    .ok_or("explicit module publisher trust required")?;
+    admit(Path::new(&root), trust, source, apply)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module_bundle::{self, Release, SignedRelease};
+    use crate::publisher_trust::TrustStore;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    fn source(parent: &Path, key: &Ed25519KeyPair, version: &str) -> PathBuf {
+        source_bytes(parent, key, version, b"print('hello')\n")
+    }
+    fn source_bytes(parent: &Path, key: &Ed25519KeyPair, version: &str, bytes: &[u8]) -> PathBuf {
+        let path = parent.join("probe").join(version);
+        fs::create_dir_all(&path).unwrap();
+        let release = Release {
+            id: "probe".into(),
+            version: version.into(),
+            protocol: 1,
+            schema: "ping".into(),
+            platform: "linux-x86_64-python3".into(),
+            publisher: "lab".into(),
+            author: "Lab".into(),
+            license: "Apache-2.0".into(),
+            permissions: vec![],
+            size: bytes.len() as u64,
+            sha256: ring::digest::digest(&ring::digest::SHA256, bytes)
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        };
+        let signature = key.sign(&module_bundle::signing_bytes(&release));
+        let signed = SignedRelease {
+            release,
+            signature: signature
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        };
+        fs::write(
+            path.join("release.json"),
+            serde_json::to_vec(&signed).unwrap(),
+        )
+        .unwrap();
+        fs::write(path.join("module"), bytes).unwrap();
+        path
+    }
+    #[test]
+    fn plan_apply_replay_and_reject_unknown_publisher() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let trust = TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+            .unwrap();
+        let staging = temp.path().join("staging");
+        let release = source(&staging, &key, "1.0.0");
+        assert_eq!(
+            admit(&root, trust.clone(), &release, false).unwrap().status,
+            "planned"
+        );
+        assert!(!root.join("probe").exists());
+        assert_eq!(
+            admit(&root, trust.clone(), &release, true).unwrap().status,
+            "imported"
+        );
+        assert_eq!(
+            admit(&root, trust.clone(), &release, true).unwrap().status,
+            "already_present"
+        );
+        let catalog =
+            crate::module_catalog::Catalog::open_with_trust(&root, trust.clone()).unwrap();
+        assert_eq!(catalog.list().len(), 1);
+        let second = source(&staging, &key, "1.0.1");
+        assert_eq!(
+            admit(&root, trust.clone(), &second, true).unwrap().status,
+            "imported"
+        );
+        assert_eq!(
+            crate::module_catalog::Catalog::open_with_trust(&root, trust.clone())
+                .unwrap()
+                .list()
+                .len(),
+            2
+        );
+        let alien = Ed25519KeyPair::from_seed_unchecked(&[10; 32]).unwrap();
+        let wrong = source(&staging, &alien, "2.0.0");
+        assert!(admit(&root, trust.clone(), &wrong, true).is_err());
+        assert!(!root.join("probe/2.0.0").exists());
+        let conflicting = source_bytes(
+            &temp.path().join("other"),
+            &key,
+            "1.0.0",
+            b"print('different')\n",
+        );
+        assert!(admit(&root, trust.clone(), &conflicting, true).is_err());
+        let original = fs::read(root.join("probe/1.0.0/module")).unwrap();
+        assert_eq!(original, b"print('hello')\n");
+        let locked = lock_catalog(&root).unwrap();
+        assert!(admit(&root, trust.clone(), &second, true).is_err());
+        drop(locked);
+        assert_eq!(
+            admit(&root, trust.clone(), &second, true).unwrap().status,
+            "already_present"
+        );
+        fs::write(release.join("module"), b"tampered").unwrap();
+        assert!(admit(&root, trust, &release, false).is_err());
+    }
+    #[test]
+    fn empty_id_directories_cannot_exhaust_catalog_and_leave_invalid_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        for i in 0..MAX_RELEASES {
+            fs::create_dir(root.join(format!("empty-{i}"))).unwrap();
+        }
+        let key = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+        let trust = TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+            .unwrap();
+        let staged = source(&temp.path().join("staging"), &key, "1.0.0");
+        assert!(admit(&root, trust.clone(), &staged, false).is_err());
+        assert!(admit(&root, trust.clone(), &staged, true).is_err());
+        assert!(!root.join("probe").exists());
+        assert!(Catalog::open_with_trust(&root, trust).is_ok());
+    }
+}
