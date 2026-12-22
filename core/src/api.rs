@@ -251,6 +251,10 @@ pub fn router(app: App) -> Router {
         .route("/v1/rollouts/{id}/stop", post(rollout_plan::stop))
         .route("/v1/rollouts/{id}/recovery", get(rollout_plan::recovery))
         .route(
+            "/v1/rollouts/{id}/recovery/challenges",
+            post(recovery::issue_challenge),
+        )
+        .route(
             "/v1/rollouts/{id}/stages/{stage}",
             get(rollout_plan::get_stage),
         )
@@ -261,6 +265,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/agent/enroll", post(enrollment::enroll))
         .route("/v1/agent/claim", post(claim))
+        .route("/v1/agent/recovery-proofs", post(recovery::accept_proof))
         .route("/v1/agent/tasks/{id}/report", post(report))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(app)

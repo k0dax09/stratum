@@ -37,6 +37,7 @@ for stage in test pilot production;do
   stratumctl packages-set "$group" fixture >/dev/null
   jq -nc --arg id "$stage-pc" --arg group "$group" --arg token "$(openssl rand -hex 32)" '{id:$id,group:$group,token:$token}' >"$tmp/agent.json"
   api /v1/devices -H 'Content-Type: application/json' --data-binary @"$tmp/agent.json" >/dev/null
+  jq -r '.token' "$tmp/agent.json" > "$tmp/$stage.token"
 done
 jq -nc '{id:"registry-fixture",plan:{name:"fixture",from_version:"1.0-alt1",version:"2.0-alt1",test:{group:"registry-test",targets:[{device_id:"test-pc",snapshot_id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},pilot:{group:"registry-pilot",targets:[{device_id:"pilot-pc",snapshot_id:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},production:{group:"registry-production",targets:[{device_id:"production-pc",snapshot_id:"cccccccccccccccccccccccccccccccc"}]}}}' > "$tmp/plan.json"
 [[ $(status /v1/rollouts -H 'Content-Type: application/json' --data-binary @"$tmp/plan.json") == 201 ]]
@@ -76,7 +77,11 @@ api /v1/rollouts/registry-fixture/recovery | jq -e '.phase=="stopped" and (.task
 [[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
 for stage in test pilot production;do api "/v1/tasks?group=registry-$stage"|jq -e 'length==0' >/dev/null;done
 echo 'PASS: explicit v5 recovery schema refuses online upgrade, accepts stopped migration and preserves stopped plan; runtime role append-only, no tasks or proof'
-key=$(printf 'ab%.0s' {1..32}); other=$(printf 'cd%.0s' {1..32})
+# Disposable lab signer only; the production provider key never lives on a server.
+openssl genpkey -algorithm ED25519 -out "$tmp/provider-fixture.pem"
+openssl pkey -in "$tmp/provider-fixture.pem" -pubout -outform DER -out "$tmp/provider-fixture.der"
+key=$(python3 -c 'import pathlib,sys; data=pathlib.Path(sys.argv[1]).read_bytes(); assert len(data)==44 and data[:12]==bytes.fromhex("302a300506032b6570032100"); print(data[12:].hex())' "$tmp/provider-fixture.der")
+other=$(printf 'cd%.0s' {1..32})
 jq -nc --arg key "$key" '{public_key:$key}' >"$tmp/recovery-key"
 jq -nc --arg key "$other" '{public_key:$key}' >"$tmp/other-key"
 [[ $(status /v1/devices/test-pc/recovery-key -X PUT -H 'Content-Type: application/json' --data-binary @"$tmp/recovery-key") == 201 ]]
@@ -92,4 +97,63 @@ api /v1/rollouts/registry-fixture | diff -u "$tmp/stopped" -
 [[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
 for stage in test pilot production;do api "/v1/tasks?group=registry-$stage"|jq -e 'length==0' >/dev/null;done
 echo 'PASS: recovery key admin registration, duplicate/rotation denied, persisted after restart, one audit and no task mutation'
+
+# A separate disposable plan exercises real HTTP claim + stop. The test
+# expires its lease explicitly in the fixture DB; no RPM is executed.
+agent_status(){ printf 'Authorization: Bearer %s\n' "$(<"$tmp/test.token")"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -o "$tmp/agent-response" -w '%{http_code}' "$STRATUM_CORE_URL$1" "${@:2}"; }
+jq '.id="challenge-fixture"' "$tmp/plan.json" > "$tmp/challenge-plan"
+[[ $(status /v1/rollouts -H 'Content-Type: application/json' --data-binary @"$tmp/challenge-plan") == 201 ]]
+[[ $(agent_status /v1/agent/claim -X POST) == 204 ]]
+[[ $(status /v1/rollouts/challenge-fixture/stages/test/submit -H 'Content-Type: application/json' --data '{"approve":"test"}') == 201 ]]
+[[ $(agent_status /v1/agent/claim -X POST) == 200 ]]
+task=$(jq -er '.id' "$tmp/agent-response"); attempt=$(jq -er '.attempt' "$tmp/agent-response")
+[[ $task =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]]
+jq -nc --argjson id "$task" '{task_id:$id}' >"$tmp/challenge-body"
+api /v1/rollouts/challenge-fixture/stop -H 'Content-Type: application/json' --data '{"reason":"fixture uncertain claim"}' >/dev/null
+challenge_url=/v1/rollouts/challenge-fixture/recovery/challenges
+[[ $(status "$challenge_url" -H 'Content-Type: application/json' --data-binary @"$tmp/challenge-body") == 409 ]]
+pg -qc "UPDATE tasks SET lease_until=1 WHERE id=$task"
+[[ $(agent_status /v1/agent/claim -X POST) == 204 ]]
+[[ $(status "$challenge_url" -H 'Content-Type: application/json' --data-binary @"$tmp/challenge-body") == 201 ]]
+cp "$tmp/response" "$tmp/issued-challenge"
+jq -e --argjson task "$task" --argjson attempt "$attempt" '.rollout_id=="challenge-fixture" and .task_id==$task and .attempt==$attempt and .device=="test-pc" and .package=="fixture" and .from_version=="1.0-alt1" and .target_version=="2.0-alt1" and .snapshot_id=="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and (.nonce|length)==64 and (.expires_at-.issued_at)==300' "$tmp/issued-challenge" >/dev/null
+systemctl restart stratum-server;ready
+[[ $(status "$challenge_url" -H 'Content-Type: application/json' --data-binary @"$tmp/challenge-body") == 200 ]]
+diff -u "$tmp/issued-challenge" "$tmp/response"
+api /v1/rollouts/challenge-fixture/recovery | jq -e '.phase=="stopped" and .tasks[0].disposition=="uncertain_fenced"' >/dev/null
+[[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.challenge_issued'") == 1 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
+[[ $(agent_status /v1/agent/claim -X POST) == 204 ]]
+echo 'PASS: exact stopped challenge issued via HTTPS, live lease denied, restart returned same nonce and fence remained; no RPM executed'
+
+# This phase deliberately signs a synthetic observation. Real restored Btrfs
+# observation was independently verified in alt-p11-recovery-proof-qemu;
+# a connected provider is still a separate acceptance gate.
+python3 - "$tmp" <<'PYFIX'
+import json,pathlib,subprocess,sys
+p=pathlib.Path(sys.argv[1])
+c=json.loads((p/"issued-challenge").read_text())
+o={"provider":"btrfs-v1","package":c["package"],"version":c["from_version"],"rpm_verified":True,"fsid":"99"*16,"source_uuid":"11"*16,"snapshot_uuid":c["snapshot_id"],"snapshot_generation":18,"snapshot_change_transaction":13,"snapshot_creation_transaction":13,"snapshot_readonly":True,"restored_uuid":"33"*16,"restored_parent_uuid":c["snapshot_id"],"boot_id":"55"*16}
+def sign(obs,path):
+    message=p/"proof-message"
+    message.write_bytes(b"STRATUM-RECOVERY-PROOF-V1\x00"+json.dumps([c,obs],separators=(",",":"),ensure_ascii=False).encode())
+    sig=subprocess.check_output(["openssl","pkeyutl","-sign","-rawin","-inkey",str(p/"provider-fixture.pem"),"-in",str(message)])
+    assert len(sig)==64
+    (p/path).write_text(json.dumps({"challenge":c,"observation":obs,"signature":sig.hex()}))
+sign(o,"good-proof")
+sign(dict(o,version=c["target_version"]),"wrong-version-proof")
+PYFIX
+proof_url=/v1/agent/recovery-proofs
+[[ $(agent_status "$proof_url" -H 'Content-Type: application/json' --data-binary @"$tmp/wrong-version-proof") == 400 ]]
+wrong_agent_status(){ printf 'Authorization: Bearer %s\n' "$(<"$tmp/pilot.token")"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -o "$tmp/wrong-agent-response" -w '%{http_code}' "$STRATUM_CORE_URL$1" "${@:2}"; }
+[[ $(wrong_agent_status "$proof_url" -H 'Content-Type: application/json' --data-binary @"$tmp/good-proof") == 403 ]]
+[[ $(agent_status "$proof_url" -H 'Content-Type: application/json' --data-binary @"$tmp/good-proof") == 201 ]]
+jq -e --argjson task "$task" '.task_id==$task and .fence_cleared==false' "$tmp/agent-response" >/dev/null
+systemctl restart stratum-server;ready
+[[ $(agent_status "$proof_url" -H 'Content-Type: application/json' --data-binary @"$tmp/good-proof") == 409 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 1 ]]
+[[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.proof_verified'") == 1 ]]
+api /v1/rollouts/challenge-fixture/recovery|jq -e '.tasks[0].disposition=="uncertain_fenced"' >/dev/null
+[[ $(agent_status /v1/agent/claim -X POST) == 204 ]]
+echo 'PASS: authenticated HTTPS recovery proof of synthetic observation signed by fixture key, wrong version and device denied, replay rejected after restart, fence remains'
 systemctl stop stratum-server

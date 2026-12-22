@@ -803,17 +803,26 @@ pub(super) async fn recovery(
     }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-    require_stage(&tx, "test")?;
-    let view = load(&tx, &id)?.ok_or_else(ApiError::missing)?;
+    let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let view = recovery_view_sqlite(&tx, &id, now)?;
+    tx.commit()?;
+    Ok(Json(view))
+}
+pub(super) fn recovery_view_sqlite(
+    tx: &Connection,
+    id: &str,
+    now: i64,
+) -> Result<RecoveryView, ApiError> {
+    require_stage(tx, "test")?;
+    let view = load(tx, id)?.ok_or_else(ApiError::missing)?;
     if view.phase != "stopped" {
         return Err(ApiError::conflict(
             "stop rollout before inspecting recovery",
         ));
     }
-    let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
     let mut tasks = Vec::new();
     for stage in ["test", "pilot", "production"] {
-        let Some(receipt) = stage_receipt(&tx, &id, stage)? else {
+        let Some(receipt) = stage_receipt(tx, id, stage)? else {
             continue;
         };
         let (group, action) = tx.query_row(
@@ -838,12 +847,11 @@ pub(super) async fn recovery(
             &view.plan, stage, &group, &action, rows, now,
         )?);
     }
-    tx.commit()?;
-    Ok(Json(RecoveryView {
-        id,
+    Ok(RecoveryView {
+        id: id.into(),
         phase: view.phase,
         tasks,
-    }))
+    })
 }
 
 #[derive(Deserialize)]

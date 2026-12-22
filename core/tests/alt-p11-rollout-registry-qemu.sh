@@ -33,3 +33,7 @@ grep -aF 'PASS: immutable rollout registration' "$work/server.serial.log"
 grep -aF 'PASS: explicit v5 recovery schema' "$work/server.serial.log"
 
 grep -aF 'PASS: recovery key admin registration' "$work/server.serial.log"
+
+grep -aF 'PASS: exact stopped challenge issued via HTTPS' "$work/server.serial.log"
+
+grep -aF 'PASS: authenticated HTTPS recovery proof of synthetic observation' "$work/server.serial.log"
