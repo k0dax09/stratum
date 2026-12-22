@@ -135,7 +135,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> Result<(), &'static str> {
     }
 }
 
-fn lock_catalog(root: &Path) -> Result<File, &'static str> {
+pub(crate) fn lock_catalog(root: &Path) -> Result<File, &'static str> {
     module_catalog::real_directory(root)?;
     let file = File::open(root).map_err(|_| "cannot open catalog directory for admission lock")?;
     // SAFETY: file is a live directory descriptor; flock's scope is this
@@ -263,6 +263,7 @@ pub(crate) fn admit_signed(
 }
 
 pub(crate) fn configured(source: &Path, apply: bool) -> Result<Admission, &'static str> {
+    let _policy = crate::publisher_trust::policy_document::configured_shared_lock()?;
     let root = env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR")
         .ok_or("explicit global catalog directory required")?;
     let trust = TrustStore::configured(

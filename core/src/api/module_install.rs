@@ -17,6 +17,18 @@ pub(super) async fn revoked(actor: Actor, State(app): State<App>) -> Result<Json
     Ok(Json(json!({"items": app.module_catalog()?.revoked()})))
 }
 
+pub(super) async fn trust_history(
+    actor: Actor,
+    State(app): State<App>,
+) -> Result<Json<Value>, ApiError> {
+    actor.admin()?;
+    let history = app.0.module_policy_history.as_ref().ok_or(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "module policy file history unavailable",
+    ))?;
+    Ok(Json(json!(history)))
+}
+
 pub(super) async fn admissions(
     actor: Actor,
     State(app): State<App>,

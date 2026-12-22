@@ -3,7 +3,7 @@
 use crate::module_bundle::{
     decode_hex, signed_fingerprint, valid_id, valid_version, verify_release, SignedRelease,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -15,7 +15,9 @@ const MAX_POLICY: usize = 65536;
 const MAX_PUBLISHERS: usize = 64;
 const MAX_IDS: usize = 256;
 const MAX_RETIRED_PINS: usize = 256;
-#[derive(Deserialize)]
+#[path = "publisher_policy_document.rs"]
+pub(crate) mod policy_document;
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
     publishers: Vec<Publisher>,
@@ -26,21 +28,21 @@ struct Policy {
     #[serde(default)]
     retired_module_keys: Vec<RetiredModuleKey>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Publisher {
     id: String,
     public_key: String,
     ids: Vec<String>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RetiredModuleKey {
     publisher: String,
     public_key: String,
     pins: Vec<RetiredPin>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RetiredPin {
     id: String,
@@ -71,12 +73,17 @@ impl TrustStore {
             retired: BTreeMap::new(),
         })
     }
+    #[allow(dead_code)] // plain-policy fixture contracts still exercise this entrypoint
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > MAX_POLICY {
             return Err("publisher policy exceeds size bound");
         }
         let policy: Policy =
             serde_json::from_slice(bytes).map_err(|_| "invalid publisher policy")?;
+        Self::from_policy(policy)
+    }
+
+    fn from_policy(policy: Policy) -> Result<Self, &'static str> {
         if !(1..=MAX_PUBLISHERS).contains(&policy.publishers.len()) {
             return Err("invalid publisher count");
         }
@@ -244,8 +251,7 @@ impl TrustStore {
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self, &'static str> {
-        let bytes = read_root_policy(path, MAX_POLICY)?;
-        Self::parse(&bytes)
+        policy_document::PolicyDocument::read(path)?.trust()
     }
     pub(crate) fn configured(
         file_var: &str,
@@ -417,5 +423,36 @@ mod tests {
         bad["retired_module_keys"][0]["pins"][0]["signed_sha256"] =
             serde_json::json!("0".repeat(64));
         assert!(parse(&bad).is_err());
+    }
+    #[test]
+    fn managed_policy_history_has_exact_chain_and_no_fabricated_initial_event() {
+        use super::policy_document::PolicyDocument;
+        let initial = serde_json::json!({"publishers":[{"id":"alpha","public_key":"11".repeat(32),"ids":["probe"]}]});
+        let initial_bytes = serde_json::to_vec(&initial).unwrap();
+        let first = PolicyDocument::parse(&initial_bytes).unwrap();
+        assert!(first.history().is_empty());
+        let mut candidate = initial.clone();
+        candidate["revoked_module_ids"] = serde_json::json!(["probe"]);
+        let second = PolicyDocument::parse(&serde_json::to_vec(&candidate).unwrap()).unwrap();
+        let updated = first.updated(&second, "planned revocation", 123).unwrap();
+        let history = updated.history();
+        assert_eq!(history.len(), 1);
+        let event = serde_json::to_value(&history[0]).unwrap();
+        assert_eq!(event["revision"], 1);
+        assert_eq!(event["at"], 123);
+        assert_eq!(event["from_sha256"], first.policy_sha256());
+        assert_eq!(event["to_sha256"], second.policy_sha256());
+        let encoded = updated.encode().unwrap();
+        let read_back = PolicyDocument::parse(&encoded).unwrap();
+        assert_eq!(read_back.policy_sha256(), second.policy_sha256());
+        assert!(read_back.trust().unwrap().is_revoked("probe"));
+        let no_op = read_back.updated(&second, "not a transition", 124).unwrap();
+        assert_eq!(no_op.history().len(), 1);
+        let mut tamper: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        tamper["history"][0]["to_sha256"] = serde_json::json!("0".repeat(64));
+        assert!(PolicyDocument::parse(&serde_json::to_vec(&tamper).unwrap()).is_err());
+        assert!(!serde_json::to_string(&history)
+            .unwrap()
+            .contains(&"11".repeat(32)));
     }
 }

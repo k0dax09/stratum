@@ -15,6 +15,7 @@ Stratum. Управление группами компьютеров
   module-import КАТАЛОГ            Подключить подписанный релиз к каталогу (admin, HTTPS)
   module-admissions                Квитанции приёма подписанных релизов (admin, JSON)
   module-revoked                   Отозванные релизы общего каталога (admin, JSON)
+  module-trust-history             История действующей файловой политики (admin, JSON)
   module-install ГРУППА ЗАПРОС ID ВЕРСИЯ [SHA256]   Установить точный модуль (admin, JSON)
   module-update ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA   Заменить точный релиз (admin)
   module-restore ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA  Восстановить удалённый релиз (admin)
@@ -97,7 +98,7 @@ case "$action" in
   module-results|script-results)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
     ;;
-  modules|scripts|module-admissions|module-revoked)
+  modules|scripts|module-admissions|module-revoked|module-trust-history)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
     ;;
   module-import)
@@ -323,6 +324,9 @@ case "$action" in
     ;;
   module-revoked)
     request "$url/v1/modules/revoked" | jq -ae .
+    ;;
+  module-trust-history)
+    request "$url/v1/modules/trust-history" | jq -ae .
     ;;
   module-status)
     roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
