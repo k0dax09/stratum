@@ -62,4 +62,9 @@ The API and the SDKs are not declared stable yet. Public module publishing and a
 
 ## License
 
-Stratum is licensed under [GNU AGPL v3 only](LICENSE) (`AGPL-3.0-only`). Third-party dependencies retain their own licenses.
+- Core, agent, CLI and panel: [AGPL-3.0-only](LICENSE).
+- Module SDK, protocol and examples: [Apache-2.0](core/module-sdk/LICENSE).
+- Documentation: [CC BY-SA 4.0](docs/LICENSE).
+- [Original branding assets and usage policy](branding/README.md).
+
+See [LICENSES.md](LICENSES.md) for the precise component boundaries and exceptions. Third-party dependencies retain their own licenses.
