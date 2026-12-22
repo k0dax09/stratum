@@ -6,6 +6,9 @@ pub struct Subvolume {
     pub uuid: [u8; 16],
     pub parent_uuid: [u8; 16],
     pub generation: u64,
+    pub change_transaction: u64,
+    pub creation_transaction: u64,
+    pub received_uuid: [u8; 16],
     pub readonly: bool,
 }
 
@@ -17,10 +20,18 @@ pub struct Receipt {
     pub snapshot_id: u64,
     pub snapshot_uuid: [u8; 16],
     pub generation: u64,
+    pub change_transaction: u64,
+    pub creation_transaction: u64,
 }
 
 fn valid(v: &Subvolume) -> bool {
-    v.fsid != [0; 16] && v.uuid != [0; 16] && v.id >= 256 && v.generation > 0
+    v.fsid != [0; 16]
+        && v.uuid != [0; 16]
+        && v.id >= 256
+        && v.generation > 0
+        && v.change_transaction > 0
+        && v.creation_transaction > 0
+        && v.received_uuid == [0; 16]
 }
 
 impl Receipt {
@@ -33,6 +44,7 @@ impl Receipt {
             || source.id == snapshot.id
             || source.uuid == snapshot.uuid
             || snapshot.parent_uuid != source.uuid
+            || snapshot.change_transaction != snapshot.creation_transaction
         {
             return Err("invalid_snapshot_lineage");
         }
@@ -43,6 +55,8 @@ impl Receipt {
             snapshot_id: snapshot.id,
             snapshot_uuid: snapshot.uuid,
             generation: snapshot.generation,
+            change_transaction: snapshot.change_transaction,
+            creation_transaction: snapshot.creation_transaction,
         })
     }
     pub fn verify(&self, source: &Subvolume, snapshot: &Subvolume) -> Result<(), &'static str> {
@@ -62,7 +76,9 @@ impl Receipt {
             || snapshot.id != self.snapshot_id
             || snapshot.uuid != self.snapshot_uuid
             || snapshot.parent_uuid != self.source_uuid
-            || snapshot.generation != self.generation
+            || snapshot.generation < self.generation
+            || snapshot.change_transaction != self.change_transaction
+            || snapshot.creation_transaction != self.creation_transaction
         {
             return Err("snapshot_identity_changed");
         }
@@ -81,13 +97,15 @@ impl Receipt {
     }
     pub fn encode(&self) -> String {
         format!(
-            "btrfs-v1\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "btrfs-v2\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             hex(&self.fsid),
             self.source_id,
             hex(&self.source_uuid),
             self.snapshot_id,
             hex(&self.snapshot_uuid),
-            self.generation
+            self.generation,
+            self.change_transaction,
+            self.creation_transaction
         )
     }
     pub fn decode(data: &str) -> Result<Self, &'static str> {
@@ -99,7 +117,7 @@ impl Receipt {
             .ok_or("invalid_receipt")?
             .split('\t')
             .collect();
-        let ["btrfs-v1", fsid, root_id, root_uuid, snap_id, snap_uuid, generation] =
+        let ["btrfs-v2", fsid, root_id, root_uuid, snap_id, snap_uuid, generation, change, creation] =
             fields.as_slice()
         else {
             return Err("invalid_receipt");
@@ -129,17 +147,40 @@ impl Receipt {
             snapshot_id: snap_id.parse().map_err(|_| "invalid_receipt")?,
             snapshot_uuid: uuid(snap_uuid)?,
             generation: generation.parse().map_err(|_| "invalid_receipt")?,
+            change_transaction: change.parse().map_err(|_| "invalid_receipt")?,
+            creation_transaction: creation.parse().map_err(|_| "invalid_receipt")?,
         };
         if receipt.source_id < 256
             || receipt.snapshot_id < 256
             || receipt.source_id == receipt.snapshot_id
             || receipt.source_uuid == receipt.snapshot_uuid
             || receipt.generation == 0
+            || receipt.change_transaction == 0
+            || receipt.creation_transaction != receipt.change_transaction
             || receipt.encode() != data
         {
             return Err("invalid_receipt");
         }
         Ok(receipt)
+    }
+    pub fn authorize_bound(
+        &self,
+        expected_id: &str,
+        actual_digest: &str,
+        expected_digest: &str,
+        source: &Subvolume,
+        snapshot: &Subvolume,
+    ) -> Result<(), &'static str> {
+        if expected_id != self.receipt_id()
+            || actual_digest != expected_digest
+            || actual_digest.len() != 64
+            || !actual_digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err("snapshot_binding_mismatch");
+        }
+        self.verify(source, snapshot)
     }
     pub fn receipt_id(&self) -> String {
         hex(&self.snapshot_uuid)
@@ -191,12 +232,20 @@ pub fn inspect_dir(path: &std::path::Path) -> Result<Subvolume, &'static str> {
         uuid: info[296..312].try_into().unwrap(),
         parent_uuid: info[312..328].try_into().unwrap(),
         generation: read_u64(&info, 280),
+        change_transaction: read_u64(&info, 344),
+        creation_transaction: read_u64(&info, 352),
+        received_uuid: info[328..344].try_into().unwrap(),
         readonly: read_u64(&flags, 0) & 2 != 0,
     };
     if !valid(&volume) {
         return Err("invalid_btrfs_identity");
     }
     Ok(volume)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn inspect_dir(_path: &std::path::Path) -> Result<Subvolume, &'static str> {
+    Err("unsupported_btrfs_fixture_architecture")
 }
 
 #[cfg(test)]
@@ -209,6 +258,9 @@ mod tests {
             uuid: [uuid; 16],
             parent_uuid: [parent; 16],
             generation: 100,
+            change_transaction: 100,
+            creation_transaction: 100,
+            received_uuid: [0; 16],
             readonly,
         }
     }
@@ -220,10 +272,58 @@ mod tests {
         let receipt = Receipt::issue(&root, &snapshot).unwrap();
         assert!(receipt.verify(&root, &snapshot).is_ok());
         assert!(receipt.verify_restored(&snapshot, &restored).is_ok());
+        // Creating a child can advance root-item generation, not inode ctransid.
+        let later_snapshot = Subvolume {
+            generation: 101,
+            ..snapshot.clone()
+        };
+        assert!(receipt.verify(&root, &later_snapshot).is_err());
+        assert!(receipt.verify_restored(&later_snapshot, &restored).is_ok());
+        assert!(receipt
+            .verify_restored(
+                &Subvolume {
+                    change_transaction: 101,
+                    ..later_snapshot.clone()
+                },
+                &restored
+            )
+            .is_err());
+        assert!(receipt
+            .verify_restored(
+                &Subvolume {
+                    creation_transaction: 101,
+                    ..later_snapshot
+                },
+                &restored
+            )
+            .is_err());
+
+        let digest = "a".repeat(64);
+        assert!(receipt
+            .authorize_bound(&receipt.receipt_id(), &digest, &digest, &root, &snapshot)
+            .is_ok());
+        assert!(receipt
+            .authorize_bound(&"f".repeat(32), &digest, &digest, &root, &snapshot)
+            .is_err());
+        assert!(receipt
+            .authorize_bound(
+                &receipt.receipt_id(),
+                &"b".repeat(64),
+                &digest,
+                &root,
+                &snapshot
+            )
+            .is_err());
+        let mut drift = snapshot.clone();
+        drift.generation += 1;
+        assert!(receipt
+            .authorize_bound(&receipt.receipt_id(), &digest, &digest, &root, &drift)
+            .is_err());
+
         let encoded = receipt.encode();
         assert_eq!(Receipt::decode(&encoded).unwrap(), receipt);
         assert!(Receipt::decode(&(encoded.clone() + "extra")).is_err());
-        assert!(Receipt::decode(&encoded.replace("btrfs-v1", "btrfs-v2")).is_err());
+        assert!(Receipt::decode(&encoded.replace("btrfs-v2", "btrfs-v3")).is_err());
         assert!(Receipt::decode(&encoded.replace("257", "0257")).is_err());
         assert!(
             Receipt::decode(&encoded.replace(&receipt.receipt_id(), &"00".repeat(16))).is_err()

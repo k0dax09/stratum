@@ -12,6 +12,12 @@ if [[ $cmdline == *stratum_btrfs_phase=restored* ]];then
   grep -Fxq STRATUM_D3_FIXTURE_V1 /usr/share/stratum-rollout-fixture/marker
   grep -Fxq home-after /home/home-marker
   rpm -V stratum-rollout-fixture
+  if [[ $cmdline == *stratum_btrfs_helper_fixture=1* ]];then
+    top=/mnt/stratum-root-top;install -d -m 0700 "$top"
+    mount -t btrfs -o subvolid=5,nosuid,nodev /dev/vda "$top"
+    trap 'umount "$top"' EXIT
+    /opt/btrfs-receipt-fixture verify-restored
+  fi
   echo 'PASS: restored Btrfs root booted, signed RPM back to 1.0, separate home change preserved'
 else
   [[ $(findmnt -n -o FSROOT /) == /@ ]]
@@ -43,9 +49,62 @@ PY
   [[ $(gpg --homedir "$gnupg" --batch --with-colons --fingerprint|awk -F: '$1=="fpr"{print $10;exit}') == "$key" ]]
   rm -rf -- "$gnupg"
   [[ $(sha256sum /opt/root-update-rpm|cut -d' ' -f1) == $(cat /opt/root-update-sha256) ]]
-  rpm --import /opt/root-update-public
-  rpm -Kv /opt/root-update-rpm
-  rpm -Uvh /opt/root-update-rpm
+  if [[ $cmdline == *stratum_btrfs_helper_fixture=1* ]];then
+    root=/var/lib/stratum-package-helper-experiment
+    /opt/btrfs-receipt-fixture issue > "$top/stratum-receipt.tsv"
+    chmod 600 "$top/stratum-receipt.tsv"
+    sid=$(cut -f6 "$top/stratum-receipt.tsv");[[ $sid =~ ^[0-9a-f]{32}$ ]]
+    cp -p "$top/stratum-receipt.tsv" /tmp/stratum-original-receipt
+    artifact=stratum-rollout-fixture-2.0-alt1.noarch.rpm
+    install -m 0600 /opt/root-update-rpm "$root/$artifact"
+    mv "$root/trust" "$root/trust-v1";mv "$root/verify" "$root/verify-v1"
+    install -d -m 0700 "$root/trust" "$root/verify"
+    gpg --homedir "$root/trust" --batch --import /opt/root-update-public
+    rpm --dbpath "$root/verify" --initdb
+    rpm --dbpath "$root/verify" --import /opt/root-update-public
+    rpm --import /opt/root-update-public
+    configure_policy(){
+      local digest
+      digest=$(sha256sum "$top/stratum-receipt.tsv"|cut -d' ' -f1)
+      printf '%s\t%s\n' "$sid" "$digest" > "$root/snapshot.tsv"
+      printf 'stratum-rollout-fixture\t1.0-alt1\t2.0-alt1\t%s\t%s\t%s\t%s\t%s\n' "$artifact" "$(cat /opt/root-update-sha256)" "$key" "$sid" "$digest" > "$root/update.tsv"
+    }
+    install -m 0755 /opt/btrfs-helper /opt/d3-package-helper
+    configure_policy
+    systemctl start stratum-package-helper-experiment.socket
+    submit(){
+      runuser -u stratum-agent -- python3 - "$1" "$2" <<'PYTEST'
+import socket,sys
+sid, outcome=sys.argv[1:]
+s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.settimeout(110);s.connect("/run/stratum-package-helper.sock")
+s.sendall(f"update-exact\tstratum-rollout-fixture\t1.0-alt1\t2.0-alt1\t{sid}\n".encode());s.shutdown(socket.SHUT_WR)
+reply=b""
+while len(reply)<512:
+    packet=s.recv(512)
+    if not packet: break
+    reply+=packet
+s.close()
+if outcome=="ok": assert reply==b"OK 2.0-alt1\n", reply
+else: assert reply.startswith(b"ERR "),reply
+print(reply.decode().strip())
+PYTEST
+    }
+    submit 00000000000000000000000000000000 denied
+    awk 'BEGIN{FS=OFS="\t"}{$7=$7+1;print}' /tmp/stratum-original-receipt > "$top/stratum-receipt.tsv"
+    configure_policy
+    submit "$sid" denied
+    [[ $(rpm -q stratum-rollout-fixture) == stratum-rollout-fixture-1.0-alt1.noarch ]]
+    cp -p /tmp/stratum-original-receipt "$top/stratum-receipt.tsv"
+    configure_policy
+    submit "$sid" ok
+    submit "$sid" ok
+    systemctl stop stratum-package-helper-experiment.socket
+    echo 'PASS: Btrfs helper denied tampered generation and wrong snapshot, genuine receipt applied'
+  else
+    rpm --import /opt/root-update-public
+    rpm -Kv /opt/root-update-rpm
+    rpm -Uvh /opt/root-update-rpm
+  fi
   [[ $(rpm -q stratum-rollout-fixture) == stratum-rollout-fixture-2.0-alt1.noarch ]]
   grep -Fxq STRATUM_D3_FIXTURE_V2 /usr/share/stratum-rollout-fixture/marker
   echo home-after >/home/home-marker
