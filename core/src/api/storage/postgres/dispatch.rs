@@ -132,59 +132,16 @@ pub(super) async fn dispatch_locked(
                 ));
             }
         }
-        if let Action::ModuleInstall { release } = &input.action {
+        let compatibility =
+            crate::api::storage::compatibility::Compatibility::for_action(&input.action);
+        if compatibility.roster_requirement().is_some() {
             for id in &ids {
                 let detail = super::device_card(tx, id, group)
                     .await?
                     .and_then(|card| card.inventory_detail);
-                if !crate::api::module_install::compatible(
-                    detail.as_deref(),
-                    &release.release.platform,
-                    &release.release.schema,
-                ) {
-                    return Err(DispatchError::Conflict(
-                        "module installation requires compatible agent inventory",
-                    ));
-                }
-            }
-        }
-        if matches!(
-            &input.action,
-            Action::ModuleReplace { .. }
-                | Action::ModuleRemove { .. }
-                | Action::ModuleStatus { .. }
-                | Action::ModuleInvoke { .. }
-        ) {
-            let platform = match &input.action {
-                Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
-                    Some((
-                        release.release.platform.as_str(),
-                        release.release.schema.as_str(),
-                    ))
-                }
-                _ => None,
-            };
-            for id in &ids {
-                let detail = super::device_card(tx, id, group)
-                    .await?
-                    .and_then(|c| c.inventory_detail);
-                if !crate::api::module_install::lifecycle_compatible(detail.as_deref(), platform) {
-                    return Err(DispatchError::Conflict(
-                        "module lifecycle requires compatible agent inventory",
-                    ));
-                }
-            }
-        }
-        if let Action::ScriptRun { script, .. } = &input.action {
-            for id in &ids {
-                let detail = super::device_card(tx, id, group)
-                    .await?
-                    .and_then(|c| c.inventory_detail);
-                if !crate::api::script_run::compatible(detail.as_deref(), &script.script.engine) {
-                    return Err(DispatchError::Conflict(
-                        "script execution requires compatible agent inventory",
-                    ));
-                }
+                compatibility
+                    .check(detail.as_deref())
+                    .map_err(DispatchError::Conflict)?;
             }
         }
         if let Some(packages) = packages {
