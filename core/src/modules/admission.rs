@@ -2,7 +2,7 @@
 //! appoints a publisher, dispatches a task, runs an artifact, or edits trust.
 use crate::{
     module_bundle::{self, SignedRelease, MAX_ARTIFACT},
-    module_catalog::{self, Catalog, MAX_RELEASES},
+    module_catalog::{self, AdmissionRecord, AdmissionSource, Catalog, MAX_RELEASES},
     publisher_trust::TrustStore,
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -155,7 +155,14 @@ pub(crate) fn admit(
     apply: bool,
 ) -> Result<Admission, &'static str> {
     let (signed, artifact) = read_bundle(source)?;
-    admit_signed(root, trust, signed, artifact, apply)
+    admit_signed(
+        root,
+        trust,
+        signed,
+        artifact,
+        apply,
+        AdmissionSource::LocalCli,
+    )
 }
 
 pub(crate) fn admit_signed(
@@ -164,6 +171,7 @@ pub(crate) fn admit_signed(
     signed: SignedRelease,
     artifact: Vec<u8>,
     apply: bool,
+    source: AdmissionSource,
 ) -> Result<Admission, &'static str> {
     let _lock = if apply {
         Some(lock_catalog(root)?)
@@ -222,6 +230,13 @@ pub(crate) fn admit_signed(
     write_file(
         &staged_version.join("release.json"),
         &serde_json::to_vec(&signed).map_err(|_| "cannot serialize release")?,
+    )?;
+    // The server writes the receipt itself before publishing the complete
+    // release directory. Plan, failed verification and replay never add one.
+    let record = AdmissionRecord::new(release, source)?;
+    write_file(
+        &staged_version.join("admission.json"),
+        &serde_json::to_vec(&record).map_err(|_| "cannot serialize admission receipt")?,
     )?;
     sync_dir(&staged_version)?;
     sync_dir(&staged_id)?;
@@ -362,6 +377,72 @@ mod tests {
         fs::write(release.join("module"), b"tampered").unwrap();
         assert!(admit(&root, trust, &release, false).is_err());
     }
+    #[test]
+    fn admission_receipt_is_published_with_release_and_survives_replay() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
+        let trust = TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+            .unwrap();
+        let staged = source(&temp.path().join("staging"), &key, "1.0.0");
+        let receipt_path = root.join("probe/1.0.0/admission.json");
+        admit(&root, trust.clone(), &staged, false).unwrap();
+        assert!(!receipt_path.exists());
+        let imported = admit(&root, trust.clone(), &staged, true).unwrap();
+        let receipt =
+            fs::read(&receipt_path).expect("receipt must be atomically published with the release");
+        let value: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+        assert_eq!(value["id"], "probe");
+        assert_eq!(value["version"], "1.0.0");
+        assert_eq!(value["publisher"], "lab");
+        assert_eq!(value["sha256"], imported.sha256);
+        assert_eq!(value["source"], "local_cli");
+        assert!(value["admitted_at"].as_u64().unwrap() > 0);
+        assert_eq!(
+            admit(&root, trust.clone(), &staged, true).unwrap().status,
+            "already_present"
+        );
+        assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+        assert!(Catalog::open_with_trust(&root, trust.clone()).is_ok());
+        let mut bad = value;
+        bad["sha256"] = serde_json::json!("0".repeat(64));
+        fs::write(&receipt_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Catalog::open_with_trust(&root, trust).is_err());
+    }
+
+    #[test]
+    fn publisher_cannot_supply_receipt_and_legacy_release_has_no_invented_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[18; 32]).unwrap();
+        let trust = TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+            .unwrap();
+        let staged = source(&temp.path().join("staging"), &key, "1.0.0");
+        fs::write(staged.join("admission.json"), b"{}").unwrap();
+        assert!(admit(&root, trust.clone(), &staged, true).is_err());
+        assert!(!root.join("probe").exists());
+        fs::remove_file(staged.join("admission.json")).unwrap();
+        let legacy = root.join("probe/1.0.0");
+        fs::create_dir_all(&legacy).unwrap();
+        for name in ["release.json", "module"] {
+            fs::copy(staged.join(name), legacy.join(name)).unwrap();
+        }
+        let before = Catalog::open_with_trust(&root, trust.clone()).unwrap();
+        assert_eq!(before.list().len(), 1);
+        assert!(before.admissions().is_empty());
+        assert_eq!(
+            admit(&root, trust.clone(), &staged, true).unwrap().status,
+            "already_present"
+        );
+        assert!(!legacy.join("admission.json").exists());
+        assert!(Catalog::open_with_trust(&root, trust)
+            .unwrap()
+            .admissions()
+            .is_empty());
+    }
+
     #[test]
     fn empty_id_directories_cannot_exhaust_catalog_and_leave_invalid_state() {
         let temp = tempfile::tempdir().unwrap();

@@ -897,6 +897,34 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
             .0,
         StatusCode::OK
     );
+    let (status, receipts) = request(
+        &app,
+        "GET",
+        "/v1/modules/admissions",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = receipts["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["source"], "https_admin");
+    assert_eq!(items[0]["id"], "probe");
+    assert_eq!(items[0]["sha256"], release.sha256);
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules/admissions",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]
