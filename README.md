@@ -58,7 +58,7 @@ Use an isolated ALT p11 test system for installation. The archive includes serve
 - [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](core/module-sdk/README.md)
 - [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
 
-The API and the SDKs are not declared stable yet. Public module publishing and a multi-publisher catalog, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
+The API and the SDKs are not declared stable yet. Public module publishing, managed publisher key rotation, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
 
 ## License
 

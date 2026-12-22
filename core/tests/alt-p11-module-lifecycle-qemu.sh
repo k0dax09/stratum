@@ -8,6 +8,10 @@ kernel=$(realpath -e "${STRATUM_ALT_QEMU_KERNEL:?}");early=$(realpath -e "${STRA
 work=$(mktemp -d "$target/alt-p11-module-lifecycle.XXXXXX");echo "Module lifecycle QEMU evidence: $work"
 runtime=$(realpath -e "${STRATUM_ALT_MODULE_RUNTIMES:?}");[[ $runtime == "$target/"* && -d $runtime/python3 ]]
 rust_probe=$(realpath -e "${STRATUM_ALT_RUST_MODULE:?}");[[ $rust_probe == "$target/"* ]]
+if [[ ${STRATUM_ALT_REPORT_MODULES:-0} == 1 ]];then
+  go_report=$(realpath -e "${STRATUM_ALT_GO_REPORT:?}");rust_report=$(realpath -e "${STRATUM_ALT_RUST_REPORT:?}")
+  [[ $go_report == "$target/"* && $rust_report == "$target/"* ]]
+fi
 tar -C "$runtime" -cf "$work/runtimes.tar" python3
 pids=();cleanup(){ for pid in "${pids[@]}";do if kill -0 "$pid" 2>/dev/null;then kill "$pid" 2>/dev/null||:;wait "$pid" 2>/dev/null||:;fi;done;};trap cleanup EXIT
 for role in test control;do openssl rand -hex 32 > "$work/$role.key";done
@@ -29,8 +33,27 @@ der=(w/"issuer.der").read_bytes();assert len(der)==44 and der[:12]==bytes.fromhe
 PY
 python3 "$repo/core/module-sdk/build_script.py" --language python3 --source "$repo/core/module-sdk/examples/scripts/package-assess.py" --output "$work/module-v2.py"
 python3 "$repo/core/module-sdk/pack_release.py" --id package-assess --version 2.0.0 --publisher stratum-lab --author Laboratory --license AGPL-3.0-only --schema package_assess --platform linux-x86_64-python3 --artifact "$work/module-v2.py" --key "$work/issuer.pem" --output "$work/catalog" > /dev/null
-python3 "$repo/core/module-sdk/pack_release.py" --id probe --version 1.0.0 --publisher stratum-lab --author Laboratory --license AGPL-3.0-only --schema ping --platform linux-x86_64-static --artifact "$rust_probe" --key "$work/issuer.pem" --output "$work/catalog" >/dev/null
-rm -- "$work/issuer.pem" "$work/signature-input"
+probe_key="$work/issuer.pem";probe_publisher=stratum-lab
+if [[ ${STRATUM_ALT_MULTI_PUBLISHER:-0} == 1 ]];then
+  probe_key="$work/issuer-probe.pem";probe_publisher=stratum-probe
+  openssl genpkey -algorithm ED25519 -out "$probe_key"
+  openssl pkey -in "$probe_key" -pubout -outform DER > "$work/probe.der"
+  python3 - "$work" <<'POLICY'
+import json,pathlib,sys
+w=pathlib.Path(sys.argv[1]);key1=(w/'publisher').read_text().strip();key2=(w/'probe.der').read_bytes()[12:].hex()
+(w/'module-publishers.json').write_text(json.dumps({'publishers':[{'id':'stratum-lab','public_key':key1,'ids':['package-assess','health-report'] if __import__('os').environ.get('STRATUM_ALT_REPORT_MODULES')=='1' else ['package-assess']},{'id':'stratum-probe','public_key':key2,'ids':['probe']}]}))
+POLICY
+fi
+python3 "$repo/core/module-sdk/pack_release.py" --id probe --version 1.0.0 --publisher "$probe_publisher" --author Laboratory --license AGPL-3.0-only --schema ping --platform linux-x86_64-static --artifact "$rust_probe" --key "$probe_key" --output "$work/catalog" >/dev/null
+if [[ ${STRATUM_ALT_REPORT_MODULES:-0} == 1 ]];then
+  python3 "$repo/core/module-sdk/build_script.py" --language python3 --source "$repo/core/module-sdk/examples/scripts/read-report.py" --output "$work/report-python.py"
+  for item in "1.0.0:linux-x86_64-python3:$work/report-python.py" "2.0.0:linux-x86_64-static:$go_report" "3.0.0:linux-x86_64-static:$rust_report";do
+    IFS=: read -r version platform artifact <<<"$item"
+    python3 "$repo/core/module-sdk/pack_release.py" --id health-report --version "$version" --publisher stratum-lab --author Laboratory --license AGPL-3.0-only --schema read_report --platform "$platform" --permission inventory.read --permission os_release.read --permission package.read --artifact "$artifact" --key "$work/issuer.pem" --output "$work/catalog" >/dev/null
+  done
+  printf '%s\n' '{"modules":[{"id":"health-report","permissions":["inventory.read","package.read"]}]}' > "$work/module-capabilities.json"
+fi
+rm -- "$work/issuer.pem" "$work/signature-input";[[ ! -e $work/issuer-probe.pem ]]||rm -- "$work/issuer-probe.pem"
 cat >"$work/poweroff" <<'GUEST'
 #!/usr/bin/env bash
 printf 'MODULE_LIFECYCLE_EXIT=%s\n' "${EXIT_STATUS:-unknown}"
@@ -46,6 +69,7 @@ for role in server test control;do
   debugfs -w -R "write $corebin /opt/module-core" "$file"
   debugfs -w -R "write $repo/core/bin/stratumctl /opt/module-ctl" "$file"
   debugfs -w -R "write $work/publisher /opt/module-publisher" "$file"
+  if [[ -f $work/module-publishers.json ]];then debugfs -w -R "write $work/module-publishers.json /opt/module-publishers.json" "$file";debugfs -w -R "set_inode_field /opt/module-publishers.json mode 0100644" "$file";fi
   debugfs -w -R "write $work/sha256 /opt/module-sha256" "$file"
   if [[ $role == server ]];then
     debugfs -w -R "write $module /opt/module-artifact" "$file"
@@ -54,10 +78,20 @@ for role in server test control;do
     debugfs -w -R "write $work/catalog/package-assess/2.0.0/release.json /opt/module-v2.json" "$file"
     debugfs -w -R "write $work/catalog/probe/1.0.0/module /opt/module-rust" "$file"
     debugfs -w -R "write $work/catalog/probe/1.0.0/release.json /opt/module-rust.json" "$file"
+    if [[ ${STRATUM_ALT_REPORT_MODULES:-0} == 1 ]];then
+      for v in 1 2 3;do
+        debugfs -w -R "write $work/catalog/health-report/$v.0.0/module /opt/report-v$v" "$file"
+        debugfs -w -R "write $work/catalog/health-report/$v.0.0/release.json /opt/report-v$v.json" "$file"
+      done
+    fi
     for name in test control;do debugfs -w -R "write $work/$name.key /opt/module-$name.key" "$file";done
   else
     debugfs -w -R "write $work/$role.key /opt/module-agent.key" "$file"
     debugfs -w -R "write $work/runtimes.tar /opt/module-runtimes.tar" "$file"
+    if [[ -f $work/module-capabilities.json ]];then
+      debugfs -w -R "write $work/module-capabilities.json /opt/module-capabilities.json" "$file"
+      debugfs -w -R "set_inode_field /opt/module-capabilities.json mode 0100644" "$file"
+    fi
   fi
 done
 rm -- "$work/test.key" "$work/control.key"
@@ -79,4 +113,5 @@ grep -aFq 'PASS: exact update from static to Python and rollback' server.serial.
 grep -aFq 'PASS: module removal denied execution until explicit restoration' server.serial.log
 grep -aFq 'PASS: signed Rust SDK probe installed and invoked' server.serial.log
 grep -aFq 'PASS: module status reported removed and restored state' server.serial.log
+if [[ ${STRATUM_ALT_REPORT_MODULES:-0} == 1 ]];then grep -aFq 'PASS: Python, Go and Rust read-report modules received only explicitly permitted observations' server.serial.log;fi
 echo "PASS: complete tested module lifecycle on three separate ALT p11 QEMU guests: $work"

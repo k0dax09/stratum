@@ -393,3 +393,12 @@ stratumctl module-results classroom 42
 ```
 
 Используйте правильные ID назначения из ответа. `module-invoke` работает с `ping`, `module-assess` с `package_assess`. Вызов требует точной версии, доверия к модулю, отдельного `module.run`; чтение статуса требует `module.read`, замена/восстановление — `module.update`, удаление — `module.remove`. Установленный модуль не становится доверенным автоматически. Откат зависит от доступности подписанного предыдущего релиза в каталоге, не запускается самопроизвольно.
+
+### Отчёт с выбираемыми наблюдениями
+
+```sh
+stratumctl module-report classroom report-01 health-report 1.0.0 "$DIGEST" --inventory --package bash
+stratumctl module-results classroom 42
+```
+
+Флаги `--inventory`, `--os-release` и до четырёх `--package NAME` задают только необходимые наблюдения. Используйте digest реально подписанного `read_report` релиза. Агент отклонит запрос незаявленной или невыданной локально возможности, даже если модуль установлен и доверен.
