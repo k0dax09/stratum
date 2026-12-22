@@ -140,8 +140,8 @@ mod tests {
 
     #[test]
     fn unavailable_sysfs_produces_empty_arrays() {
-        let absent =
-            &std::env::temp_dir().join(format!("stratum-fixture-missing-{}", std::process::id()));
+        let fixture = tempfile::tempdir().unwrap();
+        let absent = &fixture.path().join("missing");
         assert!(!absent.exists());
         assert!(block_devices(absent).is_empty());
         assert!(network_interfaces(absent).is_empty());
@@ -150,8 +150,8 @@ mod tests {
 
     #[test]
     fn fixture_reports_only_bounded_public_fields() {
-        let sys = std::env::temp_dir().join(format!("stratum-hw-test-{}", std::process::id()));
-        fs::create_dir(&sys).unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let sys = fixture.path();
         let put = |name: &str, value: &str| {
             let path = sys.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -172,17 +172,17 @@ mod tests {
             put(&format!("bus/usb/devices/1-{n}/product"), "Fixture\n");
             put(&format!("bus/usb/devices/1-{n}/serial"), "ignored\n");
         }
-        let block = block_devices(&sys);
+        let block = block_devices(sys);
         assert_eq!(block.len(), 1);
         assert_eq!(block[0].name, "sda");
         assert_eq!(block[0].size_bytes, 2_097_152);
         assert!(block[0].rotational);
         assert!(!block[0].removable);
-        let network = network_interfaces(&sys);
+        let network = network_interfaces(sys);
         assert_eq!(network.len(), 1);
         assert_eq!(network[0].name, "eth0");
         assert_eq!(network[0].state, "up");
-        let usb = usb_devices(&sys);
+        let usb = usb_devices(sys);
         assert_eq!(usb.len(), ITEM_LIMIT);
         assert_eq!(usb[0].vendor_id, "0abc");
         assert_eq!(usb[0].product_id, "00f0");
