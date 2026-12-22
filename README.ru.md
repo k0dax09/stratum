@@ -59,6 +59,7 @@ bash deploy/build.sh
 - [Текущее состояние и ограничения](docs/guide/status.md)
 - [Установка и миграция](docs/guide/installation.md) · [Поставка ALT RPM](deploy/rpm/README.md)
 - [CLI и групповые отчёты](docs/guide/cli.md) · [Локальная панель](panel/README.md)
+- [Структура репозитория](docs/architecture/repository.md)
 - [Архитектура ядра](docs/architecture/core.md) · [Контракты модулей](docs/architecture/modules.md) · [SDK](sdk/README.md)
 - [Черновик HTTP API](docs/api/index.md) · [Дорожная карта](docs/roadmap.md) · [Исторический протокол испытаний](docs/prototype.md)
 
