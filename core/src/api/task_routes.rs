@@ -190,6 +190,8 @@ pub(super) async fn claim(
         .get("x-stratum-script-run")
         .is_some_and(|v| v == "1");
     let (device, group, credential) = actor.agent()?;
+    let catalog = app.module_catalog().ok();
+    let policy = storage::ModuleClaimPolicy::new(catalog.as_deref());
     let audit_actor = actor.audit_id();
     let agent = storage::TaskAgent {
         device,
@@ -207,6 +209,7 @@ pub(super) async fn claim(
                 script_capable,
                 lifecycle_capable,
                 report_capable,
+                &policy,
             )
             .await?
             {
@@ -217,13 +220,14 @@ pub(super) async fn claim(
     }
     let mut db = app.db()?;
     Ok(
-        match storage::claim_task(
+        match storage::claim_task_verified(
             &mut db,
             agent,
             capable,
             script_capable,
             lifecycle_capable,
             report_capable,
+            &policy,
         )? {
             Some(assignment) => Json(assignment).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
