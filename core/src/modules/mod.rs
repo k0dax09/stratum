@@ -3,3 +3,4 @@ pub(crate) mod admission;
 pub(crate) mod bundle;
 pub(crate) mod capabilities;
 pub(crate) mod catalog;
+pub(crate) mod trust_plan;

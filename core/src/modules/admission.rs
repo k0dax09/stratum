@@ -444,6 +444,90 @@ mod tests {
     }
 
     #[test]
+    fn candidate_trust_plan_reports_impact_without_changing_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[19; 32]).unwrap();
+        let rotated = Ed25519KeyPair::from_seed_unchecked(&[20; 32]).unwrap();
+        let current =
+            TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+                .unwrap();
+        let staged = source(&temp.path().join("staging"), &key, "1.0.0");
+        let admitted = admit(&root, current.clone(), &staged, true).unwrap();
+        let path = root.join("probe/1.0.0/admission.json");
+        let original = fs::read(&path).unwrap();
+        let compatible = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, current.clone(), current.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(compatible["status"], "compatible");
+        assert_eq!(compatible["affected"], 0);
+        let replacement = TrustStore::single(
+            "lab".into(),
+            rotated.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap();
+        let blocked = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, current.clone(), replacement).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["affected"], 1);
+        assert_eq!(blocked["items"][0]["id"], "probe");
+        assert_eq!(blocked["items"][0]["sha256"], admitted.sha256);
+        assert_eq!(
+            blocked["items"][0]["reason"],
+            "candidate_key_rejects_signature"
+        );
+        let other = TrustStore::single(
+            "other".into(),
+            key.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap();
+        let revoked = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, current.clone(), other).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            revoked["items"][0]["reason"],
+            "candidate_publisher_not_trusted"
+        );
+        let public = key
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let unrelated = TrustStore::parse(
+            serde_json::to_vec(&serde_json::json!({
+                "publishers":[{"id":"lab","public_key":public,"ids":["other-probe"]}]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        let removed_id = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, current.clone(), unrelated).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            removed_id["items"][0]["reason"],
+            "candidate_publisher_not_trusted"
+        );
+        let encoded = serde_json::to_string(&removed_id).unwrap();
+        assert!(!encoded.contains("public_key"));
+        assert!(!encoded.contains(&public));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(
+            fs::read(root.join("probe/1.0.0/module")).unwrap(),
+            b"print('hello')\n"
+        );
+        fs::write(root.join("probe/1.0.0/module"), b"tampered").unwrap();
+        assert!(crate::modules::trust_plan::plan(&root, current.clone(), current).is_err());
+    }
+
+    #[test]
     fn empty_id_directories_cannot_exhaust_catalog_and_leave_invalid_state() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("catalog");
