@@ -212,6 +212,9 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
                 )
             })
         }
+        Action::PackageUpdateGroupExact { .. } => {
+            Err("group update action must be projected to one device")
+        }
         Action::DeviceLabel { .. } => Err("expected a separate assignment"),
     }
 }

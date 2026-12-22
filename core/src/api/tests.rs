@@ -1279,3 +1279,166 @@ async fn package_assessment_dispatch_is_typed_and_group_scoped() {
         StatusCode::NO_CONTENT
     );
 }
+
+#[tokio::test]
+async fn group_update_binds_each_snapshot_and_dispatches_all_or_none() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let extra_token = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/devices",
+            ADMIN,
+            json!({"id":"pc-other","group":"class-a","token":extra_token}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            "/v1/packages?group=class-a",
+            OPERATOR,
+            json!({"packages":["fixture"]}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let a = "1234567890abcdef1234567890abcdef";
+    let b = "abcdef1234567890abcdef1234567890";
+    let mut body = json!({"group":"class-a","expected_devices":["pc-other","pc-a"],"action":{"type":"package_update_group_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","targets":[{"device_id":"pc-other","snapshot_id":b},{"device_id":"pc-a","snapshot_id":a}]}}});
+    let mut duplicate = body.clone();
+    duplicate["action"]["update"]["targets"][0]["snapshot_id"] = json!(a.to_ascii_uppercase());
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            duplicate,
+            Some("duplicate-receipt")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut missing = body.clone();
+    missing["action"]["update"]["targets"] = json!([{"device_id":"pc-a","snapshot_id":a}]);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            missing,
+            Some("missing-receipt")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut wrong = body.clone();
+    wrong["action"]["update"]["targets"][0]["device_id"] = json!("pc-b");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            wrong,
+            Some("wrong-target")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/tasks?group=class-a",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await,
+        (StatusCode::OK, json!([]))
+    );
+    let (status, receipt) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OPERATOR,
+        body.clone(),
+        Some("group-update"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(receipt["task_ids"].as_array().unwrap().len(), 2);
+    body["action"]["update"]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            body.clone(),
+            Some("group-update")
+        )
+        .await,
+        (StatusCode::OK, receipt.clone())
+    );
+    let mut altered = body;
+    altered["action"]["update"]["targets"][0]["snapshot_id"] =
+        json!("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            altered,
+            Some("group-update")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    for (token, sid) in [(DEVICE_A, a), (extra_token, b)] {
+        let (status, task) =
+            request(&app, "POST", "/v1/agent/claim", token, Value::Null, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            task["action"],
+            json!({"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":sid}})
+        );
+    }
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_B, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, rows) = request(
+        &app,
+        "GET",
+        "/v1/tasks?group=class-a",
+        OPERATOR,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["action"]["update"]["snapshot_id"], a);
+    assert_eq!(rows[1]["action"]["update"]["snapshot_id"], b);
+}

@@ -88,6 +88,9 @@ pub(in crate::api) async fn claim_task(
     }
     let id: i64 = row.try_get(0)?;
     let action: Action = serde_json::from_str(row.try_get(3)?)?;
+    let action = action
+        .for_device(agent.device)
+        .ok_or(TaskError::MissingSnapshotTarget)?;
     let attempt = row
         .try_get::<_, i64>(1)?
         .checked_add(1)

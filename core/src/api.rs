@@ -708,6 +708,9 @@ async fn tasks(
     for row in rows {
         let (id, batch_id, device, stored_action, status, attempt, lease_until, detail) = row?;
         let action: Action = serde_json::from_str(&stored_action).map_err(ApiError::internal)?;
+        let action = action
+            .for_device(&device)
+            .ok_or_else(|| ApiError::internal("missing snapshot target for task"))?;
         results.push(storage::TaskSummary {
             id,
             batch_id,
@@ -758,6 +761,9 @@ impl From<storage::TaskError> for ApiError {
             #[cfg(feature = "postgres-storage")]
             storage::TaskError::Pg(error) => Self::postgres_sql(&error),
             storage::TaskError::InvalidAction(error) => Self::internal(error),
+            storage::TaskError::MissingSnapshotTarget => {
+                Self::internal("missing snapshot target for task")
+            }
             storage::TaskError::AttemptOverflow => Self::internal("attempt overflow"),
             storage::TaskError::InactiveKey => Self::unauthorized(),
             storage::TaskError::Missing => Self::missing(),
