@@ -1,8 +1,9 @@
 //! PostgreSQL v1 implementation of server storage.
 //! HTTP authorization, validation and JSON interpretation belong to the API.
 use super::{
-    lease_seconds, DeviceCard, DeviceSummary, ModuleClaimPolicy, ScopedIdentity, TaskAgent,
-    TaskError, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+    lease_seconds, DeviceCard, DeviceSummary, ModuleClaimPolicy, PolicyObservationRow,
+    ScopedIdentity, TaskAgent, TaskError, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
+    MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
 use tokio_postgres::{Client, Error, Transaction};
@@ -61,6 +62,43 @@ pub(in crate::api) async fn list_devices(
         }
     }
     Ok(Some(devices))
+}
+
+pub(in crate::api) async fn policy_observations(
+    db: &Client,
+    group: &str,
+) -> Result<Option<Vec<PolicyObservationRow>>, Error> {
+    let rows = db
+        .query(
+            "SELECT d.id,d.last_seen_at,obs.at,obs.detail
+         FROM groups g LEFT JOIN devices d ON d.group_id=g.id
+         LEFT JOIN LATERAL (
+           SELECT ev.at,tt.detail FROM tasks tt JOIN batches b ON b.id=tt.batch_id
+           JOIN events ev ON ev.group_id=b.group_id AND ev.event='task.applied'
+               AND ev.actor='agent/' || tt.device_id AND ev.object=CAST(tt.id AS TEXT)
+               AND ev.attempt=tt.attempt
+           WHERE tt.device_id=d.id AND b.group_id=g.id AND tt.status='applied'
+             AND b.action::json ->> 'type'='inventory'
+           ORDER BY ev.id DESC LIMIT 1
+         ) obs ON true WHERE g.id=$1 ORDER BY d.id",
+            &[&group],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut result = Vec::new();
+    for row in rows {
+        if let Some(id) = row.try_get(0)? {
+            result.push(PolicyObservationRow {
+                id,
+                last_seen_at: row.try_get(1)?,
+                received_at: row.try_get(2)?,
+                detail: row.try_get(3)?,
+            });
+        }
+    }
+    Ok(Some(result))
 }
 
 pub(in crate::api) async fn device_card(
@@ -226,6 +264,38 @@ mod tests {
             .unwrap()
             .inventory_detail
             .is_none());
+        // Receipts may arrive out of creation order. A failed inventory or
+        // another group's task must not replace the last successful observation.
+        assert!(policy_observations(&db, "missing").await.unwrap().is_none());
+        assert!(policy_observations(&db, "empty")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        db.batch_execute(
+            "INSERT INTO events(group_id,actor,event,object,attempt,at)
+             SELECT b.group_id,'agent/z-pc','task.applied',t.id::text,t.attempt,210
+             FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key='latest';
+             INSERT INTO events(group_id,actor,event,object,attempt,at)
+             SELECT b.group_id,'agent/z-pc','task.applied',t.id::text,t.attempt,211
+             FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key='older';
+             INSERT INTO events(group_id,actor,event,object,attempt,at)
+             SELECT b.group_id,'agent/z-pc','task.failed',t.id::text,t.attempt,212
+             FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key='failed';",
+        )
+        .await
+        .unwrap();
+        let observations = policy_observations(&db, "z-lab").await.unwrap().unwrap();
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0].id, "A-pc");
+        assert_eq!(observations[0].received_at, None);
+        assert_eq!(observations[1].id, "z-pc");
+        assert_eq!(observations[1].received_at, Some(211));
+        assert_eq!(observations[1].detail.as_deref(), Some("older"));
+        // Keep original fixture event counts for the following tests.
+        db.execute("DELETE FROM events WHERE at IN (210,211,212)", &[])
+            .await
+            .unwrap();
         tasks::tests::verify(&mut db).await;
         dispatch::tests::verify(&mut db).await;
         credentials::tests::verify(&mut db).await;
