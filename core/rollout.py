@@ -121,7 +121,34 @@ def stage_action(state, stage):
     return {"type": "package_list_install", "packages": sorted(versions)}
 
 
+def invalidate(state, reason):
+    need(isinstance(reason, str) and 1 <= len(reason.strip()) <= 256 and not any(ord(c)<32 or ord(c)==127 for c in reason), "invalid stop reason")
+    state.setdefault("invalidated", {"reason":reason.strip(), "at":time.time()})
+
+
+def probe_previous(api,state,save,previous,stage,max_age):
+    # An earlier applied update is historical. A new read-only batch is required
+    # before opening the next stage, including recovery after a lost response.
+    target=state["plan"][previous]
+    versions=state["plan"]["versions"]
+    action={"type":"package_list_check","packages":sorted(versions)}
+    probes=state.setdefault("fresh_probes",{}).setdefault(stage,{})
+    record=probes.get(previous,{})
+    now=time.time()
+    age=now-record.get("created_at",0)
+    if not record or not 0<=age<=max_age:
+        record={"key":uuid.uuid4().hex,"created_at":now}
+        probes[previous]=record
+        save()
+    if "receipt" not in record:
+        record["receipt"]=api("/v1/tasks",body={"group":target["group"],"action":action,"expected_devices":sorted(target["devices"])},key=record["key"])
+        save()
+    check_tasks(api,target["group"],target["devices"],action,versions,record["receipt"])
+    need(0<=time.time()-record["created_at"]<=max_age,"fresh verification expired; repeat submit")
+
+
 def step(api, state, save, stage, submit, max_age):
+    need(not state.get("invalidated"), "rollout invalidated; review and initialize a new plan")
     plan, stages = state["plan"], state["stages"]
     versions = plan["versions"]
     action = stage_action(state, stage)
@@ -131,6 +158,8 @@ def step(api, state, save, stage, submit, max_age):
         target = plan[previous]
         check_devices(api, target["group"], target["devices"], max_age)
         check_tasks(api, target["group"], target["devices"], stage_action(state, previous), versions, record["receipt"])
+        if state.get("exact_update") is True and submit and "receipt" not in stages.get(stage,{}):
+            probe_previous(api,state,save,previous,stage,max_age)
     group, ids = plan[stage]["group"], sorted(plan[stage]["devices"])
     check_devices(api, group, ids, max_age)
     if stage not in stages:
@@ -196,6 +225,8 @@ def main():
         c.add_argument("--max-heartbeat-age", type=int, default=120)
         if command == "submit":
             c.add_argument("--approve", choices=STAGES, required=True)
+    stop = sub.add_parser("invalidate",help="freeze this local rollout before restore; does not cancel server tasks")
+    stop.add_argument("--reason",required=True)
     args = p.parse_args()
     path = args.state.resolve()
     try:
@@ -211,6 +242,13 @@ def main():
                                "ca": str(Path(args.ca_cert).resolve()) if args.ca_cert else None,
                                "exact_install": args.exact, "exact_update": args.update, "stages": {}})
                 print("initialized; no tasks submitted")
+                return
+            if args.command == "invalidate":
+                data=json.loads(path.read_text())
+                validate(data["plan"])
+                invalidate(data,args.reason)
+                persist(path,data)
+                print("rollout invalidated; existing server tasks not cancelled")
                 return
             if args.command == "submit":
                 need(args.approve == args.stage, "approval must name this exact stage")
