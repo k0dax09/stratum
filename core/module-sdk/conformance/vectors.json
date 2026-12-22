@@ -21,5 +21,9 @@
   {"name":"verdict_query_error","kind":"verdict","input":"\"query_error\"","valid":true,"verdict":"query_error"},
   {"name":"verdict_unknown","kind":"verdict","input":"\"installed\"","valid":false},
   {"name":"verdict_wrong_json_type","kind":"verdict","input":"{\"verdict\":\"missing\"}","valid":false},
-  {"name":"verdict_multiple_messages","kind":"verdict","input":"\"match\" \"missing\"","valid":false}
+  {"name":"verdict_multiple_messages","kind":"verdict","input":"\"match\" \"missing\"","valid":false},
+  {"name":"legacy_is_not_ping","kind":"ping","input":"{\"id\":\"altlinux\",\"version_id\":\"11\"}","valid":false},
+  {"name":"legacy_is_not_assessment","kind":"package_request","input":"{\"id\":\"altlinux\",\"version_id\":\"11\"}","valid":false},
+  {"name":"ping_is_not_assessment","kind":"package_request","input":"{\"id\":\"probe\",\"protocol\":1,\"schema\":\"ping\",\"payload\":\"ping\"}","valid":false},
+  {"name":"assessment_is_not_ping","kind":"ping","input":"{\"package\":\"bash\",\"desired_version\":\"1-alt1\",\"observation\":{\"state\":\"missing\"}}","valid":false}
 ]
