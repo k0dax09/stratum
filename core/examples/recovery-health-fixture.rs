@@ -2,6 +2,9 @@
 #[allow(dead_code)]
 #[path = "../src/contract.rs"]
 mod contract;
+#[allow(dead_code)]
+#[path = "../src/module_bundle.rs"]
+mod module_bundle;
 #[path = "../src/recovery_health.rs"]
 mod recovery_health;
 #[allow(dead_code)]

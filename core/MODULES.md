@@ -163,3 +163,28 @@ as in B1 but pass `--package-assess` and that fixture directory, then run
 not a new fleet action, installer, or plugin registration API.
 
 Код выхода 0 означает, что протокольный обмен завершился корректно. Для совпадения проверяйте значение `verdict = match`: `mismatch`, `missing` и `query_error` тоже могут возвращаться с кодом 0. Лимит 512 байт относится к сообщениям модуля, не к выводу RPM.
+
+## Managed modules (laboratory v1)
+
+The curated server catalog is configured by the three module-catalog
+environment settings in `deploy/server.env.example`. A release directory
+is `ROOT/ID/VERSION/{release.json,module}`. Files and parent directories
+must not be group/world writable or symbolic links. The signed manifest
+contains an exact payload SHA-256, size, ID, version, schema/protocol,
+platform, publisher, author, license and declared permissions. Catalog
+publication and signature creation are offline administrative steps;
+no signing key is sent to a server or agent.
+
+On an agent, create a dedicated 0700 private managed directory under its
+state directory owned by the existing non-root agent account. Configure
+the local publisher ID/public key, installation grant and ID allowlist
+using `deploy/agent.env.example`. Existing manual trusted modules remain
+supported. Do not add execution trust or package.read simply by installing.
+
+Only the group's explicitly authorized, compatible agents may receive
+the pinned release via their normal HTTPS task queue. See the CLI guide
+and the three-VM scenario `tests/alt-p11-module-install-qemu.sh` for
+actual lab receipt and offline reconnect evidence. No OS packages are
+installed by module installation. This initial slice refuses replacing
+an existing release with different content; updates, removal and other
+runtime profiles are not claimed yet.

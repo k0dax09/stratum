@@ -644,7 +644,7 @@ async fn revoked_key_cannot_receive_work_report_or_replay_enrollment() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        claim(screened_claim, State(app.clone()))
+        claim(screened_claim, State(app.clone()), HeaderMap::new())
             .await
             .unwrap_err()
             .0,
@@ -3121,5 +3121,268 @@ async fn rollout_list_is_admin_only_bounded_and_cursor_stable() {
             .query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+
+#[tokio::test]
+async fn signed_module_catalog_install_and_artifact_routes_are_scoped_and_lease_bound() {
+    use crate::module_bundle::{signing_bytes, Release, SignedRelease};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    assert_eq!(
+        request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("package-assess/1.0.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut binary = vec![0u8; 128];
+    binary[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    binary[16..18].copy_from_slice(&2u16.to_le_bytes());
+    binary[18..20].copy_from_slice(&62u16.to_le_bytes());
+    binary[20..24].copy_from_slice(&1u32.to_le_bytes());
+    binary[32..40].copy_from_slice(&64u64.to_le_bytes());
+    binary[52..54].copy_from_slice(&64u16.to_le_bytes());
+    binary[54..56].copy_from_slice(&56u16.to_le_bytes());
+    binary[56..58].copy_from_slice(&1u16.to_le_bytes());
+    binary[64..68].copy_from_slice(&1u32.to_le_bytes());
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let release = Release {
+        id: "package-assess".into(),
+        version: "1.0.0".into(),
+        protocol: 1,
+        schema: "package_assess".into(),
+        platform: "linux-x86_64-static".into(),
+        publisher: "lab".into(),
+        author: "Lab".into(),
+        license: "AGPL-3.0-only".into(),
+        permissions: vec![],
+        size: binary.len() as u64,
+        sha256: hex(digest::digest(&digest::SHA256, &binary).as_ref()),
+    };
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+    let public: [u8; 32] = signer.public_key().as_ref().try_into().unwrap();
+    let signature = hex(signer.sign(&signing_bytes(&release)).as_ref());
+    let signed = SignedRelease {
+        release: release.clone(),
+        signature,
+    };
+    std::fs::write(
+        dir.join("release.json"),
+        serde_json::to_vec(&signed).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("module"), &binary).unwrap();
+    Arc::get_mut(&mut app.0).unwrap().modules =
+        Some(crate::module_catalog::Catalog::open(tmp.path(), "lab".into(), public).unwrap());
+    fixture(&app).await;
+    for token in [OPERATOR, VIEWER, DEVICE_A] {
+        assert_eq!(
+            request(&app, "GET", "/v1/modules", token, Value::Null, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (status, list) = request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!({"items":[release]}));
+    let input = json!({"id":"package-assess","version":"1.0.0","sha256":signed.release.sha256,
+        "group":"class-a","expected_devices":["pc-a"]});
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/install",
+            OPERATOR,
+            input.clone(),
+            Some("deny")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,json!({"group":"class-a","action":{"type":"module_install","release":signed},"expected_devices":["pc-a"]}),Some("deny")).await.0,StatusCode::FORBIDDEN);
+    // An older agent never advertised installation protocol.
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/install",
+            ADMIN,
+            input.clone(),
+            Some("no-cap")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (_, inventory_batch) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"group":"class-a","action":{"type":"inventory"}}),
+        Some("cap-inventory"),
+    )
+    .await;
+    let inv_id = inventory_batch["task_ids"][0].as_i64().unwrap();
+    let (status, inv) = request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inv["id"], inv_id);
+    assert_eq!(request(&app,"POST",&format!("/v1/agent/tasks/{inv_id}/report"),DEVICE_A,
+        json!({"attempt":inv["attempt"],"outcome":"applied","detail":json!({"architecture":"x86_64","module_install_protocol":1}).to_string()}),None).await.0,StatusCode::NO_CONTENT);
+    let mut wrong = input.clone();
+    wrong["sha256"] = json!("11".repeat(32));
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/install",
+            ADMIN,
+            wrong,
+            Some("bad-digest")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, receipt) = request(
+        &app,
+        "POST",
+        "/v1/modules/install",
+        ADMIN,
+        input.clone(),
+        Some("install-one"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/install",
+            ADMIN,
+            input,
+            Some("install-one")
+        )
+        .await,
+        (StatusCode::OK, receipt.clone())
+    );
+    let id = receipt["task_ids"][0].as_i64().unwrap();
+    let batch = receipt["batch_id"].as_i64().unwrap();
+    let (status, assigned) = request(
+        &app,
+        "GET",
+        &format!("/v1/tasks?group=class-a&batch_id={batch}"),
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assigned.as_array().unwrap().len(), 1);
+    assert_eq!(assigned[0]["id"], id);
+    let path = format!("/v1/agent/module-artifacts/{id}?attempt=1");
+    assert_eq!(
+        request(&app, "GET", &path, DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let claim = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agent/claim")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .header("x-stratum-module-install", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let assignment: crate::contract::Assignment =
+        serde_json::from_slice(&to_bytes(claim.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(assignment.id, id);
+    assert_eq!(
+        assignment.action,
+        Action::ModuleInstall {
+            release: signed.clone()
+        }
+    );
+    assert_eq!(
+        request(&app, "GET", &path, DEVICE_B, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "GET", &path, ADMIN, Value::Null, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("/v1/agent/module-artifacts/{id}?attempt=2"),
+            DEVICE_A,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let raw = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&path)
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(raw.into_body(), 16384).await.unwrap().as_ref(),
+        binary
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/v1/agent/tasks/{id}/report"),
+            DEVICE_A,
+            json!({"attempt":1,"outcome":"applied","detail":"fixture module installed"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(request(&app,"POST",&format!("/v1/agent/tasks/{id}/report"),DEVICE_A,
+        json!({"attempt":1,"outcome":"applied","detail":json!({"module":signed.release.id,"version":signed.release.version,"sha256":signed.release.sha256,"installed":true,"result":"installed"}).to_string()}),None).await.0,StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        request(&app, "GET", &path, DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
     );
 }

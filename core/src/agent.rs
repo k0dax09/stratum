@@ -114,6 +114,14 @@ pub(crate) fn submit_recovery_proof(
 fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), Box<dyn Error>> {
     let response = client
         .post(base.join("v1/agent/claim")?)
+        .header(
+            "x-stratum-module-install",
+            if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .bearer_auth(token)
         .send()?;
     let response = response.error_for_status()?;
@@ -126,6 +134,12 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
     };
     let (outcome, detail) = match &assignment.action {
         Action::DeviceLabel { .. } => (Outcome::Applied, apply(local_db, &assignment)?),
+        Action::ModuleInstall { release } if assignment.action.validate() => {
+            match install_module(client, base, token, &assignment, release) {
+                Ok(report) => (Outcome::Applied, report),
+                Err(error) => (Outcome::Failed, error.to_owned()),
+            }
+        }
         action if !action.validate() => (Outcome::Failed, "invalid assignment".into()),
         action => match inventory_or_package_action(action) {
             Ok(report) => report,
@@ -277,6 +291,7 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
         Action::PackageUpdateGroupExact { .. } => {
             Err("group update action must be projected to one device")
         }
+        Action::ModuleInstall { .. } => Err("expected module artifact transport"),
         Action::DeviceLabel { .. } => Err("expected a separate assignment"),
     }
 }
@@ -416,6 +431,80 @@ fn apply(path: &str, assignment: &Assignment) -> Result<String, Box<dyn Error>> 
         }
         _ => Err("expected a device label assignment".into()),
     }
+}
+
+fn install_module(
+    client: &Client,
+    base: &Url,
+    token: &str,
+    assignment: &Assignment,
+    signed: &crate::module_bundle::SignedRelease,
+) -> Result<String, &'static str> {
+    use crate::module_bundle;
+    if std::env::var("STRATUM_CORE_MODULE_INSTALL_GRANT").as_deref() != Ok("module.install") {
+        return Err("module.install is not granted");
+    }
+    let allow = std::env::var("STRATUM_CORE_MODULE_INSTALL_ALLOWLIST")
+        .map_err(|_| "module install allowlist not configured")?;
+    if !allow.split(',').any(|id| id == signed.release.id) {
+        return Err("module outside local install allowlist");
+    }
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || base.scheme() != "https"
+        || assignment.id <= 0
+        || assignment.attempt <= 0
+    {
+        return Err("module installation requires supported Linux and pinned HTTPS");
+    }
+    let publisher =
+        std::env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
+    let key = std::env::var("STRATUM_MODULE_PUBLISHER_KEY")
+        .ok()
+        .and_then(|key| module_bundle::decode_hex::<32>(&key))
+        .ok_or("module publisher key not configured")?;
+    module_bundle::verify_release(signed, &publisher, &key)?;
+    let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or("managed module root not configured")?;
+    let endpoint = base
+        .join(&format!(
+            "v1/agent/module-artifacts/{}?attempt={}",
+            assignment.id, assignment.attempt
+        ))
+        .map_err(|_| "invalid module artifact endpoint")?;
+    let response = client
+        .get(endpoint)
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "module download failed")?;
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|size| size != signed.release.size)
+    {
+        return Err("module download rejected or size mismatch");
+    }
+    let mut bytes = Vec::new();
+    response
+        .take((module_bundle::MAX_ARTIFACT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "module download failed")?;
+    let result = module_bundle::install_bundle(&root, signed, &publisher, &key, &bytes)?;
+    module_bundle::verify_installed(
+        &root,
+        &signed.release.id,
+        &signed.release.schema,
+        &publisher,
+        &key,
+    )?;
+    serde_json::to_string(&module_bundle::InstallReceipt {
+        module: signed.release.id.clone(),
+        version: signed.release.version.clone(),
+        sha256: signed.release.sha256.clone(),
+        installed: true,
+        result,
+    })
+    .map_err(|_| "cannot encode module install receipt")
 }
 
 #[cfg(test)]

@@ -132,6 +132,18 @@ pub(super) async fn dispatch_locked(
                 ));
             }
         }
+        if matches!(&input.action, Action::ModuleInstall { .. }) {
+            for id in &ids {
+                let detail = super::device_card(tx, id, group)
+                    .await?
+                    .and_then(|card| card.inventory_detail);
+                if !crate::api::module_install::compatible(detail.as_deref()) {
+                    return Err(DispatchError::Conflict(
+                        "module installation requires compatible agent inventory",
+                    ));
+                }
+            }
+        }
         if let Some(packages) = packages {
             let stored = super::catalog::read_names(tx, group).await?;
             if stored != packages {

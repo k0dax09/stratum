@@ -61,9 +61,17 @@ async fn audit(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::api) async fn claim_task(
     db: &mut Client,
     agent: TaskAgent<'_>,
+) -> Result<Option<Assignment>, TaskError> {
+    claim_task_capable(db, agent, false).await
+}
+pub(in crate::api) async fn claim_task_capable(
+    db: &mut Client,
+    agent: TaskAgent<'_>,
+    module_install_capable: bool,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = begin_task(db, &agent).await?;
     let now: i64 = tx.query_one(DB_TIME, &[]).await?.try_get(0)?;
@@ -95,6 +103,11 @@ pub(in crate::api) async fn claim_task(
     }
 
     let action: Action = serde_json::from_str(row.try_get(3)?)?;
+    if matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable {
+        tx.commit().await?;
+        return Ok(None);
+    }
+
     let action = action
         .for_device(agent.device)
         .ok_or(TaskError::MissingSnapshotTarget)?;
@@ -128,7 +141,7 @@ pub(in crate::api) async fn report_task(
     let now: i64 = tx.query_one(DB_TIME, &[]).await?.try_get(0)?;
     let row = tx
         .query_opt(
-            "SELECT t.status,t.attempt,t.detail,t.lease_until FROM tasks t
+            "SELECT t.status,t.attempt,t.detail,t.lease_until,b.action FROM tasks t
          JOIN batches b ON b.id=t.batch_id
          WHERE t.id=$1 AND t.device_id=$2 AND b.group_id=$3",
             &[&id, &agent.device, &agent.group],
@@ -147,6 +160,7 @@ pub(in crate::api) async fn report_task(
     if status != "leased" || attempt != input.attempt || !expiry.is_some_and(|until| until > now) {
         return Err(TaskError::LeaseConflict);
     }
+    super::super::validate_module_report(row.try_get::<_, &str>(4)?, &input)?;
     tx.execute(
         "UPDATE tasks SET status=$1,detail=$2,lease_until=NULL WHERE id=$3",
         &[&outcome, &input.detail, &id],

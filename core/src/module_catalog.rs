@@ -1,0 +1,140 @@
+//! A server-controlled catalog. No network lookups or arbitrary client paths.
+use crate::module_bundle::{self, Release, SignedRelease, MAX_ARTIFACT};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+const MAX_RELEASES: usize = 64;
+struct Entry {
+    signed: SignedRelease,
+    executable: PathBuf,
+}
+pub(crate) struct Catalog {
+    publisher: String,
+    key: [u8; 32],
+    entries: BTreeMap<(String, String), Entry>,
+}
+
+fn real_directory(path: &Path) -> Result<(), &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "catalog directory unavailable")?;
+    if !meta.is_dir()
+        || meta.permissions().mode() & 0o022 != 0
+        || path
+            .canonicalize()
+            .map_err(|_| "catalog directory unavailable")?
+            != path
+    {
+        return Err("unsafe catalog directory");
+    }
+    Ok(())
+}
+fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
+    let first = fs::symlink_metadata(path).map_err(|_| "catalog file unavailable")?;
+    if !first.is_file() || first.permissions().mode() & 0o022 != 0 || first.len() > limit as u64 {
+        return Err("unsafe or oversized catalog file");
+    }
+    let file = fs::File::open(path).map_err(|_| "catalog file unavailable")?;
+    let metadata = file.metadata().map_err(|_| "catalog file unavailable")?;
+    if !metadata.is_file() || metadata.dev() != first.dev() || metadata.ino() != first.ino() {
+        return Err("catalog file changed while opening");
+    }
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read catalog file")?;
+    if bytes.len() > limit {
+        return Err("oversized catalog file");
+    }
+    Ok(bytes)
+}
+impl Catalog {
+    pub(crate) fn open(
+        root: &Path,
+        publisher: String,
+        key: [u8; 32],
+    ) -> Result<Self, &'static str> {
+        real_directory(root)?;
+        if !module_bundle::valid_id(&publisher) || key == [0; 32] {
+            return Err("invalid catalog publisher configuration");
+        }
+        let mut entries = BTreeMap::new();
+        let mut directories = 0;
+        for id_entry in fs::read_dir(root).map_err(|_| "catalog unavailable")? {
+            let id_entry = id_entry.map_err(|_| "catalog unavailable")?;
+            let id = id_entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "invalid catalog ID")?;
+            directories += 1;
+            if directories > MAX_RELEASES || !module_bundle::valid_id(&id) {
+                return Err("invalid or excessive catalog IDs");
+            }
+            real_directory(&id_entry.path())?;
+            for version_entry in fs::read_dir(id_entry.path()).map_err(|_| "catalog unavailable")? {
+                let version_entry = version_entry.map_err(|_| "catalog unavailable")?;
+                let version = version_entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| "invalid catalog version")?;
+                if entries.len() >= MAX_RELEASES || !module_bundle::valid_version(&version) {
+                    return Err("invalid or excessive catalog releases");
+                }
+                let directory = version_entry.path();
+                real_directory(&directory)?;
+                let signed: SignedRelease =
+                    serde_json::from_slice(&safe_read(&directory.join("release.json"), 16384)?)
+                        .map_err(|_| "invalid signed module release")?;
+                if signed.release.id != id || signed.release.version != version {
+                    return Err("catalog path differs from signed release");
+                }
+                let executable = directory.join("module");
+                let bytes = safe_read(&executable, MAX_ARTIFACT)?;
+                module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
+                if entries
+                    .insert((id.clone(), version), Entry { signed, executable })
+                    .is_some()
+                {
+                    return Err("duplicate module release");
+                }
+            }
+        }
+        Ok(Self {
+            publisher,
+            key,
+            entries,
+        })
+    }
+    pub(crate) fn list(&self) -> Vec<Release> {
+        self.entries
+            .values()
+            .map(|entry| entry.signed.release.clone())
+            .collect()
+    }
+    pub(crate) fn get(&self, id: &str, version: &str) -> Option<&SignedRelease> {
+        self.entries
+            .get(&(id.into(), version.into()))
+            .map(|entry| &entry.signed)
+    }
+    pub(crate) fn artifact(&self, signed: &SignedRelease) -> Result<Vec<u8>, &'static str> {
+        let entry = self
+            .entries
+            .get(&(signed.release.id.clone(), signed.release.version.clone()))
+            .ok_or("module release unavailable")?;
+        if &entry.signed != signed {
+            return Err("module release changed");
+        }
+        real_directory(
+            entry
+                .executable
+                .parent()
+                .ok_or("invalid catalog directory")?,
+        )?;
+        let artifact = safe_read(&entry.executable, MAX_ARTIFACT)?;
+        module_bundle::verify_bundle(signed, &self.publisher, &self.key, &artifact)?;
+        Ok(artifact)
+    }
+}

@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    ModuleInstall {
+        release: crate::module_bundle::SignedRelease,
+    },
     DeviceLabel {
         label: String,
     },
@@ -105,6 +108,7 @@ impl Action {
 
     pub fn validate(&self) -> bool {
         match self {
+            Self::ModuleInstall { release } => crate::module_bundle::valid_signed_shape(release),
             Self::DeviceLabel { label } => {
                 !label.trim().is_empty()
                     && label.len() <= 80

@@ -13,6 +13,8 @@ mod migration;
 #[cfg(feature = "postgres-storage")]
 #[path = "migration/command.rs"]
 mod migration_command;
+mod module_bundle;
+mod module_catalog;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
 mod recovery_proof;
