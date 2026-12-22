@@ -16,6 +16,8 @@ cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets --
 
 Команды локального запуска, перевыпуска ключа и проверки агента через systemd на двух виртуальных машинах ALT p11 приведены в [core/README.md](core/README.md). Для офлайн-сборки зависимости должны быть заранее доступны в кеше Cargo.
 
+Для ALT p11 x86_64 команды сборки RPM, установки по APT из локального каталога и проверки в QEMU приведены в [руководстве поставки RPM](core/deploy/rpm/README.md).
+
 [Границы ядра и план модулей](docs/core-scope.md) · [План стенда и протокол испытаний](docs/prototype.md)
 
 [Видение продукта и открытые вопросы](docs/vision.md)
