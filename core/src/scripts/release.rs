@@ -83,7 +83,7 @@ fn execute(signed: &SignedScript, data: &[u8], input: &[u8]) -> Result<Vec<u8>, 
     let stage = scratch(&root)?;
     let file = stage.path.join("script");
     module_bundle::write_private(&file, data, 0o400)?;
-    crate::external_module::run_sandbox_kind(&file, runtime, input)
+    crate::runtime::sandbox::run_sandbox_kind(&file, runtime, input)
 }
 pub(crate) fn run(
     signed: &SignedScript,
