@@ -33,8 +33,12 @@ pub struct PackageUpdatePin {
 impl Action {
     pub fn catalog_packages(&self) -> Option<Vec<String>> {
         match self {
-            Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => Some(packages.clone()),
-            Self::PackageListInstallExact { packages } => Some(packages.iter().map(|pin| pin.name.clone()).collect()),
+            Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => {
+                Some(packages.clone())
+            }
+            Self::PackageListInstallExact { packages } => {
+                Some(packages.iter().map(|pin| pin.name.clone()).collect())
+            }
             Self::PackageUpdateExact { update } => Some(vec![update.name.clone()]),
             _ => None,
         }
@@ -51,9 +55,13 @@ impl Action {
             Self::PackageCheck { package } => valid_package(package),
             Self::PackageUpdateExact { update } => valid_update_pin(update),
             Self::PackageListInstallExact { packages } => {
-                !packages.is_empty() && packages.len() <= MAX_PACKAGES
-                    && packages.iter().all(|pin| valid_pin(pin))
-                    && packages.iter().enumerate().all(|(i,pin)| !packages[..i].iter().any(|p|p.name==pin.name))
+                !packages.is_empty()
+                    && packages.len() <= MAX_PACKAGES
+                    && packages.iter().all(valid_pin)
+                    && packages
+                        .iter()
+                        .enumerate()
+                        .all(|(i, pin)| !packages[..i].iter().any(|p| p.name == pin.name))
             }
             Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => {
                 !packages.is_empty()
@@ -74,17 +82,28 @@ pub fn valid_pin(pin: &PackagePin) -> bool {
     name.len() <= 128
         && name.first().is_some_and(u8::is_ascii_alphanumeric)
         && name.last().is_some_and(u8::is_ascii_alphanumeric)
-        && name.iter().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
         && version.len() <= 128
         && version.first().is_some_and(u8::is_ascii_alphanumeric)
-        && version.iter().all(|b| b.is_ascii_alphanumeric() || b"._+-:~".contains(b))
+        && version
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-:~".contains(b))
 }
 
 pub fn valid_update_pin(pin: &PackageUpdatePin) -> bool {
     pin.from_version != pin.version
-        && valid_pin(&PackagePin { name: pin.name.clone(), version: pin.from_version.clone() })
-        && valid_pin(&PackagePin { name: pin.name.clone(), version: pin.version.clone() })
-        && pin.snapshot_id.len() == 32 && pin.snapshot_id.bytes().all(|b|b.is_ascii_hexdigit())
+        && valid_pin(&PackagePin {
+            name: pin.name.clone(),
+            version: pin.from_version.clone(),
+        })
+        && valid_pin(&PackagePin {
+            name: pin.name.clone(),
+            version: pin.version.clone(),
+        })
+        && pin.snapshot_id.len() == 32
+        && pin.snapshot_id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub const MAX_PACKAGES: usize = 8;
@@ -156,8 +175,17 @@ mod exact_install_contract_tests {
     fn exact_install_accepts_only_literal_unique_pins() {
         let action: Action = serde_json::from_value(json!({"type":"package_list_install_exact","packages":[{"name":"fixture","version":"1:1.0-alt1"}]})).unwrap();
         assert!(action.validate());
-        for pins in [json!([{"name":"foo+","version":"1"}]),json!([{"name":"foo","version":"--force"}]),json!([{"name":"foo","version":"1 x"}]),json!([{"name":"foo","version":"1"},{"name":"foo","version":"2"}]),json!([])] {
-            let action: Action = serde_json::from_value(json!({"type":"package_list_install_exact","packages":pins})).unwrap();
+        for pins in [
+            json!([{"name":"foo+","version":"1"}]),
+            json!([{"name":"foo","version":"--force"}]),
+            json!([{"name":"foo","version":"1 x"}]),
+            json!([{"name":"foo","version":"1"},{"name":"foo","version":"2"}]),
+            json!([]),
+        ] {
+            let action: Action = serde_json::from_value(
+                json!({"type":"package_list_install_exact","packages":pins}),
+            )
+            .unwrap();
             assert!(!action.validate());
         }
         assert!(serde_json::from_value::<Action>(json!({"type":"package_list_install_exact","packages":[{"name":"foo","version":"1","path":"/tmp/foo"}]})).is_err());
@@ -170,12 +198,18 @@ mod update_exact_tests {
     use serde_json::json;
     #[test]
     fn exact_update_contract_requires_source_target_and_snapshot() {
-        let valid=json!({"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":"1234567890abcdef1234567890abcdef"}});
-        let action:Action=serde_json::from_value(valid.clone()).unwrap();
+        let valid = json!({"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":"1234567890abcdef1234567890abcdef"}});
+        let action: Action = serde_json::from_value(valid.clone()).unwrap();
         assert!(action.validate());
-        assert_eq!(action.catalog_packages().unwrap(),vec!["fixture"]);
-        for (field,value) in [("from_version",json!("2.0-alt1")),("version",json!("--force")),("snapshot_id",json!("../disk")),("name",json!("foo+"))] {
-            let mut v=valid.clone();v["update"][field]=value;
+        assert_eq!(action.catalog_packages().unwrap(), vec!["fixture"]);
+        for (field, value) in [
+            ("from_version", json!("2.0-alt1")),
+            ("version", json!("--force")),
+            ("snapshot_id", json!("../disk")),
+            ("name", json!("foo+")),
+        ] {
+            let mut v = valid.clone();
+            v["update"][field] = value;
             assert!(!serde_json::from_value::<Action>(v).unwrap().validate());
         }
     }
