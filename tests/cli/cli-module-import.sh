@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+work=$(mktemp -d "$repo/core/target/cli-import.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export REQUESTS="$work/requests" STRATUM_CORE_URL=https://localhost:8443 STRATUM_CORE_TOKEN
+printf -v STRATUM_CORE_TOKEN '%064d' 1
+bundle="$work/author staging/custom-module/1.0.0"; mkdir -p "$bundle"
+head -c 65536 /dev/zero > "$bundle/module"
+export MODULE_DIGEST=$(sha256sum "$bundle/module" | cut -d' ' -f1)
+jq -nc --arg sha "$MODULE_DIGEST" '{release:{id:"custom-module",version:"1.0.0",sha256:$sha},signature:"fixture"}' > "$bundle/release.json"
+cat > "$work/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ -z ${STRATUM_CORE_TOKEN+x} ]]
+url=; data=; auth=
+while (($#)); do case "$1" in
+  https://*) url=$1;;
+  --header) case "$2" in @*) auth=${2#@};; esac; shift;;
+  --data-binary) data=$2; shift;;
+esac; shift; done
+[[ $url == https://localhost:8443/v1/modules/import && $data == @- && -n $auth && $auth != - ]]
+read -r header < "$auth"
+[[ $header == 'Authorization: Bearer '* ]]
+jq -e --arg sha "$MODULE_DIGEST" 'keys==["artifact_base64","signed_release"] and .signed_release.release.sha256==$sha and (.artifact_base64|length)==87384' >/dev/null
+printf '%s\n' "$url" >> "$REQUESTS"
+printf '%s\n' '{"status":"imported","id":"custom-module","version":"1.0.0"}'
+MOCK
+chmod 755 "$work/curl"
+cli(){ PATH="$work:$PATH" "$repo/cli/stratumctl" "$@"; }
+cli module-import "$bundle" | jq -e '.status=="imported"' >/dev/null
+[[ $(wc -l < "$REQUESTS") == 1 ]]
+if STRATUM_CORE_URL=http://127.0.0.1:8443 cli module-import "$bundle" >/dev/null 2>&1; then exit 1; fi
+printf wrong > "$bundle/module"
+if cli module-import "$bundle" >/dev/null 2>&1; then exit 1; fi
+[[ $(wc -l < "$REQUESTS") == 1 ]]
+printf '%s\n' 'PASS: CLI imports signed release on global HTTPS endpoint via stdin, fails closed on HTTP or changed artifact'
