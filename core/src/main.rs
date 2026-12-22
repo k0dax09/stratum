@@ -1,5 +1,5 @@
 mod agent;
-#[path = "../modules/alt-packages/mod.rs"]
+#[path = "../../modules/alt-packages/mod.rs"]
 mod alt_packages;
 mod api;
 mod contract;

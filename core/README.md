@@ -14,7 +14,7 @@ cargo test --locked --manifest-path core/Cargo.toml --workspace
 cargo test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
 ```
 
-При заполненном кеше Cargo можно добавить `--offline`. Для release-архива запустите `bash core/deploy/build.sh`. [Установка из архива](../docs/guide/installation.md).
+При заполненном кеше Cargo можно добавить `--offline`. Для release-архива запустите `bash deploy/build.sh`. [Установка из архива](../docs/guide/installation.md).
 
 ## Локальная проверка
 
@@ -110,7 +110,7 @@ core/target/debug/stratum-core agent-once
 
 ### Служба systemd
 
-Установите бинарник как `/usr/local/bin/stratum-core` и скопируйте `core/deploy/stratum-agent.service` в `/etc/systemd/system/`. Создайте системного пользователя и группу `stratum-agent`. До регистрации подготовьте каталог `/var/lib/stratum-agent` с владельцем `stratum-agent:stratum-agent` и правами `0700`. Укажите адрес и путь к доверенному CA в `/etc/stratum/agent.env`.
+Установите бинарник как `/usr/local/bin/stratum-core` и скопируйте `deploy/stratum-agent.service` в `/etc/systemd/system/`. Создайте системного пользователя и группу `stratum-agent`. До регистрации подготовьте каталог `/var/lib/stratum-agent` с владельцем `stratum-agent:stratum-agent` и правами `0700`. Укажите адрес и путь к доверенному CA в `/etc/stratum/agent.env`.
 
 ```ini
 STRATUM_CORE_URL=https://stratum.example:8092
@@ -158,9 +158,9 @@ bash core/tests/os-release.sh
 
 ```sh
 module_dir=$(mktemp -d)
-cp core/modules/os-release/manifest.json "$module_dir/"
+cp modules/os-release/manifest.json "$module_dir/"
 cc -std=c17 -O2 -Wall -Wextra -Werror -static \
-  core/modules/os-release/module.c -o "$module_dir/module"
+  modules/os-release/module.c -o "$module_dir/module"
 export STRATUM_CORE_OS_RELEASE_MODULE_DIR="$module_dir"
 export STRATUM_CORE_OS_RELEASE_GRANT=os_release.read
 ```
@@ -175,7 +175,7 @@ export STRATUM_CORE_OS_RELEASE_GRANT=os_release.read
 
 Результат виден в `GET /v1/tasks?group=class-a`. Ранний сценарий проверен на CachyOS; на штатном ALT p11 отдельно проверены внешние модули в Bubblewrap и групповая сверка пакета. Обзор актуальных результатов — в странице состояния.
 
-Для Rust-модулей доступен локальный SDK в `core/module-sdk`. Он содержит тип наблюдения и функции чтения и записи JSON. Пример на Rust лежит рядом с примером на C. Оба используют один манифест и один протокол. Подробности в [README SDK](module-sdk/README.md).
+Для Rust-модулей доступен локальный SDK в `sdk`. Он содержит тип наблюдения и функции чтения и записи JSON. Пример на Rust лежит рядом с примером на C. Оба используют один манифест и один протокол. Подробности в [README SDK](module-sdk/README.md).
 
 ## HTTP API
 

@@ -2,11 +2,11 @@ name: Core CI
 
 on:
   pull_request:
-    paths: ['core/**', 'tests/**', '.github/workflows/core.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', '.github/workflows/core.yml']
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['core/**', 'tests/**', '.github/workflows/core.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', '.github/workflows/core.yml']
   workflow_dispatch:
 
 permissions:
@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Verify canonical workspace and compatibility paths
+        run: python3 tests/check_workspace.py
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
@@ -32,21 +34,21 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-go@v5
         with:
-          go-version-file: core/module-sdk/go/go.mod
+          go-version-file: sdk/go/go.mod
           cache: false
       - name: Verify SDK wire contracts, signed author manifests and automation sources
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y lua5.4 jq
           cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
-          (cd core/module-sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
-          (cd core/module-sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
-          (cd core/module-sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
+          (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
+          (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
+          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
       - name: Verify test layout and CLI request contracts
         run: |
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
-      - run: bash core/deploy/build.sh
+      - run: bash deploy/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable
       - name: Verify archive and staged installation
@@ -61,7 +63,7 @@ jobs:
             sha256sum -c "$archive.tar.gz.sha256"
             tar -xzf "$archive.tar.gz" -C "$work"
           )
-          cmp core/module-sdk/LICENSE "$work/$archive/LICENSE-SDK-APACHE-2.0"
+          cmp sdk/LICENSE "$work/$archive/LICENSE-SDK-APACHE-2.0"
           cmp docs/LICENSE "$work/$archive/LICENSE-DOCS-CC-BY-SA-4.0"
           grep -Fx 'STRATUM_CORE_BACKEND=postgres' "$work/$archive/server.env.example"
           grep -Fx 'STRATUM_CORE_BACKEND=sqlite' "$work/$archive/server.sqlite.env.example"

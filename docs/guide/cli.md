@@ -3,7 +3,7 @@
 `stratumctl` работает с API ядра. Для работы нужны Bash, curl, jq и column. Справка открывается без подключения.
 
 ```sh
-core/bin/stratumctl --help
+cli/stratumctl --help
 ```
 
 ## Подключить компьютер к кабинету
@@ -17,9 +17,9 @@ read -rs -p 'Ключ администратора: ' STRATUM_CORE_TOKEN
 printf '\n'
 export STRATUM_CORE_TOKEN
 
-core/bin/stratumctl group-create classroom
-core/bin/stratumctl invite classroom pc-01
-core/bin/stratumctl invite classroom pc-02
+cli/stratumctl group-create classroom
+cli/stratumctl invite classroom pc-01
+cli/stratumctl invite classroom pc-02
 ```
 
 Передайте каждому компьютеру только его код приглашения. По умолчанию код действует 600 секунд. На компьютере с установленным агентом выполните команды и вставьте код по запросу. Ввод скрыт. Команда также принимает код через стандартный ввод.
@@ -32,15 +32,15 @@ stratumctl enroll
 stratum-core agent-run
 ```
 
-Если `stratum-core` отсутствует в PATH, укажите путь к нему в `STRATUM_CORE_BIN`. При запуске из рабочей копии используйте `core/bin/stratumctl` и путь к собранному бинарнику. Для установки как службы используйте [руководство](/guide/installation). Ключ администратора требуется на машине оператора. После работы выполните `unset STRATUM_CORE_TOKEN`.
+Если `stratum-core` отсутствует в PATH, укажите путь к нему в `STRATUM_CORE_BIN`. При запуске из рабочей копии используйте `cli/stratumctl` и путь к собранному бинарнику. Для установки как службы используйте [руководство](/guide/installation). Ключ администратора требуется на машине оператора. После работы выполните `unset STRATUM_CORE_TOKEN`.
 
 ## Карточка и задания
 
 ```sh
-core/bin/stratumctl groups
-core/bin/stratumctl devices classroom
-core/bin/stratumctl device classroom pc-01
-core/bin/stratumctl tasks classroom
+cli/stratumctl groups
+cli/stratumctl devices classroom
+cli/stratumctl device classroom pc-01
+cli/stratumctl tasks classroom
 ```
 
 Карточка показывает группу, время последней связи, последнюю успешную инвентаризацию либо сведения из внешнего модуля `os_release`, и пять последних заданий. Список заданий выводит до 200 строк. Следующую страницу можно запросить командой `tasks classroom ПОСЛЕДНИЙ_ID`. Время последней связи помогает понять, когда сервер получил запрос или ответ. Оно не показывает, включён ли компьютер сейчас.
@@ -59,12 +59,12 @@ STRATUM_CORE_PACKAGE_GRANT=package.read
 На машине оператора назначьте проверку конкретному кабинету. Для просмотра подойдёт ключ наблюдателя группы. Для изменения списка и назначения нужен ключ оператора группы или администратора.
 
 ```sh
-core/bin/stratumctl inventory classroom info-01
-core/bin/stratumctl package-check classroom pkg-01 bash
-core/bin/stratumctl packages-set classroom bash coreutils
-core/bin/stratumctl packages classroom
-core/bin/stratumctl packages-check classroom pkg-02
-core/bin/stratumctl device classroom pc-02
+cli/stratumctl inventory classroom info-01
+cli/stratumctl package-check classroom pkg-01 bash
+cli/stratumctl packages-set classroom bash coreutils
+cli/stratumctl packages classroom
+cli/stratumctl packages-check classroom pkg-02
+cli/stratumctl device classroom pc-02
 ```
 
 У каждой группы свой список из не более чем восьми пакетов. `packages-set classroom` без имён очищает его. Список сохраняется на сервере, а задание получает его копию. Если между чтением и назначением список изменился, сервер отклоняет запрос. Для нового списка создайте новое назначение. Проверка не устанавливает пакеты.
@@ -79,9 +79,9 @@ STRATUM_CORE_PACKAGE_INSTALL_ALLOWLIST=bash,coreutils
 Проверьте список перед установкой. Команда ниже явно назначает установку недостающих пакетов из списка группы. Уже установленные пакеты остаются на месте. Пакетный менеджер использует настроенные на клиенте репозитории и может установить требуемые зависимости.
 
 ```sh
-core/bin/stratumctl packages classroom
-core/bin/stratumctl packages-install classroom install-01
-core/bin/stratumctl tasks classroom
+cli/stratumctl packages classroom
+cli/stratumctl packages-install classroom install-01
+cli/stratumctl tasks classroom
 ```
 
 ## Первый внешний модуль
@@ -90,16 +90,16 @@ core/bin/stratumctl tasks classroom
 
 ```bash
 module_dir=$(mktemp -d)
-cp core/modules/os-release/manifest.json "$module_dir/"
+cp modules/os-release/manifest.json "$module_dir/"
 cc -std=c17 -O2 -Wall -Wextra -Werror -static \
-  core/modules/os-release/module.c -o "$module_dir/module"
+  modules/os-release/module.c -o "$module_dir/module"
 export STRATUM_CORE_OS_RELEASE_MODULE_DIR="$module_dir"
 export STRATUM_CORE_OS_RELEASE_GRANT=os_release.read
 export STRATUM_CORE_BIN="$PWD/core/target/debug/stratum-core"
-core/bin/stratumctl module-check
+cli/stratumctl module-check
 ```
 
-Диагностика запускает тот же модуль в той же изолированной среде, что и агент. Для агента укажите тот же путь и право, а затем назначьте `core/bin/stratumctl os-release classroom os-01` с машины оператора. [Настройка постоянной установки модуля](/guide/core#external-module).
+Диагностика запускает тот же модуль в той же изолированной среде, что и агент. Для агента укажите тот же путь и право, а затем назначьте `cli/stratumctl os-release classroom os-01` с машины оператора. [Настройка постоянной установки модуля](/guide/core#external-module).
 
 ## Поэтапная установка пакета на ALT Linux
 

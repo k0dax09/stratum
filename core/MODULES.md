@@ -135,14 +135,14 @@ sysctl override is required.
 
 Build the SDK's `package_assess` example as a static binary, and install
 it as `package-assess/module` beside
-`core/modules/package-assess/manifest.json` in the operator’s trusted
+`modules/package-assess/manifest.json` in the operator’s trusted
 directory. As a non-root user on ALT Linux:
 
 ```bash
 export STRATUM_MODULE_DIR=/absolute/path/to/trusted-modules
 export STRATUM_TRUSTED_MODULES=package-assess
 export STRATUM_CORE_PACKAGE_GRANT=package.read
-core/bin/stratumctl module-package-assess package-assess bash 5.2.15-alt1
+cli/stratumctl module-package-assess package-assess bash 5.2.15-alt1
 ```
 
 The manifest fixes protocol 1, schema `package_assess` and an empty
