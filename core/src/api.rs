@@ -26,6 +26,7 @@ mod auth;
 mod catalog;
 mod enrollment;
 mod error;
+mod module_catalog_view;
 mod module_install;
 mod policy_status;
 #[cfg(feature = "postgres-storage")]
@@ -391,14 +392,17 @@ pub fn router(app: App) -> Router {
             "/v1/agent/script-artifacts/{task_id}",
             get(script_run::artifact),
         )
-        .route("/v1/modules", get(module_install::list))
-        .route("/v1/modules/revoked", get(module_install::revoked))
+        .route("/v1/modules", get(module_catalog_view::list))
+        .route("/v1/modules/revoked", get(module_catalog_view::revoked))
         .route(
             "/v1/modules/trust-history",
-            get(module_install::trust_history),
+            get(module_catalog_view::trust_history),
         )
         .route("/v1/modules/trust-status", get(policy_status::status))
-        .route("/v1/modules/admissions", get(module_install::admissions))
+        .route(
+            "/v1/modules/admissions",
+            get(module_catalog_view::admissions),
+        )
         .route(
             "/v1/modules/import",
             post(module_install::import)
