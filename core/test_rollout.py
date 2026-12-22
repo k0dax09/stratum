@@ -14,6 +14,9 @@ class RolloutTest(unittest.TestCase):
             name: {"group": name, "devices": [name + "-pc"]}
             for name in rollout.STAGES}}, "stages": {}}
         self.posts = []
+        self.receipts = {}
+        self.probe_version = None
+        self.probe_outcome = None
         self.outcome = "queued"
         self.version = "1.0"
         self.offline = False
@@ -27,16 +30,22 @@ class RolloutTest(unittest.TestCase):
                      None if self.offline else int(time.time())}]
         if "body" in kw:
             self.posts.append(kw)
+            key = kw["key"]
+            if key not in self.receipts:
+                i = len(self.receipts)+1
+                self.receipts[key]=(i,kw["body"])
             if self.drop:
                 raise OSError("simulated lost response")
-            i = rollout.STAGES.index(kw["body"]["group"]) + 1
+            i,_ = self.receipts[key]
             return {"batch_id": i, "task_ids": [i]}
-        i = rollout.STAGES.index(group) + 1
-        return [{"id": i, "batch_id": i, "device": self.mismatch or group + "-pc",
-                 "status": self.outcome,
-                 "action": next((p["body"]["action"] for p in reversed(self.posts) if p["body"]["group"]==group), {"type": "package_list_install", "packages": ["demo"]}),
-                 "detail": json.dumps([{"package": "demo", "installed": True,
-                                        "version": self.version}])}]
+        rows=[]
+        for i,body in self.receipts.values():
+            if body["group"]!=group or i<=kw.get("after",0): continue
+            is_probe=body["action"]["type"]=="package_list_check"
+            version=self.probe_version if is_probe and self.probe_version is not None else self.version
+            status=self.probe_outcome if is_probe and self.probe_outcome is not None else self.outcome
+            rows.append({"id":i,"batch_id":i,"device":self.mismatch or group+"-pc","status":status,"action":body["action"],"detail":json.dumps([{"package":"demo","installed":True,"version":version}])})
+        return rows
 
     def step(self, name, submit=False):
         return rollout.step(self.api, self.data, lambda: None, name, submit, 120)
@@ -70,6 +79,41 @@ class RolloutTest(unittest.TestCase):
         self.step("test")
         self.step("pilot",True)
         self.assertEqual(self.posts[-1]["body"]["action"]["update"]["snapshot_id"], "2"*32)
+
+    def test_fresh_update_probe_detects_restored_old_version(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name:str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        self.step("test",True)
+        self.outcome="applied"
+        self.step("test")
+        # Historical successful update remains 1.0 while actual fresh observation is 0.9.
+        self.probe_version="0.9"
+        with self.assertRaisesRegex(ValueError,"version not confirmed"):
+            self.step("pilot",True)
+        self.assertEqual(self.posts[-1]["body"]["action"],{"type":"package_list_check","packages":["demo"]})
+        self.assertFalse(any(p["body"]["group"]=="pilot" for p in self.posts))
+
+    def test_update_probe_retry_uses_same_request_until_verified(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name:str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        self.step("test",True); self.outcome="applied"; self.step("test")
+        self.probe_outcome="queued"
+        with self.assertRaisesRegex(ValueError,"queued"): self.step("pilot",True)
+        probe=self.posts[-1]
+        self.probe_outcome="applied"
+        self.step("pilot",True)
+        probes=[p for p in self.posts if p["body"]["action"]["type"]=="package_list_check"]
+        self.assertEqual(probes[0]["key"],probe["key"])
+        self.assertEqual(len({p["key"] for p in probes}),1)
+        self.assertEqual(self.posts[-1]["body"]["group"],"pilot")
+
+    def test_invalidated_rollout_cannot_submit_even_with_successful_history(self):
+        rollout.invalidate(self.data,"external snapshot restored")
+        with self.assertRaisesRegex(ValueError,"invalidated"):
+            self.step("test",True)
+        self.assertEqual(self.posts,[])
 
     def test_offline_stops_before_submit(self):
         self.offline = True
