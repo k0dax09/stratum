@@ -1,0 +1,41 @@
+name: Documentation CI
+
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.ru.md'
+      - 'sdk/**'
+      - 'modules/**'
+      - 'deploy/**'
+      - 'tests/**'
+      - 'core/src/contract.rs'
+      - 'tools/check-docs.py'
+      - 'tools/test_check_docs.py'
+      - '.github/workflows/docs-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: python3 tools/check-docs.py
+      - run: python3 -B tools/test_check_docs.py
+      - run: npm ci --prefix docs
+      - run: ./docs/node_modules/.bin/vitepress build docs
+        env:
+          DOCS_BASE: /stratum/
+      - name: Check repository map and privacy boundary
+        run: |
+          test -f docs/.vitepress/dist/architecture/repository.html
+          test ! -d docs/.vitepress/dist/private
