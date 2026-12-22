@@ -5,10 +5,10 @@ mod contract;
 #[allow(dead_code)]
 #[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;
-#[path = "../src/recovery_health.rs"]
+#[path = "../src/recovery/health.rs"]
 mod recovery_health;
 #[allow(dead_code)]
-#[path = "../src/recovery_proof.rs"]
+#[path = "../src/recovery/proof.rs"]
 mod recovery_proof;
 #[allow(dead_code)]
 #[path = "../src/scripts/contract.rs"]

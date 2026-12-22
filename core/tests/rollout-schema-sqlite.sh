@@ -6,7 +6,7 @@ work=$(mktemp -d "${STRATUM_SQLITE_TEST_TMP:?}/rollout-sqlite.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 db="$work/server.sqlite"
 sql(){ sqlite3 -bail "$db" "$@"; }
-sql < "$core/src/schema.sql" >/dev/null
+sql < "$core/src/db/schema.sql" >/dev/null
 sql "INSERT INTO groups(id) VALUES ('old'); INSERT INTO devices(id,group_id) VALUES ('old-pc','old');"
 sql < "$core/deploy/rollout-schema-sqlite.sql"
 sql < "$core/deploy/rollout-schema-sqlite.sql"

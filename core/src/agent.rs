@@ -3,6 +3,7 @@ use std::{error::Error, fs, io::Read, path::Path, time::Duration};
 use crate::{api::valid_token, contract::Assignment};
 use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, StatusCode, Url};
 
+pub(crate) mod enrollment;
 mod execution;
 
 pub fn run_once(
