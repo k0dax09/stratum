@@ -80,6 +80,7 @@ impl AdmissionRecord {
 struct Entry {
     signed: SignedRelease,
     executable: PathBuf,
+    revoked: bool,
     #[allow(dead_code)] // The standalone verification fixture does not list receipts.
     admission: Option<AdmissionRecord>,
 }
@@ -165,7 +166,8 @@ impl Catalog {
                 }
                 let executable = directory.join("module");
                 let bytes = safe_read(&executable, MAX_ARTIFACT)?;
-                let (publisher, key) = trust.select(&id, Some(&signed.release.publisher))?;
+                let (publisher, key) =
+                    trust.select_for_verification(&id, Some(&signed.release.publisher))?;
                 module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
                 let admission = AdmissionRecord::read(&directory, &signed.release)?;
                 if entries
@@ -175,6 +177,7 @@ impl Catalog {
                             signed,
                             executable,
                             admission,
+                            revoked: trust.is_revoked(&id),
                         },
                     )
                     .is_some()
@@ -200,6 +203,22 @@ impl Catalog {
     pub(crate) fn list(&self) -> Vec<Release> {
         self.entries
             .values()
+            .filter(|entry| !entry.revoked)
+            .map(|entry| entry.signed.release.clone())
+            .collect()
+    }
+    #[allow(dead_code)] // the standalone bundle fixture only reads active releases
+    pub(crate) fn revoked(&self) -> Vec<Release> {
+        self.entries
+            .values()
+            .filter(|entry| entry.revoked)
+            .map(|entry| entry.signed.release.clone())
+            .collect()
+    }
+    #[allow(dead_code)] // used by the catalog admission and policy planners
+    pub(crate) fn all_releases(&self) -> Vec<Release> {
+        self.entries
+            .values()
             .map(|entry| entry.signed.release.clone())
             .collect()
     }
@@ -214,9 +233,27 @@ impl Catalog {
     pub(crate) fn get(&self, id: &str, version: &str) -> Option<&SignedRelease> {
         self.entries
             .get(&(id.into(), version.into()))
+            .filter(|entry| !entry.revoked)
+            .map(|entry| &entry.signed)
+    }
+    #[allow(dead_code)] // offline trust-impact planner only
+    pub(crate) fn get_for_verification(&self, id: &str, version: &str) -> Option<&SignedRelease> {
+        self.entries
+            .get(&(id.into(), version.into()))
             .map(|entry| &entry.signed)
     }
     pub(crate) fn artifact(&self, signed: &SignedRelease) -> Result<Vec<u8>, &'static str> {
+        if self.trust.is_revoked(&signed.release.id) {
+            return Err("module release is explicitly revoked");
+        }
+        self.artifact_for_verification(signed)
+    }
+    // Used only to check existing catalog bytes; never send these to agents
+    // unless artifact() above has independently passed the active-trust check.
+    pub(crate) fn artifact_for_verification(
+        &self,
+        signed: &SignedRelease,
+    ) -> Result<Vec<u8>, &'static str> {
         let entry = self
             .entries
             .get(&(signed.release.id.clone(), signed.release.version.clone()))
@@ -233,7 +270,7 @@ impl Catalog {
         let artifact = safe_read(&entry.executable, MAX_ARTIFACT)?;
         let (publisher, key) = self
             .trust
-            .select(&signed.release.id, Some(&signed.release.publisher))?;
+            .select_for_verification(&signed.release.id, Some(&signed.release.publisher))?;
         module_bundle::verify_bundle(signed, &publisher, &key, &artifact)?;
         Ok(artifact)
     }

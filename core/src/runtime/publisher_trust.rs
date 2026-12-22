@@ -16,6 +16,10 @@ const MAX_IDS: usize = 256;
 #[serde(deny_unknown_fields)]
 struct Policy {
     publishers: Vec<Publisher>,
+    #[serde(default)]
+    revoked_module_ids: Vec<String>,
+    #[serde(default)]
+    revoked_module_publishers: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +32,7 @@ struct Publisher {
 pub(crate) struct TrustStore {
     legacy: Option<(String, [u8; 32])>,
     by_id: BTreeMap<String, (String, [u8; 32])>,
+    revoked: BTreeSet<String>,
 }
 fn valid_subject(id: &str) -> bool {
     valid_id(id) && !matches!(id, "os_release" | "os-release")
@@ -40,6 +45,7 @@ impl TrustStore {
         Ok(Self {
             legacy: Some((publisher, key)),
             by_id: BTreeMap::new(),
+            revoked: BTreeSet::new(),
         })
     }
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -74,12 +80,56 @@ impl TrustStore {
                 }
             }
         }
+        let mut revoked = BTreeSet::new();
+        let mut revoked_publishers = BTreeSet::new();
+        for id in policy.revoked_module_ids {
+            if !by_id.contains_key(&id) || !revoked.insert(id) {
+                return Err("unknown or duplicate revoked module ID");
+            }
+        }
+        for publisher in policy.revoked_module_publishers {
+            if !publishers.contains(&publisher) || !revoked_publishers.insert(publisher) {
+                return Err("unknown or duplicate revoked module publisher");
+            }
+        }
+        for (id, (publisher, _)) in &by_id {
+            if revoked_publishers.contains(publisher) {
+                revoked.insert(id.clone());
+            }
+        }
         Ok(Self {
             legacy: None,
             by_id,
+            revoked,
         })
     }
+
+    pub(crate) fn is_revoked(&self, id: &str) -> bool {
+        self.revoked.contains(id)
+    }
+
+    pub(crate) fn require_script_policy(&self) -> Result<(), &'static str> {
+        if self.revoked.is_empty() {
+            Ok(())
+        } else {
+            Err("module revocations are not valid in script policy")
+        }
+    }
+
     pub(crate) fn select(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(String, [u8; 32]), &'static str> {
+        if self.is_revoked(id) {
+            return Err("module publisher trust explicitly revoked");
+        }
+        self.select_for_verification(id, expected)
+    }
+
+    // This retains the key solely to verify old stored data. Admission,
+    // download, replacement and invocation must use select() instead.
+    pub(crate) fn select_for_verification(
         &self,
         id: &str,
         expected: Option<&str>,
@@ -160,26 +210,37 @@ pub(crate) fn read_root_policy(path: &Path, limit: usize) -> Result<Vec<u8>, &'s
         .map_err(|_| "publisher policy unreadable")?;
     Ok(bytes)
 }
-pub(crate) fn module_agent(
-    id: &str,
-    expected: Option<&str>,
-) -> Result<(String, [u8; 32]), &'static str> {
+fn module_agent_trust() -> Result<TrustStore, &'static str> {
     TrustStore::configured(
         "STRATUM_MODULE_TRUST_FILE",
         "STRATUM_MODULE_PUBLISHER",
         "STRATUM_MODULE_PUBLISHER_KEY",
     )?
-    .ok_or("module publisher trust not configured")?
-    .select(id, expected)
+    .ok_or("module publisher trust not configured")
+}
+
+pub(crate) fn module_agent(
+    id: &str,
+    expected: Option<&str>,
+) -> Result<(String, [u8; 32]), &'static str> {
+    module_agent_trust()?.select(id, expected)
+}
+
+// Only status/removal may verify a revoked installed module, with the
+// independent read/remove grant and exact local identity checks unchanged.
+#[allow(dead_code)] // the standalone bundle fixture does not run agent maintenance
+pub(crate) fn module_agent_for_maintenance(id: &str) -> Result<(String, [u8; 32]), &'static str> {
+    module_agent_trust()?.select_for_verification(id, None)
 }
 pub(crate) fn script_agent(id: &str, expected: &str) -> Result<(String, [u8; 32]), &'static str> {
-    TrustStore::configured(
+    let trust = TrustStore::configured(
         "STRATUM_SCRIPT_TRUST_FILE",
         "STRATUM_SCRIPT_PUBLISHER",
         "STRATUM_SCRIPT_PUBLISHER_KEY",
     )?
-    .ok_or("script publisher trust not configured")?
-    .select(id, Some(expected))
+    .ok_or("script publisher trust not configured")?;
+    trust.require_script_policy()?;
+    trust.select(id, Some(expected))
 }
 #[cfg(test)]
 mod tests {
@@ -212,5 +273,41 @@ mod tests {
         let legacy = TrustStore::single("lab".into(), [1; 32]).unwrap();
         assert_eq!(legacy.select("arbitrary", Some("lab")).unwrap().1, [1; 32]);
         assert!(legacy.select("arbitrary", Some("other")).is_err());
+    }
+    #[test]
+    fn explicit_module_revocation_preserves_verification_only_binding() {
+        let policy = serde_json::json!({"publishers":[
+            {"id":"alpha","public_key":"11".repeat(32),"ids":["probe","other-probe"]},
+            {"id":"beta","public_key":"22".repeat(32),"ids":["assess"]}
+        ],"revoked_module_ids":["probe"],"revoked_module_publishers":["beta"]});
+        let parse = |v: &serde_json::Value| TrustStore::parse(&serde_json::to_vec(v).unwrap());
+        let store = parse(&policy).expect("explicit revoke metadata is understood");
+        assert!(store.select("probe", Some("alpha")).is_err());
+        assert!(store.select("assess", Some("beta")).is_err());
+        assert_eq!(
+            store.select("other-probe", Some("alpha")).unwrap().1,
+            [17; 32]
+        );
+        assert_eq!(
+            store
+                .select_for_verification("probe", Some("alpha"))
+                .unwrap()
+                .1,
+            [17; 32]
+        );
+        assert!(
+            store.is_revoked("probe")
+                && store.is_revoked("assess")
+                && !store.is_revoked("other-probe")
+        );
+        let mut bad = policy.clone();
+        bad["revoked_module_ids"] = serde_json::json!(["unknown"]);
+        assert!(parse(&bad).is_err());
+        let mut bad = policy.clone();
+        bad["revoked_module_publishers"] = serde_json::json!(["unknown"]);
+        assert!(parse(&bad).is_err());
+        let mut bad = policy.clone();
+        bad["revoked_module_ids"] = serde_json::json!(["probe", "probe"]);
+        assert!(parse(&bad).is_err());
     }
 }
