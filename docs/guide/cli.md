@@ -315,3 +315,10 @@ stratumctl package-results classroom
 `core/tests/alt-p11-b2-group-qemu.sh` подтвердил два разных результата
 на агентах одной группы, обе базы RPM не изменились, все три ВМ завершились
 с кодом 0 (`core/target/alt-p11-b2-group.KoxtGN`).
+
+
+## Диагностика пригодности снимков
+
+`stratum-core snapshot-preflight` — локальная read-only команда,
+не отдельный сервис. Она не меняет разделы или разрешения;
+кандидат Btrfs не означает готовый провайдер. [Границы проверки](/guide/core#snapshot-preflight).
