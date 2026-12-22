@@ -5,7 +5,6 @@ repo=$(dirname "$base")
 source="$base/stratum.svg"
 sizes=(16 32 48 64 128 256 512)
 consumers=("$repo/docs/public/stratum.svg")
-if [[ -f $repo/panel/src/brand.svg ]];then consumers+=("$repo/panel/src/brand.svg");fi
 case "${1:-}" in
   --check)
     for target in "${consumers[@]}"; do cmp -- "$source" "$target"; done
