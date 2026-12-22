@@ -26,9 +26,8 @@ pub(super) fn install_module(
     {
         return Err("module installation requires supported Linux and pinned HTTPS");
     }
-    let (publisher, key) =
-        crate::publisher_trust::module_agent(&signed.release.id, Some(&signed.release.publisher))?;
-    module_bundle::verify_release(signed, &publisher, &key)?;
+    let trust = crate::publisher_trust::module_agent_trust()?;
+    let (publisher, key) = trust.resolve_module_for_use(signed)?;
     let runtime = module_bundle::RuntimeKind::from_platform(&signed.release.platform)
         .ok_or("unsupported module runtime")?;
     crate::module_runtime::resolve(runtime)?;
@@ -37,13 +36,15 @@ pub(super) fn install_module(
         .ok_or("managed module root not configured")?;
     let bytes = download_module(client, base, token, assignment, signed.release.size)?;
     let result = module_bundle::install_bundle(&root, signed, &publisher, &key, &bytes)?;
-    module_bundle::verify_installed(
+    let verified = module_bundle::verify_installed_release_with_keys(
         &root,
         &signed.release.id,
         &signed.release.schema,
-        &publisher,
-        &key,
+        &|release| trust.resolve_module_for_use(release),
     )?;
+    if &verified.signed != signed {
+        return Err("installed signed release differs from assignment");
+    }
     serde_json::to_string(&module_bundle::InstallReceipt {
         module: signed.release.id.clone(),
         version: signed.release.version.clone(),
@@ -95,7 +96,7 @@ fn lifecycle_config(
     grant: &str,
     allow_var: &str,
     verification_only: bool,
-) -> Result<(std::path::PathBuf, String, [u8; 32]), &'static str> {
+) -> Result<(std::path::PathBuf, crate::publisher_trust::TrustStore), &'static str> {
     if base.scheme() != "https" || !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("module lifecycle requires supported Linux and pinned HTTPS");
     }
@@ -112,12 +113,13 @@ fn lifecycle_config(
     let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
         .map(std::path::PathBuf::from)
         .ok_or("managed module root not configured")?;
-    let (publisher, key) = if verification_only {
-        crate::publisher_trust::module_agent_for_maintenance(id)?
+    let trust = crate::publisher_trust::module_agent_trust()?;
+    if verification_only {
+        trust.select_for_verification(id, None)?;
     } else {
-        crate::publisher_trust::module_agent(id, None)?
-    };
-    Ok((root, publisher, key))
+        trust.select(id, None)?;
+    }
+    Ok((root, trust))
 }
 pub(super) fn replace_module(
     client: &Client,
@@ -129,7 +131,7 @@ pub(super) fn replace_module(
     restore: bool,
 ) -> Result<String, &'static str> {
     use crate::module_bundle;
-    let (root, publisher, key) = lifecycle_config(
+    let (root, trust) = lifecycle_config(
         base,
         &signed.release.id,
         "STRATUM_CORE_MODULE_UPDATE_GRANT",
@@ -137,7 +139,7 @@ pub(super) fn replace_module(
         "STRATUM_CORE_MODULE_UPDATE_ALLOWLIST",
         false,
     )?;
-    module_bundle::verify_release(signed, &publisher, &key)?;
+    trust.resolve_module_for_use(signed)?;
     crate::module_runtime::resolve(
         module_bundle::RuntimeKind::from_platform(&signed.release.platform)
             .ok_or("unsupported module runtime")?,
@@ -147,9 +149,21 @@ pub(super) fn replace_module(
     }
     let bytes = download_module(client, base, token, assignment, signed.release.size)?;
     let result = if restore {
-        module_bundle::restore_bundle(&root, previous, signed, &publisher, &key, &bytes)?
+        module_bundle::restore_bundle_with_keys(
+            &root,
+            previous,
+            signed,
+            &|r| trust.resolve_module_for_use(r),
+            &bytes,
+        )?
     } else {
-        module_bundle::replace_bundle(&root, previous, signed, &publisher, &key, &bytes)?
+        module_bundle::replace_bundle_with_keys(
+            &root,
+            previous,
+            signed,
+            &|r| trust.resolve_module_for_use(r),
+            &bytes,
+        )?
     };
     serde_json::to_string(&module_bundle::ReplaceReceipt {
         module: signed.release.id.clone(),
@@ -165,7 +179,7 @@ pub(super) fn remove_module(
     id: &str,
     previous: &crate::module_bundle::ReleasePin,
 ) -> Result<String, &'static str> {
-    let (root, publisher, key) = lifecycle_config(
+    let (root, trust) = lifecycle_config(
         base,
         id,
         "STRATUM_CORE_MODULE_REMOVE_GRANT",
@@ -173,7 +187,9 @@ pub(super) fn remove_module(
         "STRATUM_CORE_MODULE_REMOVE_ALLOWLIST",
         true,
     )?;
-    let result = crate::module_bundle::remove_bundle(&root, id, previous, &publisher, &key)?;
+    let result = crate::module_bundle::remove_bundle_with_keys(&root, id, previous, &|r| {
+        trust.resolve_module_for_verification(r)
+    })?;
     serde_json::to_string(&crate::module_bundle::RemoveReceipt {
         module: id.into(),
         previous: previous.clone(),
@@ -182,7 +198,7 @@ pub(super) fn remove_module(
     .map_err(|_| "cannot encode module removal receipt")
 }
 pub(super) fn status_module(base: &Url, id: &str) -> Result<String, &'static str> {
-    let (root, publisher, key) = lifecycle_config(
+    let (root, trust) = lifecycle_config(
         base,
         id,
         "STRATUM_CORE_MODULE_READ_GRANT",
@@ -190,7 +206,9 @@ pub(super) fn status_module(base: &Url, id: &str) -> Result<String, &'static str
         "STRATUM_CORE_MODULE_READ_ALLOWLIST",
         true,
     )?;
-    let receipt = crate::module_bundle::inspect_bundle(&root, id, &publisher, &key)?;
+    let receipt = crate::module_bundle::inspect_bundle_with_keys(&root, id, &|r| {
+        trust.resolve_module_for_verification(r)
+    })?;
     serde_json::to_string(&receipt).map_err(|_| "cannot encode module status")
 }
 pub(super) fn invoke_module(
@@ -198,7 +216,7 @@ pub(super) fn invoke_module(
     release: &crate::module_bundle::SignedRelease,
     input: &crate::module_bundle::InvokeInput,
 ) -> Result<String, &'static str> {
-    let (root, publisher, key) = lifecycle_config(
+    let (root, trust) = lifecycle_config(
         base,
         &release.release.id,
         "STRATUM_CORE_MODULE_RUN_GRANT",
@@ -206,7 +224,7 @@ pub(super) fn invoke_module(
         "STRATUM_CORE_MODULE_RUN_ALLOWLIST",
         false,
     )?;
-    let receipt = crate::external_module::invoke_managed(&root, release, &publisher, &key, input)?;
+    let receipt = crate::external_module::invoke_managed(&root, release, &trust, input)?;
     serde_json::to_string(&receipt).map_err(|_| "cannot encode module invocation receipt")
 }
 pub(super) fn run_script(

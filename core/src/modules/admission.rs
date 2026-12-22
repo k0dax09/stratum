@@ -180,14 +180,22 @@ pub(crate) fn admit_signed(
     };
     let catalog = Catalog::open_with_trust(root, trust.clone())?;
     let release = &signed.release;
-    let (publisher, key) = trust.select(&release.id, Some(&release.publisher))?;
-    module_bundle::verify_bundle(&signed, &publisher, &key, &artifact)?;
+    if trust.is_revoked(&release.id) {
+        return Err("module publisher trust explicitly revoked");
+    }
     if let Some(existing) = catalog.get(&release.id, &release.version) {
         if existing != &signed || catalog.artifact(existing)? != artifact {
             return Err("release ID/version is already registered with different contents");
         }
         return Ok(receipt(&signed, "already_present"));
     }
+    if trust.is_historical_version(&release.id, &release.version) {
+        return Err("release version is reserved by a retired-key pin");
+    }
+    // A historic pin validates only an existing exact release; an absent
+    // release must always carry the current active key's signature.
+    let (publisher, key) = trust.select(&release.id, Some(&release.publisher))?;
+    module_bundle::verify_bundle(&signed, &publisher, &key, &artifact)?;
     if catalog.all_releases().len() >= MAX_RELEASES {
         return Err("catalog capacity reached");
     }
@@ -609,6 +617,64 @@ mod tests {
             .unwrap()
             .iter()
             .all(|r| r["reason"] == "candidate_explicitly_revoked"));
+    }
+
+    #[test]
+    fn rotation_accepts_only_exact_historical_pin_and_current_key_for_new_admission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let old_key = Ed25519KeyPair::from_seed_unchecked(&[23; 32]).unwrap();
+        let new_key = Ed25519KeyPair::from_seed_unchecked(&[24; 32]).unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let old = source(&tmp.path().join("old"), &old_key, "1.0.0");
+        let old_signed: SignedRelease =
+            serde_json::from_slice(&fs::read(old.join("release.json")).unwrap()).unwrap();
+        let original = TrustStore::single(
+            "lab".into(),
+            old_key.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap();
+        admit(&root, original, &old, true).unwrap();
+        let pin = module_bundle::signed_fingerprint(&old_signed).unwrap();
+        let candidate=TrustStore::parse(&serde_json::to_vec(&serde_json::json!({
+            "publishers":[{"id":"lab","public_key":hex(new_key.public_key().as_ref()),"ids":["probe"]}],
+            "retired_module_keys":[{"publisher":"lab","public_key":hex(old_key.public_key().as_ref()),
+                "pins":[{"id":"probe","version":"1.0.0","signed_sha256":pin}]}]
+        })).unwrap()).unwrap();
+        let catalog = Catalog::open_with_trust(&root, candidate.clone())
+            .expect("retained exact old release must remain verifiable");
+        assert!(catalog.artifact(&old_signed).is_ok());
+        assert_eq!(
+            admit(&root, candidate.clone(), &old, true).unwrap().status,
+            "already_present"
+        );
+        let new = source(&tmp.path().join("new"), &new_key, "2.0.0");
+        assert_eq!(
+            admit(&root, candidate.clone(), &new, true).unwrap().status,
+            "imported"
+        );
+        let unpinned = source(&tmp.path().join("forged"), &old_key, "1.0.1");
+        assert!(admit(&root, candidate.clone(), &unpinned, true).is_err());
+        let mut altered = old_signed.clone();
+        altered.release.author = "Changed metadata".into();
+        altered.signature = hex(old_key
+            .sign(&module_bundle::signing_bytes(&altered.release))
+            .as_ref());
+        assert_ne!(module_bundle::signed_fingerprint(&altered).unwrap(), pin);
+        assert!(candidate.resolve_module_for_verification(&altered).is_err());
+        // Even an active replacement key cannot repurpose the reserved
+        // historical ID/version with different canonical metadata.
+        altered.signature = hex(new_key
+            .sign(&module_bundle::signing_bytes(&altered.release))
+            .as_ref());
+        assert!(candidate.resolve_module_for_verification(&altered).is_err());
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(
+            admit(&empty, candidate, &old, true).is_err(),
+            "retired key never admits missing historical release"
+        );
     }
 
     #[test]

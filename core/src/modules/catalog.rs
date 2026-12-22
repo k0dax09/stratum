@@ -166,8 +166,7 @@ impl Catalog {
                 }
                 let executable = directory.join("module");
                 let bytes = safe_read(&executable, MAX_ARTIFACT)?;
-                let (publisher, key) =
-                    trust.select_for_verification(&id, Some(&signed.release.publisher))?;
+                let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
                 module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
                 let admission = AdmissionRecord::read(&directory, &signed.release)?;
                 if entries
@@ -268,9 +267,7 @@ impl Catalog {
                 .ok_or("invalid catalog directory")?,
         )?;
         let artifact = safe_read(&entry.executable, MAX_ARTIFACT)?;
-        let (publisher, key) = self
-            .trust
-            .select_for_verification(&signed.release.id, Some(&signed.release.publisher))?;
+        let (publisher, key) = self.trust.resolve_module_for_verification(signed)?;
         module_bundle::verify_bundle(signed, &publisher, &key, &artifact)?;
         Ok(artifact)
     }
