@@ -10,10 +10,12 @@ postgres-storage = ["dep:tokio-postgres"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.21"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls-tls-manual-roots"] }
 ring = "0.17"
+libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 rustls-pemfile = "1"
 serde = { version = "1", features = ["derive"] }

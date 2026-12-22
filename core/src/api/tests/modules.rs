@@ -51,8 +51,9 @@ async fn signed_module_catalog_install_and_artifact_routes_are_scoped_and_lease_
     )
     .unwrap();
     std::fs::write(dir.join("module"), &binary).unwrap();
-    Arc::get_mut(&mut app.0).unwrap().modules =
-        Some(crate::module_catalog::Catalog::open(tmp.path(), "lab".into(), public).unwrap());
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
+        crate::module_catalog::Catalog::open(tmp.path(), "lab".into(), public).unwrap(),
+    ));
     fixture(&app).await;
     for token in [OPERATOR, VIEWER, DEVICE_A] {
         assert_eq!(
@@ -539,14 +540,14 @@ async fn read_report_requires_declared_capabilities_and_new_claim_header() {
     .unwrap();
     std::fs::write(dir.join("module"), bytes).unwrap();
     let mut app = App::open(":memory:", ADMIN).unwrap();
-    Arc::get_mut(&mut app.0).unwrap().modules = Some(
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
         crate::module_catalog::Catalog::open(
             tmp.path(),
             "lab".into(),
             issuer.public_key().as_ref().try_into().unwrap(),
         )
         .unwrap(),
-    );
+    ));
     fixture(&app).await;
     let target = json!({"group":"class-a","id":"health-report","version":"1.0.0","sha256":release.sha256,"expected_devices":["pc-a"]});
     for (key, protocol) in [("older", 0), ("newer", 1)] {
@@ -758,5 +759,159 @@ async fn read_report_requires_declared_capabilities_and_new_claim_header() {
         .await
         .0,
         StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
+    use crate::module_bundle::{self, Release, SignedRelease};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("catalog");
+    std::fs::create_dir(&root).unwrap();
+    // fixture() does not clone App permanently.
+    let key = Ed25519KeyPair::from_seed_unchecked(&[14; 32]).unwrap();
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let bytes = b"print('probe')\n";
+    let release = Release {
+        id: "probe".into(),
+        version: "1.0.0".into(),
+        protocol: 1,
+        schema: "ping".into(),
+        platform: "linux-x86_64-python3".into(),
+        publisher: "lab".into(),
+        author: "Lab".into(),
+        license: "Apache-2.0".into(),
+        permissions: vec![],
+        size: bytes.len() as u64,
+        sha256: hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()),
+    };
+    let signed = SignedRelease {
+        release: release.clone(),
+        signature: hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref()),
+    };
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
+        crate::module_catalog::Catalog::open(
+            &root,
+            "lab".into(),
+            key.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap(),
+    ));
+    // base64 for ASCII "print('probe')\n", generated in the final implementation by standard engine.
+    let input = json!({"signed_release":signed,"artifact_base64":"cHJpbnQoJ3Byb2JlJykK"});
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/import",
+            ADMIN,
+            input.clone(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    Arc::get_mut(&mut app.0).unwrap().module_import_enabled = true;
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/import",
+            OPERATOR,
+            input.clone(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut tampered = input.clone();
+    tampered["artifact_base64"] = json!("dGFtcGVyZWQ=");
+    assert_eq!(
+        request(&app, "POST", "/v1/modules/import", ADMIN, tampered, None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(!root.join("probe").exists());
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/import",
+            ADMIN,
+            input.clone(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None)
+            .await
+            .1,
+        json!({"items":[release]})
+    );
+    assert_eq!(
+        request(&app, "POST", "/v1/modules/import", ADMIN, input, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn global_import_accepts_bounded_artifact_above_ordinary_route_limit() {
+    use crate::module_bundle::{self, Release, SignedRelease};
+    use base64::Engine;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("catalog");
+    std::fs::create_dir(&root).unwrap();
+    let key = Ed25519KeyPair::from_seed_unchecked(&[15; 32]).unwrap();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mut bytes = b"print('probe')\n#".to_vec();
+    bytes.resize(65536, b'x');
+    let release = Release {
+        id: "probe".into(),
+        version: "2.0.0".into(),
+        protocol: 1,
+        schema: "ping".into(),
+        platform: "linux-x86_64-python3".into(),
+        publisher: "lab".into(),
+        author: "Lab".into(),
+        license: "Apache-2.0".into(),
+        permissions: vec![],
+        size: bytes.len() as u64,
+        sha256: hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()),
+    };
+    let signature = hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
+    let signed = SignedRelease { release, signature };
+    let inner = Arc::get_mut(&mut app.0).unwrap();
+    inner.modules = Some(Mutex::new(
+        crate::module_catalog::Catalog::open(
+            &root,
+            "lab".into(),
+            key.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap(),
+    ));
+    inner.module_import_enabled = true;
+    let input = json!({"signed_release":signed,"artifact_base64":base64::engine::general_purpose::STANDARD.encode(&bytes)});
+    assert_eq!(
+        request(&app, "POST", "/v1/modules/import", ADMIN, input, None)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        std::fs::read(root.join("probe/2.0.0/module")).unwrap(),
+        bytes
     );
 }

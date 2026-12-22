@@ -8,8 +8,94 @@ pub(super) const UNAVAILABLE: ApiError = ApiError(
 
 pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
-    let catalog = app.0.modules.as_ref().ok_or(UNAVAILABLE)?;
+    let catalog = app.module_catalog()?;
     Ok(Json(json!({"items":catalog.list()})))
+}
+
+fn pinned_release(
+    app: &App,
+    id: &str,
+    version: &str,
+    sha256: &str,
+) -> Result<crate::module_bundle::SignedRelease, ApiError> {
+    let catalog = app.module_catalog()?;
+    let selected = catalog.get(id, version).ok_or_else(ApiError::missing)?;
+    if selected.release.sha256 != sha256 {
+        return Err(ApiError::conflict(
+            "module release digest changed; refresh catalog",
+        ));
+    }
+    Ok(selected.clone())
+}
+
+pub(super) const MAX_IMPORT_BODY: usize = 12 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImportInput {
+    signed_release: crate::module_bundle::SignedRelease,
+    artifact_base64: String,
+}
+
+pub(super) async fn import(
+    actor: Actor,
+    State(app): State<App>,
+    Json(input): Json<ImportInput>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    use base64::Engine;
+    actor.admin()?;
+    if !app.0.module_import_enabled {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "online catalog import not enabled",
+        ));
+    }
+    let limit = crate::module_bundle::MAX_ARTIFACT.div_ceil(3) * 4;
+    if input.artifact_base64.len() > limit {
+        return Err(ApiError::bad("artifact too large"));
+    }
+    let artifact = base64::engine::general_purpose::STANDARD
+        .decode(input.artifact_base64)
+        .map_err(|_| ApiError::bad("invalid artifact encoding"))?;
+    if artifact.len() > crate::module_bundle::MAX_ARTIFACT {
+        return Err(ApiError::bad("artifact too large"));
+    }
+    let mut catalog = app.module_catalog()?;
+    let root = catalog.root().to_path_buf();
+    let trust = catalog.trust_store();
+    let mut receipt = crate::modules::admission::admit_signed(
+        &root,
+        trust.clone(),
+        input.signed_release,
+        artifact,
+        true,
+    )
+    .map_err(|e| {
+        if e.contains("already registered")
+            || e.contains("another catalog import")
+            || e.contains("destination appeared")
+        {
+            ApiError::conflict(e)
+        } else {
+            ApiError::bad(e)
+        }
+    })?;
+    // Reopen and verify every catalog entry before publishing the new view.
+    // The old verified catalog remains usable if the refresh fails.
+    let refreshed = crate::module_catalog::Catalog::open_with_trust(&root, trust)
+        .map_err(ApiError::internal)?;
+    *catalog = refreshed;
+    receipt.restart_required = false;
+    eprintln!(
+        "module catalog import: {} {} {} by {}",
+        receipt.status, receipt.id, receipt.version, receipt.publisher
+    );
+    let status = if receipt.status == "imported" {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!(receipt))))
 }
 
 #[derive(Deserialize)]
@@ -28,16 +114,7 @@ pub(super) async fn install(
     Json(input): Json<InstallInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
-    let catalog = app.0.modules.as_ref().ok_or(UNAVAILABLE)?;
-    let selected = catalog
-        .get(&input.id, &input.version)
-        .ok_or_else(ApiError::missing)?;
-    if selected.release.sha256 != input.sha256 {
-        return Err(ApiError::conflict(
-            "module release digest changed; refresh catalog",
-        ));
-    }
-    let release = selected.clone();
+    let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
     dispatch(
         actor,
         State(app),
@@ -67,7 +144,6 @@ pub(super) async fn artifact(
     if task_id <= 0 || attempt.attempt <= 0 {
         return Err(ApiError::bad("invalid module assignment"));
     }
-    let catalog = app.0.modules.as_ref().ok_or(UNAVAILABLE)?;
     let action = read_assigned_action(
         &app,
         device,
@@ -81,7 +157,10 @@ pub(super) async fn artifact(
         Action::ModuleInstall { release } | Action::ModuleReplace { release, .. } => release,
         _ => return Err(ApiError::missing()),
     };
-    let bytes = catalog.artifact(&release).map_err(ApiError::internal)?;
+    let bytes = app
+        .module_catalog()?
+        .artifact(&release)
+        .map_err(ApiError::internal)?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
@@ -131,17 +210,7 @@ pub(super) async fn replace(
     Json(input): Json<ReplaceInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
-    let selected = app
-        .0
-        .modules
-        .as_ref()
-        .ok_or(UNAVAILABLE)?
-        .get(&input.id, &input.version)
-        .ok_or_else(ApiError::missing)?;
-    if selected.release.sha256 != input.sha256 {
-        return Err(ApiError::conflict("module digest changed; refresh catalog"));
-    }
-    let release = selected.clone();
+    let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
     dispatch(
         actor,
         State(app),
@@ -232,17 +301,7 @@ pub(super) async fn invoke(
     Json(input): Json<InvokeInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
-    let selected = app
-        .0
-        .modules
-        .as_ref()
-        .ok_or(UNAVAILABLE)?
-        .get(&input.id, &input.version)
-        .ok_or_else(ApiError::missing)?;
-    if selected.release.sha256 != input.sha256 {
-        return Err(ApiError::conflict("module digest changed; refresh catalog"));
-    }
-    let release = selected.clone();
+    let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
     dispatch(
         actor,
         State(app),

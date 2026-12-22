@@ -53,7 +53,8 @@ struct Inner {
     db: Backend,
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
-    modules: Option<crate::module_catalog::Catalog>,
+    modules: Option<Mutex<crate::module_catalog::Catalog>>,
+    module_import_enabled: bool,
     scripts: Option<crate::script_catalog::Catalog>,
 }
 
@@ -147,8 +148,18 @@ impl App {
             auth_key,
             admin_tag,
             modules: None,
+            module_import_enabled: false,
             scripts: None,
         })))
+    }
+
+    fn module_catalog(&self) -> Result<MutexGuard<'_, crate::module_catalog::Catalog>, ApiError> {
+        self.0
+            .modules
+            .as_ref()
+            .ok_or(module_install::UNAVAILABLE)?
+            .lock()
+            .map_err(|_| ApiError::internal("module catalog mutex"))
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
@@ -203,11 +214,24 @@ impl App {
                 )?;
                 Arc::get_mut(&mut app.0)
                     .ok_or("module catalog must be configured before serving")?
-                    .modules = Some(catalog);
+                    .modules = Some(Mutex::new(catalog));
             }
             _ => {
                 return Err(
                     "module catalog needs directory, explicit publisher trust and HTTPS".into(),
+                )
+            }
+        }
+        match std::env::var("STRATUM_CORE_MODULE_IMPORT").as_deref() {
+            Ok("1") if tls && app.0.modules.is_some() => {
+                Arc::get_mut(&mut app.0)
+                    .ok_or("catalog import must be configured before serving")?
+                    .module_import_enabled = true;
+            }
+            Err(std::env::VarError::NotPresent) | Ok("0") => {}
+            _ => {
+                return Err(
+                    "module import needs explicit opt-in, configured catalog and HTTPS".into(),
                 )
             }
         }
@@ -321,6 +345,11 @@ pub fn router(app: App) -> Router {
             get(script_run::artifact),
         )
         .route("/v1/modules", get(module_install::list))
+        .route(
+            "/v1/modules/import",
+            post(module_install::import)
+                .layer(DefaultBodyLimit::max(module_install::MAX_IMPORT_BODY)),
+        )
         .route("/v1/modules/install", post(module_install::install))
         .route("/v1/modules/replace", post(module_install::replace))
         .route("/v1/modules/remove", post(module_install::remove))
