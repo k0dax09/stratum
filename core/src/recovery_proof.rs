@@ -4,17 +4,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Challenge {
-    rollout_id: String,
-    task_id: i64,
-    attempt: i64,
-    device: String,
-    package: String,
-    from_version: String,
-    target_version: String,
-    snapshot_id: String,
-    nonce: String,
-    issued_at: i64,
-    expires_at: i64,
+    pub(crate) rollout_id: String,
+    pub(crate) task_id: i64,
+    pub(crate) attempt: i64,
+    pub(crate) device: String,
+    pub(crate) package: String,
+    pub(crate) from_version: String,
+    pub(crate) target_version: String,
+    pub(crate) snapshot_id: String,
+    pub(crate) nonce: String,
+    pub(crate) issued_at: i64,
+    pub(crate) expires_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub(crate) struct Observation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Proof {
-    challenge: Challenge,
+    pub(crate) challenge: Challenge,
     observation: Observation,
     signature: String,
 }
@@ -73,36 +73,41 @@ fn valid_id(id: &str) -> bool {
 fn nonzero<const N: usize>(raw: &str) -> bool {
     decode_hex::<N>(raw).is_some_and(|bytes| bytes != [0; N])
 }
+impl Challenge {
+    pub(crate) fn valid_at(&self, now: i64) -> bool {
+        use crate::contract::{valid_update_pin, PackageUpdatePin};
+        valid_id(&self.rollout_id)
+            && valid_id(&self.device)
+            && self.task_id > 0
+            && self.attempt > 0
+            && self.issued_at >= 0
+            && self
+                .expires_at
+                .checked_sub(self.issued_at)
+                .is_some_and(|age| (1..=300).contains(&age))
+            && now >= self.issued_at
+            && now <= self.expires_at
+            && nonzero::<32>(&self.nonce)
+            && nonzero::<16>(&self.snapshot_id)
+            && valid_update_pin(&PackageUpdatePin {
+                name: self.package.clone(),
+                from_version: self.from_version.clone(),
+                version: self.target_version.clone(),
+                snapshot_id: self.snapshot_id.clone(),
+            })
+    }
+}
+
 pub(crate) fn verify(
     expected: &Challenge,
     proof: &Proof,
     key: &[u8; 32],
     now: i64,
 ) -> Result<(), &'static str> {
-    use crate::contract::{valid_update_pin, PackageUpdatePin};
     if expected != &proof.challenge {
         return Err("challenge_mismatch");
     }
-    if !valid_id(&expected.rollout_id)
-        || !valid_id(&expected.device)
-        || expected.task_id <= 0
-        || expected.attempt <= 0
-        || expected.issued_at < 0
-        || !expected
-            .expires_at
-            .checked_sub(expected.issued_at)
-            .is_some_and(|age| (1..=300).contains(&age))
-        || now < expected.issued_at
-        || now > expected.expires_at
-        || !nonzero::<32>(&expected.nonce)
-        || !nonzero::<16>(&expected.snapshot_id)
-        || !valid_update_pin(&PackageUpdatePin {
-            name: expected.package.clone(),
-            from_version: expected.from_version.clone(),
-            version: expected.target_version.clone(),
-            snapshot_id: expected.snapshot_id.clone(),
-        })
-    {
+    if !expected.valid_at(now) {
         return Err("invalid_or_expired_challenge");
     }
     let obs = &proof.observation;
@@ -131,6 +136,53 @@ pub(crate) fn verify(
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
         .verify(&signing_bytes(expected, obs), &signature)
         .map_err(|_| "invalid_signature")
+}
+
+#[cfg(test)]
+pub(crate) fn test_public_key(seed: u8) -> String {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    Ed25519KeyPair::from_seed_unchecked(&[seed; 32])
+        .unwrap()
+        .public_key()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+#[cfg(test)]
+pub(crate) fn test_signed_proof(challenge: Challenge, seed: u8, bad_version: bool) -> Proof {
+    let observation = Observation {
+        provider: "btrfs-v1".into(),
+        package: challenge.package.clone(),
+        version: if bad_version {
+            challenge.target_version.clone()
+        } else {
+            challenge.from_version.clone()
+        },
+        rpm_verified: true,
+        fsid: "99".repeat(16),
+        source_uuid: "11".repeat(16),
+        snapshot_uuid: challenge.snapshot_id.clone(),
+        snapshot_generation: 18,
+        snapshot_change_transaction: 13,
+        snapshot_creation_transaction: 13,
+        snapshot_readonly: true,
+        restored_uuid: "33".repeat(16),
+        restored_parent_uuid: challenge.snapshot_id.clone(),
+        boot_id: "55".repeat(16),
+    };
+    let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let signature = key
+        .sign(&signing_bytes(&challenge, &observation))
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Proof {
+        challenge,
+        observation,
+        signature,
+    }
 }
 
 #[cfg(test)]

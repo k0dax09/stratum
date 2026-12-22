@@ -1876,6 +1876,13 @@ async fn server_rollout_registry_is_opt_in_immutable_and_persistently_stopped() 
 
 #[tokio::test]
 async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
+    exercise_server_owned_stage(false).await;
+}
+#[tokio::test]
+async fn recovery_challenge_binds_exact_uncertain_task_and_is_replay_safe() {
+    exercise_server_owned_stage(true).await;
+}
+async fn exercise_server_owned_stage(challenge: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stage.sqlite");
     let app = App::open(path.to_str().unwrap(), ADMIN).unwrap();
@@ -2028,6 +2035,55 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
         assignment["action"]["update"]["snapshot_id"],
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
+    let challenge_url = "/v1/rollouts/stage-1/recovery/challenges";
+    let challenge_body = json!({"task_id":assignment["id"]});
+    if challenge {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for migration in [
+            include_str!("../../deploy/rollout-probe-schema-sqlite.sql"),
+            include_str!("../../deploy/recovery-schema-sqlite.sql"),
+        ] {
+            app.db().unwrap().execute_batch(migration).unwrap();
+        }
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                OPERATOR,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
     let (status, stopped) = request(
         &app,
         "POST",
@@ -2058,6 +2114,35 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
     assert_eq!(entries[1]["disposition"], "not_issued");
+    if challenge {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                json!({"task_id":entries[1]["task_id"]}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+
     assert_eq!(
         request(
             &app,
@@ -2119,6 +2204,279 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
     assert_eq!(recovery["tasks"][0]["disposition"], "uncertain_fenced");
     assert_eq!(recovery["tasks"][0]["from_version"], "1.0-alt1");
     assert_eq!(recovery["tasks"][0]["version"], "2.0-alt1");
+    if challenge {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                "/v1/devices/pc-a/recovery-key",
+                ADMIN,
+                json!({"public_key":crate::recovery_proof::test_public_key(7)}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                json!({"task_id":999999}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        app.db().unwrap().execute_batch("CREATE TRIGGER deny_challenge_audit BEFORE INSERT ON events WHEN NEW.event='recovery.challenge_issued' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM recovery_challenges", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        app.db()
+            .unwrap()
+            .execute_batch("DROP TRIGGER deny_challenge_audit")
+            .unwrap();
+        let (status, first) = request(
+            &app,
+            "POST",
+            challenge_url,
+            ADMIN,
+            challenge_body.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        for (k, v) in [
+            ("rollout_id", json!("stage-1")),
+            ("task_id", assignment["id"].clone()),
+            ("attempt", assignment["attempt"].clone()),
+            ("device", json!("pc-a")),
+            ("package", json!("fixture")),
+            ("from_version", json!("1.0-alt1")),
+            ("target_version", json!("2.0-alt1")),
+            ("snapshot_id", json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+        ] {
+            assert_eq!(first[k], v);
+        }
+        assert_eq!(first["nonce"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            first["expires_at"].as_i64().unwrap() - first["issued_at"].as_i64().unwrap(),
+            300
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await,
+            (StatusCode::OK, first.clone())
+        );
+        let mut expired = first.clone();
+        expired["issued_at"] = json!(1);
+        expired["expires_at"] = json!(301);
+        app.db().unwrap().execute("UPDATE recovery_challenges SET payload=?1,issued_at=1,expires_at=301 WHERE nonce=?2",params![expired.to_string(),first["nonce"].as_str().unwrap()]).unwrap();
+        let (status, second) = request(
+            &app,
+            "POST",
+            challenge_url,
+            ADMIN,
+            challenge_body.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_ne!(second["nonce"], first["nonce"]);
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM recovery_challenges", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        let proof_url = "/v1/agent/recovery-proofs";
+        let proof_for = |value: Value, seed: u8, bad_version: bool| {
+            serde_json::to_value(crate::recovery_proof::test_signed_proof(
+                serde_json::from_value(value).unwrap(),
+                seed,
+                bad_version,
+            ))
+            .unwrap()
+        };
+        let good = proof_for(second.clone(), 7, false);
+        assert_eq!(
+            request(&app, "POST", proof_url, ADMIN, good.clone(), None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", proof_url, DEVICE_B, good.clone(), None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                proof_url,
+                DEVICE_A,
+                proof_for(expired, 7, false),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                proof_url,
+                DEVICE_A,
+                proof_for(second.clone(), 8, false),
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                proof_url,
+                DEVICE_A,
+                proof_for(second.clone(), 7, true),
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let mut altered = second.clone();
+        altered["target_version"] = json!("3.0-alt1");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                proof_url,
+                DEVICE_A,
+                proof_for(altered, 7, false),
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        app.db().unwrap().execute_batch("CREATE TRIGGER deny_proof_audit BEFORE INSERT ON events WHEN NEW.event='recovery.proof_verified' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert_eq!(
+            request(&app, "POST", proof_url, DEVICE_A, good.clone(), None)
+                .await
+                .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM recovery_proofs", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        app.db()
+            .unwrap()
+            .execute_batch("DROP TRIGGER deny_proof_audit")
+            .unwrap();
+        let (status, accepted) =
+            request(&app, "POST", proof_url, DEVICE_A, good.clone(), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(accepted["nonce"], second["nonce"]);
+        assert_eq!(accepted["task_id"], second["task_id"]);
+        assert_eq!(accepted["fence_cleared"], false);
+        assert_eq!(
+            request(&app, "POST", proof_url, DEVICE_A, good, None)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event='recovery.proof_verified'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                challenge_url,
+                ADMIN,
+                challenge_body.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event='recovery.challenge_issued'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+    }
+
     let (status, _) = request(
         &app,
         "POST",

@@ -371,20 +371,12 @@ pub(in crate::api) async fn recovery_view(
     db: &mut Client,
     id: &str,
 ) -> Result<crate::api::rollout_plan::RecoveryView, ApiError> {
-    use crate::api::rollout_plan::{recovery_rows, RecoveryRow, RecoveryView};
     let tx = db
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .await?;
-    require_stage(&tx, "test").await?;
-    let view = load(&tx, id).await?.ok_or_else(ApiError::missing)?;
-    if view.phase != "stopped" {
-        return Err(ApiError::conflict(
-            "stop rollout before inspecting recovery",
-        ));
-    }
     let now: i64 = tx
         .query_one(
             "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint",
@@ -392,9 +384,26 @@ pub(in crate::api) async fn recovery_view(
         )
         .await?
         .try_get(0)?;
+    let view = recovery_view_pg(&tx, id, now).await?;
+    tx.commit().await?;
+    Ok(view)
+}
+pub(super) async fn recovery_view_pg(
+    tx: &Transaction<'_>,
+    id: &str,
+    now: i64,
+) -> Result<crate::api::rollout_plan::RecoveryView, ApiError> {
+    use crate::api::rollout_plan::{recovery_rows, RecoveryRow, RecoveryView};
+    require_stage(tx, "test").await?;
+    let view = load(tx, id).await?.ok_or_else(ApiError::missing)?;
+    if view.phase != "stopped" {
+        return Err(ApiError::conflict(
+            "stop rollout before inspecting recovery",
+        ));
+    }
     let mut tasks = Vec::new();
     for stage in ["test", "pilot", "production"] {
-        let Some(receipt) = stage_receipt(&tx, id, stage).await? else {
+        let Some(receipt) = stage_receipt(tx, id, stage).await? else {
             continue;
         };
         let row = tx
@@ -410,7 +419,6 @@ pub(in crate::api) async fn recovery_view(
             &view.plan, stage, &group, &action, rows, now,
         )?);
     }
-    tx.commit().await?;
     Ok(RecoveryView {
         id: id.into(),
         phase: view.phase,
@@ -902,5 +910,146 @@ pub(super) mod tests {
             "uncertain_fenced"
         );
         println!("PASS: PG18 admin provider key pinning, reuse/rotation/revocation denial, atomic audit, fence unchanged");
+        assert!(matches!(
+            issue_recovery_challenge(db, "stage", a.id).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        assert!(
+            register_recovery_key(db, "reg-a", &crate::recovery_proof::test_public_key(7))
+                .await
+                .unwrap()
+                .0
+        );
+        for invalid_task in [d.id, receipt.task_ids[2]] {
+            assert!(matches!(
+                issue_recovery_challenge(db, "stage", invalid_task).await,
+                Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+            ));
+        }
+        assert!(matches!(
+            issue_recovery_challenge(db, "one", a.id).await,
+            Err(ApiError(axum::http::StatusCode::NOT_FOUND, _))
+        ));
+        db.batch_execute("ALTER TABLE events ADD CONSTRAINT deny_challenge_audit CHECK(event <> 'recovery.challenge_issued')").await.unwrap();
+        assert!(issue_recovery_challenge(db, "stage", a.id).await.is_err());
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM recovery_challenges", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        db.batch_execute("ALTER TABLE events DROP CONSTRAINT deny_challenge_audit")
+            .await
+            .unwrap();
+        let (created, first) = issue_recovery_challenge(db, "stage", a.id).await.unwrap();
+        assert!(created);
+        assert_eq!(first.task_id, a.id);
+        assert_eq!(first.attempt, a.attempt);
+        assert_eq!(first.device, "reg-a");
+        assert_eq!(first.snapshot_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(first.expires_at - first.issued_at, 300);
+        assert_eq!(
+            issue_recovery_challenge(db, "stage", a.id).await.unwrap(),
+            (false, first.clone())
+        );
+        let mut expired = first.clone();
+        expired.issued_at = 1;
+        expired.expires_at = 301;
+        db.execute(
+            "UPDATE recovery_challenges SET issued_at=1,expires_at=301,payload=$1 WHERE nonce=$2",
+            &[&serde_json::to_string(&expired).unwrap(), &first.nonce],
+        )
+        .await
+        .unwrap();
+        let (created, new) = issue_recovery_challenge(db, "stage", a.id).await.unwrap();
+        assert!(created);
+        assert_ne!(new.nonce, first.nonce);
+        let good = crate::recovery_proof::test_signed_proof(new.clone(), 7, false);
+        assert!(matches!(
+            accept_recovery_proof(db, agent_d(), &good).await,
+            Err(ApiError(axum::http::StatusCode::FORBIDDEN, _))
+        ));
+        assert!(matches!(
+            accept_recovery_proof(
+                db,
+                agent_a(),
+                &crate::recovery_proof::test_signed_proof(expired, 7, false)
+            )
+            .await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        for (seed, bad_version) in [(8, false), (7, true)] {
+            assert!(matches!(
+                accept_recovery_proof(
+                    db,
+                    agent_a(),
+                    &crate::recovery_proof::test_signed_proof(new.clone(), seed, bad_version)
+                )
+                .await,
+                Err(ApiError(axum::http::StatusCode::BAD_REQUEST, _))
+            ));
+        }
+        db.batch_execute("INSERT INTO revoked_agent_keys VALUES(decode('44','hex'))")
+            .await
+            .unwrap();
+        assert!(matches!(
+            accept_recovery_proof(db, agent_a(), &good).await,
+            Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, _))
+        ));
+        db.batch_execute("DELETE FROM revoked_agent_keys WHERE digest=decode('44','hex')")
+            .await
+            .unwrap();
+        db.batch_execute("ALTER TABLE events ADD CONSTRAINT deny_proof_audit CHECK(event <> 'recovery.proof_verified')").await.unwrap();
+        assert!(accept_recovery_proof(db, agent_a(), &good).await.is_err());
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM recovery_proofs", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        db.batch_execute("ALTER TABLE events DROP CONSTRAINT deny_proof_audit")
+            .await
+            .unwrap();
+        let accepted = accept_recovery_proof(db, agent_a(), &good).await.unwrap();
+        assert_eq!(accepted.nonce, new.nonce);
+        assert!(!accepted.fence_cleared);
+        assert!(matches!(
+            accept_recovery_proof(db, agent_a(), &good).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM events WHERE event='recovery.proof_verified'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+            1
+        );
+        println!("PASS: PG18 signed agent recovery proof, cross-device/revoked/expired/wrong key/wrong version denied, atomic audit and no fence clearance");
+
+        assert!(matches!(
+            issue_recovery_challenge(db, "stage", a.id).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM events WHERE event='recovery.challenge_issued'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+            2
+        );
+        assert_eq!(
+            recovery_view(db, "stage").await.unwrap().tasks[0].disposition,
+            "uncertain_fenced"
+        );
+        assert!(claim_task(db, agent_a()).await.unwrap().is_none());
+        println!("PASS: PG18 exact stopped challenge, nonissued/reported denied; expiry/retry, audit rollback and no fence clearance");
     }
 }
