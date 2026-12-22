@@ -262,12 +262,10 @@ fn validate_schema(db: &Connection) -> Result<(), PlanError> {
             "SQLite schema contains missing or unknown objects",
         ));
     }
+    type ColumnShape = (String, String, i64, i64, i64);
     for (table, _) in TABLES {
         let sql=format!("SELECT name,type,\"notnull\",pk,hidden FROM pragma_table_xinfo('{table}') ORDER BY cid");
-        fn cols(
-            db: &Connection,
-            sql: &str,
-        ) -> Result<Vec<(String, String, i64, i64, i64)>, rusqlite::Error> {
+        fn cols(db: &Connection, sql: &str) -> Result<Vec<ColumnShape>, rusqlite::Error> {
             let mut stmt = db.prepare(sql)?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))

@@ -1,10 +1,10 @@
 mod agent;
-mod exact_helper;
 #[path = "../modules/alt-packages/mod.rs"]
 mod alt_packages;
 mod api;
 mod contract;
 mod enrollment;
+mod exact_helper;
 mod external_module;
 mod host;
 mod inventory;
