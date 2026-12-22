@@ -1,29 +1,65 @@
 # Stratum
 
-Stratum — модульная платформа централизованного управления Linux-инфраструктурой для российского рынка. Новый компонент [Stratum Core](core/README.md) хранит группы, устройства, задания и события в SQLite. Сервер проверяет права оператора и удостоверение устройства. API доступен по HTTPS. Локальный демонстрационный HTTP ограничен loopback.
+[Русский](README.ru.md) · [Documentation (Russian)](https://k0dax09.github.io/stratum/) · [Roadmap](docs/roadmap.md)
 
-## Сборка и проверка
+[![Core CI](https://github.com/k0dax09/stratum/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/k0dax09/stratum/actions/workflows/core.yml)
+
+Stratum is an open-source platform for managing Linux computer fleets. An administrator assigns typed tasks to groups of devices, and each agent retrieves its own work when it reconnects. Results are recorded per device, including failures and delayed delivery.
+
+The project is in active development. **ALT Linux p11 is the first tested platform, not a restriction on future Linux support.** The current implementation is a tested laboratory prototype, not a production deployment in a school or enterprise.
+
+## What's available
+
+- Rust server and unprivileged agent, HTTPS, invitation-based enrollment, key revocation and reissue, scoped roles, a durable task queue and audit events.
+- PostgreSQL for new server deployments on ALT p11; existing SQLite servers remain supported with explicit migration. Agents retain local SQLite.
+- Device and software inventory, read-only package checks, and group assessments of exact RPM versions with a locally trusted module.
+- CLI and a local Svelte administration panel; external module contracts and Rust, Python and Go SDKs. Modules are separate executable programs.
+- Signed offline ALT RPM delivery tested in QEMU. Exact package installation/update and snapshot recovery have been demonstrated using disposable packages and guests. The privileged helper and automatic VM recovery are **experimental**, not a production rollback service.
+
+### Resource measurements (ALT p11)
+
+A release agent was measured in two isolated QEMU guests with two vCPUs each. Three 60-second windows per workload; 18 read-only package checks completed.
+
+| | Idle polling | 6 checks/min |
+| --- | ---: | ---: |
+| CPU (median, one vCPU) | 0.10% | 0.15% |
+| RSS (observed endpoints) | 6.78 MiB | 6.78–7.28 MiB |
+| Median isolated link RX + TX | 190 B/s | 269 B/s |
+
+Peak lifetime RSS: **7.50 MiB**. These are agent-process measurements in a VM, not whole-system or physical-fleet results. [Method and evidence](tools/measure-agent/README.md).
+
+## Build and test
+
+Install a current stable Rust toolchain with Cargo, rustfmt and Clippy, and the native build toolchain appropriate to your Linux distribution. From the repository root:
 
 ```sh
-cargo build --locked --offline --manifest-path core/Cargo.toml
-cargo test --locked --offline --manifest-path core/Cargo.toml
-cargo clippy --locked --offline --manifest-path core/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path core/Cargo.toml --all -- --check
+cargo clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --locked --manifest-path core/Cargo.toml --workspace
+cargo test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
+cargo build --locked --release --manifest-path core/Cargo.toml --features postgres-storage
 ```
 
-Соберите архив для ручной установки командой `bash core/deploy/build.sh`. Инструкции для служб сервера и агента приведены в [руководстве по установке](docs/guide/installation.md).
+For an offline build, populate the Cargo cache first and add `--offline` to Cargo build, test and Clippy commands.
 
-Для работы из терминала используйте `core/bin/stratumctl`. CLI создаёт группы, выпускает приглашения, показывает карточки и назначает инвентаризацию. Стендовая команда `bash core/tests/cli.sh` проверяет регистрацию по HTTPS и доставку задания после подключения. [Пример команд](docs/guide/cli.md).
+Build the native deployment archive:
 
-Команды локального запуска, перевыпуска ключа и проверки агента через systemd на двух виртуальных машинах ALT p11 приведены в [core/README.md](core/README.md). Для офлайн-сборки зависимости должны быть заранее доступны в кеше Cargo.
+```sh
+bash core/deploy/build.sh
+```
 
-Для ALT p11 x86_64 команды сборки RPM, установки по APT из локального каталога и проверки в QEMU приведены в [руководстве поставки RPM](core/deploy/rpm/README.md).
+Use an isolated ALT p11 test system for installation. The archive includes server and agent service files and configuration templates. A fresh PostgreSQL server requires explicit database bootstrap; do not overwrite a working SQLite server configuration.
 
-[Границы ядра и план модулей](docs/core-scope.md) · [План стенда и протокол испытаний](docs/prototype.md)
+## Documentation
 
-[Видение продукта и открытые вопросы](docs/vision.md)
+- [Current status and limitations](docs/guide/status.md)
+- [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](core/deploy/rpm/README.md)
+- [CLI and group reports](docs/guide/cli.md) · [Local panel](panel/README.md)
+- [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](core/module-sdk/README.md)
+- [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
 
-[Сайт документации](https://k0dax09.github.io/stratum/) · [Оглавление в репозитории](docs/index.md) · [Описание проекта](docs/project.md) · [Методика сравнительного эксперимента](docs/experiment.md)
+The API and the SDKs are not declared stable yet. The module catalog, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
 
-## Лицензия
+## License
 
-Исходный код Stratum распространяется по [GNU AGPL версии 3](LICENSE) (`AGPL-3.0-only`). Сторонние зависимости сохраняют свои лицензии.
+Stratum is licensed under [GNU AGPL v3 only](LICENSE) (`AGPL-3.0-only`). Third-party dependencies retain their own licenses.
