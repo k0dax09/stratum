@@ -1,5 +1,6 @@
 //! Server storage operations without HTTP policy.
 
+pub(super) mod compatibility;
 #[cfg(feature = "postgres-storage")]
 pub(super) mod postgres;
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};

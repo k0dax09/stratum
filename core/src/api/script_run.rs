@@ -5,17 +5,6 @@ pub(super) const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "script catalog not configured",
 );
-pub(super) fn compatible(detail: Option<&str>, engine: &str) -> bool {
-    detail
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .is_some_and(|v| {
-            v.get("architecture").and_then(Value::as_str) == Some("x86_64")
-                && v.get("script_run_protocol").and_then(Value::as_u64) == Some(1)
-                && v.get("script_engines")
-                    .and_then(Value::as_array)
-                    .is_some_and(|items| items.iter().any(|x| x.as_str() == Some(engine)))
-        })
-}
 pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
     let catalog = app.0.scripts.as_ref().ok_or(UNAVAILABLE)?;
