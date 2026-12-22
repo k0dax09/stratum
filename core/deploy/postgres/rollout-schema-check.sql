@@ -21,13 +21,27 @@ BEGIN
     ELSIF to_regclass('public.rollout_stages') IS NOT NULL THEN
         RAISE EXCEPTION 'Stratum stage registry is unversioned';
     END IF;
-    IF latest = 4 THEN
+    IF latest >= 4 THEN
         IF NOT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('public.rollout_probes') AND relkind='r')
           OR (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='rollout_probes' AND column_name IN ('rollout_id','target_stage','prior_stage','batch_id','created_at'))<>5 THEN
             RAISE EXCEPTION 'Stratum v4 probe registry missing or inconsistent';
         END IF;
     ELSIF to_regclass('public.rollout_probes') IS NOT NULL THEN
         RAISE EXCEPTION 'Stratum probe registry is unversioned';
+    END IF;
+    IF latest = 5 THEN
+        IF NOT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('public.recovery_provider_keys') AND relkind='r')
+          OR NOT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('public.recovery_challenges') AND relkind='r')
+          OR NOT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('public.recovery_proofs') AND relkind='r')
+          OR (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='recovery_provider_keys' AND column_name IN ('device_id','public_key','registered_at'))<>3
+          OR (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='recovery_challenges' AND column_name IN ('nonce','task_id','attempt','device_id','rollout_id','payload','issued_at','expires_at'))<>8
+          OR (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='recovery_proofs' AND column_name IN ('nonce','task_id','attempt','proof','accepted_at'))<>5 THEN
+            RAISE EXCEPTION 'Stratum v5 recovery registry missing or inconsistent';
+        END IF;
+    ELSIF to_regclass('public.recovery_provider_keys') IS NOT NULL
+       OR to_regclass('public.recovery_challenges') IS NOT NULL
+       OR to_regclass('public.recovery_proofs') IS NOT NULL THEN
+        RAISE EXCEPTION 'Stratum recovery registry is unversioned';
     END IF;
 END
 $check$;

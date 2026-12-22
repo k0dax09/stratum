@@ -131,7 +131,7 @@ impl RolloutView {
 
 fn require_v2(db: &Connection) -> Result<(), ApiError> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if !matches!(version, 2..=4) {
+    if !matches!(version, 2..=5) {
         return Err(UNAVAILABLE);
     }
     Ok(())
@@ -286,7 +286,7 @@ pub(super) async fn stop(
             params![super::storage::CANCELLED_DETAIL, id],
         )?;
     }
-    if sqlite_version(&tx)? == 4 {
+    if sqlite_version(&tx)? >= 4 {
         tx.execute("UPDATE tasks SET status='failed',detail='rollout read-only probe stopped',lease_until=NULL
             WHERE batch_id IN(SELECT batch_id FROM rollout_probes WHERE rollout_id=?1) AND status IN('queued','leased')",[&id])?;
     }
@@ -398,10 +398,10 @@ fn sqlite_version(db: &Connection) -> Result<i64, ApiError> {
 }
 fn require_stage(db: &Connection, stage: &str) -> Result<(), ApiError> {
     let version = sqlite_version(db)?;
-    if !matches!(version, 3 | 4) {
+    if !matches!(version, 3..=5) {
         return Err(STAGE_UNAVAILABLE);
     }
-    if stage != "test" && version != 4 {
+    if stage != "test" && version < 4 {
         return Err(ApiError::conflict(FRESH_UNAVAILABLE));
     }
     Ok(())

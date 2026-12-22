@@ -381,3 +381,14 @@ The independent serial logs must show applied results, group scope, no
 duplicate audit, and clean shutdown. This is an isolated two-guest test,
 not a deployment on real machines. No package install grants are given or
 exercised in the test.
+
+
+## Explicit v5 recovery storage (experimental)
+
+After a verified backup and server stop, an owner of an already upgraded
+v4 database may apply `psql -X -f recovery-schema-apply.sql`. The new
+tables record per-device public keys, scoped expiring challenges and
+proof receipts unique by task/attempt. The runtime role has SELECT/INSERT
+only. This does not expose a recovery endpoint or change tasks/fences.
+Old versions remain unchanged; startup does not migrate them, and the
+v1 SQLite importer is not a migration path for v5.

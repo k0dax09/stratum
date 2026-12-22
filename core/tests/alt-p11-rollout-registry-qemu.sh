@@ -20,7 +20,7 @@ debugfs -w -R "write $work/poweroff /opt/fleet-poweroff" "$file"
 for path in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "set_inode_field $path mode 0100755" "$file";done
 debugfs -w -R "write $corebin /opt/rollout-core" "$file"
 debugfs -w -R "mkdir /opt/registry-schema" "$file"
-for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql;do
+for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql rollout-stage-schema-apply.sql 0003_rollout_stages_body.sql rollout-probe-schema-apply.sql 0004_rollout_probes_body.sql recovery-schema-apply.sql 0005_recovery_body.sql;do
   debugfs -w -R "write $repo/core/deploy/postgres/$sql /opt/registry-schema/$sql" "$file"
   debugfs -w -R "set_inode_field /opt/registry-schema/$sql mode 0100644" "$file"
 done
@@ -29,3 +29,5 @@ grep -aF 'ROLLOUT_REGISTRY_EXIT=0' "$work/server.serial.log"
 grep -aF 'Power down' "$work/server.serial.log"
 grep -aF 'PASS: v1 ordinary API preserved' "$work/server.serial.log"
 grep -aF 'PASS: immutable rollout registration' "$work/server.serial.log"
+
+grep -aF 'PASS: explicit v5 recovery schema' "$work/server.serial.log"

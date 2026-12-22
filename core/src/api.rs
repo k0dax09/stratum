@@ -45,6 +45,63 @@ enum Backend {
     Postgres(tokio::sync::Mutex<tokio_postgres::Client>),
 }
 
+// Recovery state cannot be silently created or interpreted on older/future
+// databases. The existing base SQLite schema is still user_version=0.
+fn validate_sqlite_recovery_schema(db: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !matches!(version, 0..=5) {
+        return Err("unsupported SQLite server schema version".into());
+    }
+    for (table, fields) in [
+        (
+            "recovery_provider_keys",
+            &["device_id", "public_key", "registered_at"][..],
+        ),
+        (
+            "recovery_challenges",
+            &[
+                "nonce",
+                "task_id",
+                "attempt",
+                "device_id",
+                "rollout_id",
+                "payload",
+                "issued_at",
+                "expires_at",
+            ][..],
+        ),
+        (
+            "recovery_proofs",
+            &["nonce", "task_id", "attempt", "proof", "accepted_at"][..],
+        ),
+    ] {
+        let kind: Option<String> = db
+            .query_row(
+                "SELECT type FROM sqlite_schema WHERE name=?1",
+                [table],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if version < 5 {
+            if kind.is_some() {
+                return Err("unversioned SQLite recovery registry".into());
+            }
+            continue;
+        }
+        if kind.as_deref() != Some("table") {
+            return Err("missing SQLite v5 recovery table".into());
+        }
+        let mut stmt = db.prepare("SELECT name FROM pragma_table_info(?1)")?;
+        let columns = stmt
+            .query_map([table], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if columns.len() != fields.len() || !fields.iter().all(|f| columns.iter().any(|c| c == f)) {
+            return Err("inconsistent SQLite v5 recovery registry".into());
+        }
+    }
+    Ok(())
+}
+
 impl App {
     pub fn open(path: &str, admin_token: &str) -> Result<Self, Box<dyn std::error::Error>> {
         if !valid_token(admin_token) {
@@ -52,6 +109,7 @@ impl App {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        validate_sqlite_recovery_schema(&db)?;
         db.execute_batch(include_str!("schema.sql"))?;
         if storage::credential_reserved(&db, fingerprint(admin_token).as_ref())? {
             return Err("admin token is already assigned to an identity".into());
