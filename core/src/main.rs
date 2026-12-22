@@ -15,6 +15,7 @@ mod migration;
 mod migration_command;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
+mod snapshot_preflight;
 mod transport;
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf};
@@ -70,6 +71,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let [id, package, version] = args.as_slice() else { return Err("expected module ID, package and exact version".into()); };
             println!("{}", serde_json::to_string(&external_module::package_assess(id, package, version)?)?);
         }
+        Some("snapshot-preflight") => {
+            if env::args_os().count()!=2 {return Err("snapshot-preflight takes no arguments".into());}
+            println!("{}",serde_json::to_string(&snapshot_preflight::inspect()?)?);
+        }
         Some("os-release-check") => {
             println!("{}", external_module::read_os_release()?);
         }
@@ -92,7 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check|snapshot-preflight|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }
