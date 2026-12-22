@@ -104,21 +104,33 @@ def check_tasks(api, group, ids, action, versions, receipt):
              "version not confirmed: " + device)
 
 
+def stage_action(state, stage):
+    plan, versions = state["plan"], state["plan"]["versions"]
+    if state.get("exact_update") is True:
+        from_versions, snapshots = plan.get("from_versions"), plan.get("snapshots")
+        need(len(versions)==1 and isinstance(from_versions,dict) and set(from_versions)==set(versions), "update requires exactly one source and target pin")
+        need(isinstance(snapshots,dict) and set(snapshots)==set(STAGES) and all(isinstance(v,str) and re.fullmatch(r"[0-9a-fA-F]{32}",v) for v in snapshots.values()) and len({v.lower() for v in snapshots.values()})==len(STAGES), "update requires distinct stage snapshot IDs")
+        name = next(iter(versions))
+        old, new = from_versions[name], versions[name]
+        need(isinstance(old,str) and VERSION.fullmatch(old) and VERSION.fullmatch(new) and old!=new, "invalid update source or target version")
+        return {"type":"package_update_exact","update":{"name":name,"from_version":old,"version":new,"snapshot_id":snapshots[stage]}}
+    if state.get("exact_install") is True:
+        need(all(VERSION.fullmatch(v) for v in versions.values()), "invalid exact version")
+        return {"type": "package_list_install_exact", "packages": [
+            {"name": name, "version": versions[name]} for name in sorted(versions)]}
+    return {"type": "package_list_install", "packages": sorted(versions)}
+
+
 def step(api, state, save, stage, submit, max_age):
     plan, stages = state["plan"], state["stages"]
     versions = plan["versions"]
-    if state.get("exact_install") is True:
-        need(all(VERSION.fullmatch(v) for v in versions.values()), "invalid exact version")
-        action = {"type": "package_list_install_exact", "packages": [
-            {"name": name, "version": versions[name]} for name in sorted(versions)]}
-    else:
-        action = {"type": "package_list_install", "packages": sorted(versions)}
+    action = stage_action(state, stage)
     for previous in STAGES[:STAGES.index(stage)]:
         record = stages.get(previous, {})
         need(record.get("verified") is True, previous + " is not verified")
         target = plan[previous]
         check_devices(api, target["group"], target["devices"], max_age)
-        check_tasks(api, target["group"], target["devices"], action, versions, record["receipt"])
+        check_tasks(api, target["group"], target["devices"], stage_action(state, previous), versions, record["receipt"])
     group, ids = plan[stage]["group"], sorted(plan[stage]["devices"])
     check_devices(api, group, ids, max_age)
     if stage not in stages:
@@ -175,7 +187,9 @@ def main():
     init.add_argument("plan", type=Path)
     init.add_argument("--server", required=True)
     init.add_argument("--ca-cert")
-    init.add_argument("--exact", action="store_true", help="use exact-version action; requires a configured local helper")
+    mode=init.add_mutually_exclusive_group()
+    mode.add_argument("--exact", action="store_true", help="use exact-version action; requires a configured local helper")
+    mode.add_argument("--update", action="store_true", help="use exact update with per-stage snapshot receipts; experimental helper required")
     for command in ("submit", "check"):
         c = sub.add_parser(command)
         c.add_argument("stage", choices=STAGES)
@@ -192,9 +206,10 @@ def main():
                 need(not path.exists(), "state already exists")
                 plan = json.loads(args.plan.read_text())
                 validate(plan)
+                if args.update: stage_action({"plan":plan,"exact_update":True}, "test")
                 persist(path, {"plan": plan, "server": args.server,
                                "ca": str(Path(args.ca_cert).resolve()) if args.ca_cert else None,
-                               "exact_install": args.exact, "stages": {}})
+                               "exact_install": args.exact, "exact_update": args.update, "stages": {}})
                 print("initialized; no tasks submitted")
                 return
             if args.command == "submit":

@@ -66,7 +66,7 @@ export function createApi(token: string, fetcher: Fetcher = fetch) {
 export function taskLabel(type: string) {
   return ({
     package_check: 'Проверка пакета', package_list_check: 'Проверка списка пакетов',
-    package_list_install: 'Установка пакетов', package_list_install_exact: 'Установка точной версии',
+    package_list_install: 'Установка пакетов', package_list_install_exact: 'Установка точной версии', package_update_exact: 'Обновление точной версии',
     inventory: 'Инвентаризация', os_release: 'Версия ОС', device_label: 'Метка устройства',
   } as Record<string, string>)[type] ?? 'Другое действие';
 }

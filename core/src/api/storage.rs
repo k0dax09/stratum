@@ -245,7 +245,7 @@ impl From<serde_json::Error> for TaskError {
 
 fn lease_seconds(action: &Action) -> i64 {
     match action {
-        Action::PackageListInstall { .. } | Action::PackageListInstallExact { .. } => 1800,
+        Action::PackageListInstall { .. } | Action::PackageListInstallExact { .. } | Action::PackageUpdateExact { .. } => 1800,
         Action::PackageListCheck { .. } => 150,
         _ => 30,
     }

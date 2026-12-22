@@ -262,7 +262,7 @@ case "$action" in
                 ($task.detail // "-")]
             end;
         map(select(.action.type == "package_check" or .action.type == "package_list_check"
-          or .action.type == "package_list_install" or .action.type == "package_list_install_exact"))
+          or .action.type == "package_list_install" or .action.type == "package_list_install_exact" or .action.type == "package_update_exact"))
         | if length == 0 then ["Нет пакетных заданий"]
           else (["ЗАДАНИЕ","УСТРОЙСТВО","ДЕЙСТВИЕ","СТАТУС","ПАКЕТ","НАЛИЧИЕ","ВЕРСИЯ / ОШИБКА"],
                 (.[] | result_rows))
