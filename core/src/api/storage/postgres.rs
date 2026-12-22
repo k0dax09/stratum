@@ -103,6 +103,8 @@ pub(in crate::api) use credentials::{
 };
 mod dispatch;
 pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
+mod recovery;
+pub(in crate::api) use recovery::register_recovery_key;
 mod rollout;
 pub(in crate::api) use rollout::{
     create_rollout, get_rollout, get_stage, recovery_view, stop_rollout, submit_stage,

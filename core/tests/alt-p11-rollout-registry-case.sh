@@ -76,4 +76,20 @@ api /v1/rollouts/registry-fixture/recovery | jq -e '.phase=="stopped" and (.task
 [[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
 for stage in test pilot production;do api "/v1/tasks?group=registry-$stage"|jq -e 'length==0' >/dev/null;done
 echo 'PASS: explicit v5 recovery schema refuses online upgrade, accepts stopped migration and preserves stopped plan; runtime role append-only, no tasks or proof'
+key=$(printf 'ab%.0s' {1..32}); other=$(printf 'cd%.0s' {1..32})
+jq -nc --arg key "$key" '{public_key:$key}' >"$tmp/recovery-key"
+jq -nc --arg key "$other" '{public_key:$key}' >"$tmp/other-key"
+[[ $(status /v1/devices/test-pc/recovery-key -X PUT -H 'Content-Type: application/json' --data-binary @"$tmp/recovery-key") == 201 ]]
+cp "$tmp/response" "$tmp/registered-key"
+[[ $(status /v1/devices/pilot-pc/recovery-key -X PUT -H 'Content-Type: application/json' --data-binary @"$tmp/recovery-key") == 409 ]]
+[[ $(status /v1/devices/test-pc/recovery-key -X PUT -H 'Content-Type: application/json' --data-binary @"$tmp/other-key") == 409 ]]
+systemctl restart stratum-server;ready
+[[ $(status /v1/devices/test-pc/recovery-key -X PUT -H 'Content-Type: application/json' --data-binary @"$tmp/recovery-key") == 200 ]]
+diff -u "$tmp/registered-key" "$tmp/response"
+api /v1/rollouts/registry-fixture | diff -u "$tmp/stopped" -
+[[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.key_registered'") == 1 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_challenges') == 0 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
+for stage in test pilot production;do api "/v1/tasks?group=registry-$stage"|jq -e 'length==0' >/dev/null;done
+echo 'PASS: recovery key admin registration, duplicate/rotation denied, persisted after restart, one audit and no task mutation'
 systemctl stop stratum-server
