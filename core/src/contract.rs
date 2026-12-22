@@ -11,6 +11,7 @@ pub enum Action {
     PackageListCheck { packages: Vec<String> },
     PackageListInstall { packages: Vec<String> },
     PackageListInstallExact { packages: Vec<PackagePin> },
+    PackageUpdateExact { update: PackageUpdatePin },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -20,11 +21,21 @@ pub struct PackagePin {
     pub version: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageUpdatePin {
+    pub name: String,
+    pub from_version: String,
+    pub version: String,
+    pub snapshot_id: String,
+}
+
 impl Action {
     pub fn catalog_packages(&self) -> Option<Vec<String>> {
         match self {
             Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => Some(packages.clone()),
             Self::PackageListInstallExact { packages } => Some(packages.iter().map(|pin| pin.name.clone()).collect()),
+            Self::PackageUpdateExact { update } => Some(vec![update.name.clone()]),
             _ => None,
         }
     }
@@ -38,6 +49,7 @@ impl Action {
             }
             Self::OsRelease {} | Self::Inventory {} => true,
             Self::PackageCheck { package } => valid_package(package),
+            Self::PackageUpdateExact { update } => valid_update_pin(update),
             Self::PackageListInstallExact { packages } => {
                 !packages.is_empty() && packages.len() <= MAX_PACKAGES
                     && packages.iter().all(|pin| valid_pin(pin))
@@ -66,6 +78,13 @@ pub fn valid_pin(pin: &PackagePin) -> bool {
         && version.len() <= 128
         && version.first().is_some_and(u8::is_ascii_alphanumeric)
         && version.iter().all(|b| b.is_ascii_alphanumeric() || b"._+-:~".contains(b))
+}
+
+pub fn valid_update_pin(pin: &PackageUpdatePin) -> bool {
+    pin.from_version != pin.version
+        && valid_pin(&PackagePin { name: pin.name.clone(), version: pin.from_version.clone() })
+        && valid_pin(&PackagePin { name: pin.name.clone(), version: pin.version.clone() })
+        && pin.snapshot_id.len() == 32 && pin.snapshot_id.bytes().all(|b|b.is_ascii_hexdigit())
 }
 
 pub const MAX_PACKAGES: usize = 8;
@@ -142,5 +161,22 @@ mod exact_install_contract_tests {
             assert!(!action.validate());
         }
         assert!(serde_json::from_value::<Action>(json!({"type":"package_list_install_exact","packages":[{"name":"foo","version":"1","path":"/tmp/foo"}]})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod update_exact_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_update_contract_requires_source_target_and_snapshot() {
+        let valid=json!({"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":"1234567890abcdef1234567890abcdef"}});
+        let action:Action=serde_json::from_value(valid.clone()).unwrap();
+        assert!(action.validate());
+        assert_eq!(action.catalog_packages().unwrap(),vec!["fixture"]);
+        for (field,value) in [("from_version",json!("2.0-alt1")),("version",json!("--force")),("snapshot_id",json!("../disk")),("name",json!("foo+"))] {
+            let mut v=valid.clone();v["update"][field]=value;
+            assert!(!serde_json::from_value::<Action>(v).unwrap().validate());
+        }
     }
 }

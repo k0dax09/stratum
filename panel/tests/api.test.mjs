@@ -45,4 +45,5 @@ test('wire detail is text, parsed as a bounded package fact, never HTML', () => 
 test("exact and legacy install actions are visibly distinct", () => {
   assert.equal(taskLabel("package_list_install_exact"), "Установка точной версии");
   assert.equal(taskLabel("package_list_install"), "Установка пакетов");
+  assert.equal(taskLabel("package_update_exact"), "Обновление точной версии");
 });

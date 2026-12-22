@@ -34,7 +34,7 @@ class RolloutTest(unittest.TestCase):
         i = rollout.STAGES.index(group) + 1
         return [{"id": i, "batch_id": i, "device": self.mismatch or group + "-pc",
                  "status": self.outcome,
-                 "action": {"type": "package_list_install", "packages": ["demo"]},
+                 "action": next((p["body"]["action"] for p in reversed(self.posts) if p["body"]["group"]==group), {"type": "package_list_install", "packages": ["demo"]}),
                  "detail": json.dumps([{"package": "demo", "installed": True,
                                         "version": self.version}])}]
 
@@ -58,6 +58,18 @@ class RolloutTest(unittest.TestCase):
             "type": "package_list_install_exact",
             "packages": [{"name": "demo", "version": "1.0"}],
         })
+
+    def test_update_exact_stage_uses_its_own_snapshot_and_rechecks_previous(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name: str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        self.step("test",True)
+        self.assertEqual(self.posts[-1]["body"]["action"], {
+            "type":"package_update_exact", "update":{"name":"demo","from_version":"0.9","version":"1.0","snapshot_id":"1"*32}})
+        self.outcome="applied"
+        self.step("test")
+        self.step("pilot",True)
+        self.assertEqual(self.posts[-1]["body"]["action"]["update"]["snapshot_id"], "2"*32)
 
     def test_offline_stops_before_submit(self):
         self.offline = True

@@ -153,6 +153,19 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
                 Ok(serde_json::json!({"package":name,"installed":true,"version":pin.version}).to_string())
             })
         }
+        Action::PackageUpdateExact { update } => {
+            if std::env::var("STRATUM_CORE_PACKAGE_UPDATE_GRANT").as_deref()!=Ok("package.update") {
+                return Err("package.update is not granted");
+            }
+            let allowlist=std::env::var("STRATUM_CORE_PACKAGE_UPDATE_ALLOWLIST").map_err(|_|"package update allowlist is not configured")?;
+            if !allowlist.split(',').any(|name|name==update.name) {return Err("package is outside the local update allowlist");}
+            package_report(&[update.name.clone()], |name| {
+                crate::exact_helper::update(update)?;
+                let report=alt_packages::package_check_alt(name)??;
+                if report.version.as_deref()!=Some(update.version.as_str()) {return Err("updated exact version not confirmed");}
+                Ok(serde_json::json!({"package":name,"installed":true,"version":update.version}).to_string())
+            })
+        }
         Action::DeviceLabel { .. } => Err("expected a separate assignment"),
     }
 }

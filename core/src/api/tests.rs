@@ -1040,3 +1040,20 @@ async fn exact_install_preserves_version_and_catalog_scope() {
     assert_eq!(assignment["id"],receipt["task_ids"][0]);
     assert_eq!(assignment["action"],action("fixture","1.0-alt1")["action"]);
 }
+
+#[tokio::test]
+async fn exact_update_preserves_source_target_and_snapshot_on_claim() {
+    let app=App::open(":memory:",ADMIN).unwrap();
+    fixture(&app).await;
+    assert_eq!(request(&app,"PUT","/v1/packages?group=class-a",OPERATOR,json!({"packages":["fixture"]}),None).await.0,StatusCode::OK);
+    let body=|snapshot:&str|json!({"group":"class-a","expected_devices":["pc-a"],"action":{"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":snapshot}}});
+    let first="1234567890abcdef1234567890abcdef";
+    let second="abcdef1234567890abcdef1234567890";
+    let (status,receipt)=request(&app,"POST","/v1/tasks",OPERATOR,body(first),Some("update-pin")).await;
+    assert_eq!(status,StatusCode::CREATED);
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,body(second),Some("update-pin")).await.0,StatusCode::CONFLICT);
+    let (status,assignment)=request(&app,"POST","/v1/agent/claim",DEVICE_A,Value::Null,None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(assignment["id"],receipt["task_ids"][0]);
+    assert_eq!(assignment["action"],body(first)["action"]);
+}
