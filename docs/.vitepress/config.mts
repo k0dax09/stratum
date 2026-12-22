@@ -6,6 +6,7 @@ export default defineConfig({
   lang: 'ru-RU',
   base: process.env.DOCS_BASE || '/',
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}stratum.svg` }]],
+  srcExclude: ["private/**"],
   markdown: {
     config(md) {
       md.core.ruler.after('inline', 'task-checkboxes', ({ tokens, Token }) => {
