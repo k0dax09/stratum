@@ -2,11 +2,11 @@ name: Core CI
 
 on:
   pull_request:
-    paths: ['core/**', '.github/workflows/core.yml']
+    paths: ['core/**', 'tests/**', '.github/workflows/core.yml']
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['core/**', '.github/workflows/core.yml']
+    paths: ['core/**', 'tests/**', '.github/workflows/core.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,11 +25,8 @@ jobs:
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - name: Test offline recovery health verification
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
-      - name: Verify signed module bundle and installation CLI
-        run: |
-          cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
-          bash core/tests/cli-module-install.sh
-          bash core/tests/cli-module-lifecycle.sh
+      - name: Verify signed module bundle
+        run: cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -45,8 +42,10 @@ jobs:
           (cd core/module-sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd core/module-sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           (cd core/module-sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
-      - name: Verify CLI rollout read-only request contract
-        run: bash core/tests/cli-rollout-views.sh
+      - name: Verify test layout and CLI request contracts
+        run: |
+          python3 tests/check_layout.py
+          for test in tests/cli/*.sh; do bash "$test"; done
       - run: bash core/deploy/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable
