@@ -1,0 +1,318 @@
+//! Isolated signed artifact contract fixture; not an installation endpoint.
+#[allow(dead_code)] // Offline fixture does not expose server receipt handling.
+#[path = "../src/module_bundle.rs"]
+mod module_bundle;
+#[cfg(test)]
+#[path = "../src/module_catalog.rs"]
+mod module_catalog;
+
+use module_bundle::{verify_bundle, SignedRelease};
+use serde::Deserialize;
+use std::{io::Read, path::Path};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    release: SignedRelease,
+    publisher: String,
+    public_key: String,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let path = args.next().ok_or("expected artifact file")?;
+    let destination = match args.next() {
+        None => None,
+        Some(flag) if flag == "--install-to" => Some(args.next().ok_or("expected managed root")?),
+        _ => return Err("expected artifact [--install-to PRIVATE_ROOT]".into()),
+    };
+    if args.next().is_some() {
+        return Err("too many fixture arguments".into());
+    }
+    let mut input = String::new();
+    std::io::stdin().take(16385).read_to_string(&mut input)?;
+    if input.len() > 16384 {
+        return Err("oversized signed metadata".into());
+    }
+    let input: Input = serde_json::from_str(&input)?;
+    let key = module_bundle::decode_hex::<32>(&input.public_key).ok_or("invalid key")?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(Path::new(&path))?
+        .take((module_bundle::MAX_ARTIFACT + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    verify_bundle(&input.release, &input.publisher, &key, &bytes)?;
+    if let Some(root) = destination {
+        let result = module_bundle::install_bundle(
+            std::path::Path::new(&root),
+            &input.release,
+            &input.publisher,
+            &key,
+            &bytes,
+        )?;
+        module_bundle::verify_installed(
+            std::path::Path::new(&root),
+            &input.release.release.id,
+            &input.release.release.schema,
+            &input.publisher,
+            &key,
+        )?;
+        println!("{}", serde_json::to_string(&result)?);
+    }
+
+    println!("{}", serde_json::to_string(&input.release.release)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use module_bundle::Release;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn hex(data: &[u8]) -> String {
+        data.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    fn signer() -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+    }
+    fn elf() -> Vec<u8> {
+        // Minimal structural ELF header fixture, never executed.
+        let mut b = vec![0u8; 128];
+        b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        b[16..18].copy_from_slice(&2u16.to_le_bytes());
+        b[18..20].copy_from_slice(&62u16.to_le_bytes());
+        b[20..24].copy_from_slice(&1u32.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[52..54].copy_from_slice(&64u16.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&1u16.to_le_bytes());
+        b[64..68].copy_from_slice(&1u32.to_le_bytes());
+        b
+    }
+    fn release(bytes: &[u8]) -> Release {
+        Release {
+            id: "package-assess".into(),
+            version: "1.0.0".into(),
+            protocol: 1,
+            schema: "package_assess".into(),
+            platform: "linux-x86_64-static".into(),
+            publisher: "stratum-lab".into(),
+            author: "Laboratory".into(),
+            license: "AGPL-3.0-only".into(),
+            permissions: vec![],
+            size: bytes.len() as u64,
+            sha256: hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()),
+        }
+    }
+    fn sign(release: Release, key: &Ed25519KeyPair) -> SignedRelease {
+        let signature = hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
+        SignedRelease { release, signature }
+    }
+    #[test]
+    fn atomic_install_replay_and_conflicts_leave_existing_artifact_unchanged() {
+        use module_bundle::{install_bundle, InstallOutcome};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let artifact = elf();
+        let meta = release(&artifact);
+        let signed = sign(meta.clone(), &key);
+        let mut invalid = artifact.clone();
+        invalid[127] = 1;
+        assert!(install_bundle(&root, &signed, "stratum-lab", public, &invalid).is_err());
+        assert!(!root.join(&meta.id).exists());
+        assert_eq!(
+            install_bundle(&root, &signed, "stratum-lab", public, &artifact),
+            Ok(InstallOutcome::Installed)
+        );
+        let installed = root.join(&meta.id);
+        assert_eq!(std::fs::read(installed.join("module")).unwrap(), artifact);
+        assert_eq!(
+            install_bundle(&root, &signed, "stratum-lab", public, &artifact),
+            Ok(InstallOutcome::AlreadyInstalled)
+        );
+        assert_eq!(
+            module_bundle::verify_installed(&root, &meta.id, &meta.schema, "stratum-lab", public)
+                .unwrap(),
+            installed.join("module")
+        );
+        assert!(
+            module_bundle::verify_installed(&root, &meta.id, "ping", "stratum-lab", public)
+                .is_err()
+        );
+        std::fs::set_permissions(
+            installed.join("module"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::write(installed.join("module"), &invalid).unwrap();
+        assert!(module_bundle::verify_installed(
+            &root,
+            &meta.id,
+            &meta.schema,
+            "stratum-lab",
+            public
+        )
+        .is_err());
+        std::fs::write(installed.join("module"), &artifact).unwrap();
+        std::fs::set_permissions(
+            installed.join("module"),
+            std::fs::Permissions::from_mode(0o500),
+        )
+        .unwrap();
+
+        let replaced = sign(
+            Release {
+                version: "2.0.0".into(),
+                ..meta.clone()
+            },
+            &key,
+        );
+        assert!(install_bundle(&root, &replaced, "stratum-lab", public, &artifact).is_err());
+        assert_eq!(std::fs::read(installed.join("module")).unwrap(), artifact);
+        let external = tmp.path().join("outside");
+        std::fs::create_dir(&external).unwrap();
+        symlink(&external, root.join("other")).unwrap();
+        let other = sign(
+            Release {
+                id: "other".into(),
+                ..meta.clone()
+            },
+            &key,
+        );
+        assert!(install_bundle(&root, &other, "stratum-lab", public, &artifact).is_err());
+        assert_eq!(std::fs::read_dir(&external).unwrap().count(), 0);
+        let link = tmp.path().join("root-link");
+        symlink(&root, &link).unwrap();
+        assert!(install_bundle(&link, &other, "stratum-lab", public, &artifact).is_err());
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(install_bundle(&root, &signed, "stratum-lab", public, &artifact).is_err());
+    }
+
+    #[test]
+    fn curated_catalog_rejects_tamper_and_pin_mismatch() {
+        use crate::module_catalog::Catalog;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let bytes = elf();
+        let meta = release(&bytes);
+        let signed = sign(meta.clone(), &key);
+        let dir = tmp.path().join(&meta.id).join(&meta.version);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("module"), &bytes).unwrap();
+        fs::write(
+            dir.join("release.json"),
+            serde_json::to_vec(&signed).unwrap(),
+        )
+        .unwrap();
+        let catalog = Catalog::open(tmp.path(), "stratum-lab".into(), *public).unwrap();
+        assert_eq!(catalog.list(), vec![meta.clone()]);
+        assert_eq!(catalog.get(&meta.id, &meta.version), Some(&signed));
+        assert_eq!(catalog.artifact(&signed).unwrap(), bytes);
+        let wrong = sign(
+            Release {
+                version: "2.0.0".into(),
+                ..meta.clone()
+            },
+            &key,
+        );
+        assert!(catalog.artifact(&wrong).is_err());
+        let mut altered = bytes.clone();
+        altered[127] = 1;
+        fs::write(dir.join("module"), altered).unwrap();
+        assert!(catalog.artifact(&signed).is_err());
+        assert!(Catalog::open(tmp.path(), "stratum-lab".into(), *public).is_err());
+    }
+
+    #[test]
+    fn signed_metadata_binds_identity_version_bytes_and_supported_contract() {
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let artifact = elf();
+        let meta = release(&artifact);
+        let valid = sign(meta.clone(), &key);
+        assert!(verify_bundle(&valid, "stratum-lab", public, &artifact).is_ok());
+        assert!(verify_bundle(&valid, "another-publisher", public, &artifact).is_err());
+        let wrong_key = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+        assert!(verify_bundle(
+            &valid,
+            "stratum-lab",
+            wrong_key.public_key().as_ref().try_into().unwrap(),
+            &artifact
+        )
+        .is_err());
+        let mut altered = artifact.clone();
+        altered[127] = 1;
+        assert!(verify_bundle(&valid, "stratum-lab", public, &altered).is_err());
+        let mut changed = valid.clone();
+        changed.release.version = "2.0.0".into();
+        assert!(verify_bundle(&changed, "stratum-lab", public, &artifact).is_err());
+        for wrong in [
+            Release {
+                id: "../escape".into(),
+                ..meta.clone()
+            },
+            Release {
+                id: "os_release".into(),
+                ..meta.clone()
+            },
+            Release {
+                version: "../1".into(),
+                ..meta.clone()
+            },
+            Release {
+                protocol: 2,
+                ..meta.clone()
+            },
+            Release {
+                schema: "arbitrary_command".into(),
+                ..meta.clone()
+            },
+            Release {
+                platform: "linux-aarch64".into(),
+                ..meta.clone()
+            },
+            Release {
+                permissions: vec!["shell.exec".into()],
+                ..meta.clone()
+            },
+            Release {
+                size: module_bundle::MAX_ARTIFACT as u64 + 1,
+                ..meta.clone()
+            },
+            Release {
+                author: "Bad\nAuthor".into(),
+                ..meta.clone()
+            },
+        ] {
+            assert!(verify_bundle(&sign(wrong, &key), "stratum-lab", public, &artifact).is_err());
+        }
+        let mut dynamic = artifact.clone();
+        dynamic[64..68].copy_from_slice(&3u32.to_le_bytes());
+        assert!(verify_bundle(
+            &sign(release(&dynamic), &key),
+            "stratum-lab",
+            public,
+            &dynamic
+        )
+        .is_err());
+        let mut wrong_arch = artifact.clone();
+        wrong_arch[18..20].copy_from_slice(&183u16.to_le_bytes());
+        assert!(verify_bundle(
+            &sign(release(&wrong_arch), &key),
+            "stratum-lab",
+            public,
+            &wrong_arch
+        )
+        .is_err());
+        let mut unknown = serde_json::to_value(&valid).unwrap();
+        unknown["release"]["unreviewed_hook"] = serde_json::json!("danger");
+        assert!(serde_json::from_value::<SignedRelease>(unknown).is_err());
+    }
+}

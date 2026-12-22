@@ -67,6 +67,7 @@ pub fn inventory() -> Result<String, &'static str> {
         "distribution": os_id,
         "version": os_field(&os, "VERSION_ID"),
         "architecture": std::env::consts::ARCH,
+        "module_install_protocol": if cfg!(all(target_os="linux",target_arch="x86_64")) { 1 } else { 0 },
         "cpu_model": cpu_model,
         "logical_cpus": cpu_count,
         "ram_bytes": memory_bytes,

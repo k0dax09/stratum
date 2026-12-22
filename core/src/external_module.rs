@@ -60,6 +60,29 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<PathBuf> {
     {
         return Err("module is not trusted");
     }
+    let managed_root = env::var_os("STRATUM_MANAGED_MODULE_DIR").map(PathBuf::from);
+    let managed_present =
+        managed_root
+            .as_ref()
+            .is_some_and(|root| match fs::symlink_metadata(root.join(id)) {
+                Ok(_) => true,
+                Err(e) => e.kind() != io::ErrorKind::NotFound,
+            });
+    if managed_present
+        || env::var("STRATUM_CORE_MODULE_INSTALL_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .any(|entry| entry == id)
+    {
+        let root = managed_root.ok_or("managed module root not configured")?;
+        let publisher =
+            env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
+        let key = env::var("STRATUM_MODULE_PUBLISHER_KEY")
+            .ok()
+            .and_then(|key| crate::module_bundle::decode_hex::<32>(&key))
+            .ok_or("module publisher key not configured")?;
+        return crate::module_bundle::verify_installed(&root, id, schema, &publisher, &key);
+    }
     let root = env::var_os("STRATUM_MODULE_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

@@ -2,6 +2,9 @@
 #[allow(dead_code)]
 #[path = "../src/contract.rs"]
 mod contract;
+#[allow(dead_code)]
+#[path = "../src/module_bundle.rs"]
+mod module_bundle;
 #[allow(dead_code)] // This isolated verifier does not use the transport receipt.
 #[path = "../src/recovery_proof.rs"]
 mod recovery_proof;

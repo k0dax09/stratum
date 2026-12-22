@@ -156,7 +156,9 @@ pub(in crate::api) async fn list_tasks(
     db: &Client,
     scope: TaskQuery,
 ) -> Result<Vec<TaskSummary>, AdminStorageError> {
-    if scope.device.as_deref().is_some_and(|id| !valid_id(id)) {
+    if scope.device.as_deref().is_some_and(|id| !valid_id(id))
+        || scope.batch_id.is_some_and(|id| id <= 0)
+    {
         return Err(AdminStorageError::Invalid);
     }
     require_group(db, &scope.group).await?;
@@ -169,10 +171,10 @@ pub(in crate::api) async fn list_tasks(
         &format!(
             "SELECT t.id,t.batch_id,t.device_id,b.action,t.status,t.attempt,t.lease_until,t.detail
          FROM tasks t JOIN batches b ON b.id=t.batch_id
-         WHERE b.group_id=$1 AND t.id>$2 AND ($3::text IS NULL OR t.device_id=$3)
+         WHERE b.group_id=$1 AND t.id>$2 AND ($3::text IS NULL OR t.device_id=$3) AND ($4::bigint IS NULL OR t.batch_id=$4)
          ORDER BY t.id {order}"
         ),
-        &[&scope.group, &scope.after, &scope.device],
+        &[&scope.group, &scope.after, &scope.device, &scope.batch_id],
     )
     .await?
     .into_iter()
@@ -246,6 +248,7 @@ pub(super) mod tests {
             group: group.into(),
             after,
             device: device.map(str::to_owned),
+            batch_id: None,
             recent,
         }
     }

@@ -61,7 +61,7 @@ pub(in crate::api) async fn list_devices(
 }
 
 pub(in crate::api) async fn device_card(
-    db: &Client,
+    db: &impl tokio_postgres::GenericClient,
     id: &str,
     group: &str,
 ) -> Result<Option<DeviceCard>, Error> {
@@ -113,7 +113,9 @@ pub(in crate::api) use rollout::{
     submit_stage,
 };
 mod tasks;
-pub(in crate::api) use tasks::{claim_task, report_task};
+#[cfg(test)]
+pub(in crate::api) use tasks::claim_task;
+pub(in crate::api) use tasks::{claim_task_capable, report_task};
 
 #[cfg(test)]
 mod tests {

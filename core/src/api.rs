@@ -22,6 +22,7 @@ use crate::contract::{Action, Report, Role};
 
 mod catalog;
 mod enrollment;
+mod module_install;
 #[cfg(feature = "postgres-storage")]
 mod postgres_runtime;
 mod recovery;
@@ -38,6 +39,7 @@ struct Inner {
     db: Backend,
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
+    modules: Option<crate::module_catalog::Catalog>,
 }
 
 enum Backend {
@@ -129,6 +131,7 @@ impl App {
             db,
             auth_key,
             admin_tag,
+            modules: None,
         })))
     }
 
@@ -145,7 +148,7 @@ impl App {
         bind: std::net::IpAddr,
         tls: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        match std::env::var("STRATUM_CORE_BACKEND") {
+        let mut app = match std::env::var("STRATUM_CORE_BACKEND") {
             Err(std::env::VarError::NotPresent) => {
                 Self::open(&std::env::var("STRATUM_CORE_DB")?, admin_token)
             }
@@ -168,7 +171,27 @@ impl App {
                 }
             }
             _ => Err("STRATUM_CORE_BACKEND must be sqlite or postgres".into()),
+        }?;
+        let root = std::env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR");
+        let publisher = std::env::var("STRATUM_CORE_MODULE_PUBLISHER").ok();
+        let key = std::env::var("STRATUM_CORE_MODULE_PUBLISHER_KEY").ok();
+        match (root, publisher, key) {
+            (None, None, None) => {}
+            (Some(root), Some(publisher), Some(key)) if tls => {
+                let key = crate::module_bundle::decode_hex::<32>(&key)
+                    .ok_or("invalid module catalog publisher key")?;
+                let catalog = crate::module_catalog::Catalog::open(
+                    std::path::Path::new(&root),
+                    publisher,
+                    key,
+                )?;
+                Arc::get_mut(&mut app.0)
+                    .ok_or("module catalog must be configured before serving")?
+                    .modules = Some(catalog);
+            }
+            _ => return Err("module catalog needs directory, publisher, key and HTTPS".into()),
         }
+        Ok(app)
     }
 
     async fn read_card(
@@ -178,7 +201,7 @@ impl App {
     ) -> Result<Option<storage::DeviceCard>, ApiError> {
         #[cfg(feature = "postgres-storage")]
         if let Some(db) = self.pg().await? {
-            return Ok(storage::postgres::device_card(&db, id, group).await?);
+            return Ok(storage::postgres::device_card(&*db, id, group).await?);
         }
         let db = self.db()?;
         Ok(storage::device_card(&db, id, group)?)
@@ -242,6 +265,12 @@ pub fn router(app: App) -> Router {
         .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(register_operator))
         .route("/v1/tasks", get(tasks).post(dispatch))
+        .route("/v1/modules", get(module_install::list))
+        .route("/v1/modules/install", post(module_install::install))
+        .route(
+            "/v1/agent/module-artifacts/{task_id}",
+            get(module_install::artifact),
+        )
         .route("/v1/batches/{id}/cancel", post(cancel_batch))
         .route(
             "/v1/rollouts",
@@ -645,6 +674,22 @@ async fn dispatch(
     Json(input): Json<storage::DispatchInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.operator_group(&input.group, true)?;
+    if let Action::ModuleInstall { release } = &input.action {
+        actor.admin()?;
+        let catalog = app.0.modules.as_ref().ok_or(module_install::UNAVAILABLE)?;
+        if catalog.get(&release.release.id, &release.release.version) != Some(release) {
+            return Err(ApiError::conflict(
+                "module release is not in trusted catalog",
+            ));
+        }
+        if !matches!(input.expected_devices.as_ref(),Some(ids) if (1..=64).contains(&ids.len())) {
+            return Err(ApiError::bad(
+                "module installation requires explicit group roster (1–64 devices)",
+            ));
+        }
+        // Verify the artifact before queuing; the agent independently verifies again.
+        catalog.artifact(release).map_err(ApiError::internal)?;
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -717,6 +762,17 @@ fn dispatch_locked(
             let rows = query.query_map([&input.group], |row| row.get::<_, String>(0))?;
             if &rows.collect::<Result<Vec<_>, _>>()? != expected {
                 return Err(ApiError::conflict("group differs from expected devices"));
+            }
+        }
+        if matches!(&input.action, Action::ModuleInstall { .. }) {
+            for id in expected.ok_or_else(|| ApiError::bad("module install requires roster"))? {
+                let detail = storage::device_card(tx, id, &input.group)?
+                    .and_then(|card| card.inventory_detail);
+                if !module_install::compatible(detail.as_deref()) {
+                    return Err(ApiError::conflict(
+                        "module installation requires compatible agent inventory",
+                    ));
+                }
             }
         }
         if let Some(packages) = input.action.catalog_packages() {
@@ -833,6 +889,7 @@ struct TaskQuery {
     #[serde(default)]
     after: i64,
     device: Option<String>,
+    batch_id: Option<i64>,
     #[serde(default)]
     recent: bool,
 }
@@ -843,8 +900,10 @@ async fn tasks(
     Query(scope): Query<TaskQuery>,
 ) -> Result<Json<Vec<storage::TaskSummary>>, ApiError> {
     actor.operator_group(&scope.group, false)?;
-    if scope.device.as_deref().is_some_and(|id| !valid_id(id)) {
-        return Err(ApiError::bad("invalid device identifier"));
+    if scope.device.as_deref().is_some_and(|id| !valid_id(id))
+        || scope.batch_id.is_some_and(|id| id <= 0)
+    {
+        return Err(ApiError::bad("invalid device or batch identifier"));
     }
     #[cfg(feature = "postgres-storage")]
     if let Some(db) = app.pg().await? {
@@ -860,21 +919,24 @@ async fn tasks(
     let mut query = db.prepare(&format!(
         "SELECT tasks.id, batch_id, device_id, action, status, attempt, lease_until, detail
          FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE group_id = ?1 AND tasks.id > ?2 AND (?3 IS NULL OR device_id = ?3)
+         WHERE group_id = ?1 AND tasks.id > ?2 AND (?3 IS NULL OR device_id = ?3) AND (?4 IS NULL OR batch_id=?4)
          ORDER BY tasks.id {order}",
     ))?;
-    let rows = query.query_map(params![scope.group, scope.after, scope.device], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, i64>(5)?,
-            row.get::<_, Option<i64>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-        ))
-    })?;
+    let rows = query.query_map(
+        params![scope.group, scope.after, scope.device, scope.batch_id],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        },
+    )?;
     let mut results = Vec::new();
     for row in rows {
         let (id, batch_id, device, stored_action, status, attempt, lease_until, detail) = row?;
@@ -932,6 +994,9 @@ impl From<storage::TaskError> for ApiError {
             #[cfg(feature = "postgres-storage")]
             storage::TaskError::Pg(error) => Self::postgres_sql(&error),
             storage::TaskError::InvalidAction(error) => Self::internal(error),
+            storage::TaskError::InvalidModuleReceipt => {
+                Self::bad("module installation receipt does not match signed release")
+            }
             storage::TaskError::MissingSnapshotTarget => {
                 Self::internal("missing snapshot target for task")
             }
@@ -945,7 +1010,14 @@ impl From<storage::TaskError> for ApiError {
     }
 }
 
-async fn claim(actor: Actor, State(app): State<App>) -> Result<Response, ApiError> {
+async fn claim(
+    actor: Actor,
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let capable = headers
+        .get("x-stratum-module-install")
+        .is_some_and(|v| v == "1");
     let (device, group, credential) = actor.agent()?;
     let audit_actor = actor.audit_id();
     let agent = storage::TaskAgent {
@@ -956,13 +1028,15 @@ async fn claim(actor: Actor, State(app): State<App>) -> Result<Response, ApiErro
     };
     #[cfg(feature = "postgres-storage")]
     if let Some(mut db) = app.pg().await? {
-        return Ok(match storage::postgres::claim_task(&mut db, agent).await? {
-            Some(assignment) => Json(assignment).into_response(),
-            None => StatusCode::NO_CONTENT.into_response(),
-        });
+        return Ok(
+            match storage::postgres::claim_task_capable(&mut db, agent, capable).await? {
+                Some(assignment) => Json(assignment).into_response(),
+                None => StatusCode::NO_CONTENT.into_response(),
+            },
+        );
     }
     let mut db = app.db()?;
-    Ok(match storage::claim_task(&mut db, agent)? {
+    Ok(match storage::claim_task(&mut db, agent, capable)? {
         Some(assignment) => Json(assignment).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     })

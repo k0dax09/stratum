@@ -13,6 +13,9 @@ mod contract;
 #[path = "../src/migration.rs"]
 #[allow(dead_code)]
 mod migration;
+#[allow(dead_code)]
+#[path = "../src/module_bundle.rs"]
+mod module_bundle;
 
 fn token() -> Result<String, Box<dyn Error>> {
     let mut bytes = [0; 32];

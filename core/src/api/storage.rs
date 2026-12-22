@@ -289,6 +289,7 @@ pub(super) enum TaskError {
     #[cfg(feature = "postgres-storage")]
     Pg(tokio_postgres::Error),
     InvalidAction(serde_json::Error),
+    InvalidModuleReceipt,
     MissingSnapshotTarget,
     AttemptOverflow,
     InactiveKey,
@@ -308,12 +309,23 @@ impl From<serde_json::Error> for TaskError {
     }
 }
 
+fn validate_module_report(payload: &str, input: &Report) -> Result<(), TaskError> {
+    if input.outcome == crate::contract::Outcome::Applied {
+        if let Action::ModuleInstall { release } = serde_json::from_str::<Action>(payload)? {
+            if !crate::module_bundle::valid_install_receipt(&release.release, &input.detail) {
+                return Err(TaskError::InvalidModuleReceipt);
+            }
+        }
+    }
+    Ok(())
+}
 fn lease_seconds(action: &Action) -> i64 {
     match action {
         Action::PackageListInstall { .. }
         | Action::PackageListInstallExact { .. }
         | Action::PackageUpdateExact { .. }
         | Action::PackageUpdateGroupExact { .. } => 1800,
+        Action::ModuleInstall { .. } => 150,
         Action::PackageListCheck { .. } => 150,
         _ => 30,
     }
@@ -322,6 +334,7 @@ fn lease_seconds(action: &Action) -> i64 {
 pub(super) fn claim_task(
     db: &mut Connection,
     agent: TaskAgent<'_>,
+    module_install_capable: bool,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
@@ -363,6 +376,11 @@ pub(super) fn claim_task(
         return Ok(None);
     }
     let action: Action = serde_json::from_str(&payload)?;
+    if matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable {
+        tx.commit()?;
+        return Ok(None);
+    }
+
     let action = action
         .for_device(agent.device)
         .ok_or(TaskError::MissingSnapshotTarget)?;
@@ -400,11 +418,11 @@ pub(super) fn report_task(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
     let row = tx.query_row(
-        "SELECT status, attempt, detail, lease_until > unixepoch() FROM tasks WHERE id = ?1 AND device_id = ?2",
-        params![id, agent.device],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?)),
+        "SELECT t.status,t.attempt,t.detail,t.lease_until > unixepoch(),b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3",
+        params![id, agent.device, agent.group],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,row.get::<_,String>(4)?)),
     ).optional()?.ok_or(TaskError::Missing)?;
-    let (status, attempt, detail, lease_live) = row;
+    let (status, attempt, detail, lease_live, payload) = row;
     let outcome = input.outcome.as_str();
     if attempt == input.attempt && status == outcome && detail.as_deref() == Some(&input.detail) {
         return Ok(());
@@ -412,6 +430,7 @@ pub(super) fn report_task(
     if status != "leased" || attempt != input.attempt || lease_live != Some(true) {
         return Err(TaskError::LeaseConflict);
     }
+    validate_module_report(&payload, &input)?;
     tx.execute(
         "UPDATE tasks SET status = ?1, detail = ?2, lease_until = NULL WHERE id = ?3",
         params![outcome, input.detail, id],
