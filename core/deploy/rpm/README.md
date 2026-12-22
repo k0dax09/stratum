@@ -79,7 +79,7 @@ export STRATUM_ALT_QEMU_KERNEL="$PWD/core/target/ALT_VM_SEED/vmlinuz"
 export STRATUM_ALT_QEMU_EARLY="$PWD/core/target/ALT_DISK_SEED/early.gz"
 export STRATUM_ALT_RPM_REPO="$PWD/core/target/stratum-repo"
 export STRATUM_ALT_PODMAN_STORE="$PWD/core/target/a1-podman"
-bash core/tests/alt-p11-stratum-rpm-qemu.sh
+bash tests/alt-p11/packaging/alt-p11-stratum-rpm-qemu.sh
 ```
 
 Вместо Podman можно указать `STRATUM_ALT_ROOTFS` как путь под
@@ -93,7 +93,7 @@ bash core/tests/alt-p11-stratum-rpm-qemu.sh
 ## Проверка подписей RPM на стенде
 
 Используйте те же переменные окружения, что для RPM QEMU выше, затем
-`bash core/tests/alt-p11-rpm-signing-qemu.sh`. Проверка создаёт одноразовый
+`bash tests/alt-p11/packaging/alt-p11-rpm-signing-qemu.sh`. Проверка создаёт одноразовый
 ключ исключительно внутри гостя, подписывает копию RPM и сравнивает
 результаты `rpm -Kv` в двух изолированных базах RPM: без ключа и с
 импортированным ожидаемым открытым ключом. Исходные RPM не меняются.
@@ -109,7 +109,7 @@ bash core/tests/alt-p11-stratum-rpm-qemu.sh
 `STRATUM_ALT_MIN_ROOT`, а каталог проверенных индексов официального p11 —
 в `STRATUM_ALT_APT_LISTS`. Все пути должны быть под `core/target`.
 
-1. `bash core/tests/alt-p11-offline-plan-qemu.sh` — в минимальном госте APT
+1. `bash tests/alt-p11/packaging/alt-p11-offline-plan-qemu.sh` — в минимальном госте APT
    печатает URI, размер и хеш нужных пакетов из сохранённого официального
    снимка индексов. Убедитесь в `STRATUM_OFFLINE_PLAN_EXIT=0`.
 2. `python3 core/deploy/rpm/offline-fetch.py PATH_TO_SERIAL_LOG core/target/alt-p11-offline-deps`
@@ -119,7 +119,7 @@ bash core/tests/alt-p11-stratum-rpm-qemu.sh
 3. Задайте `STRATUM_ALT_OFFLINE_DEPS` на каталог загрузки, а
    `STRATUM_ALT_ROOTFS`, `STRATUM_ALT_RPM_REPO`, `STRATUM_ALT_QEMU_KERNEL`,
    `STRATUM_ALT_QEMU_EARLY` — как в RPM QEMU выше. Запустите
-   `bash core/tests/alt-p11-signed-repo-qemu.sh`. В госте проверяются
+   `bash tests/alt-p11/packaging/alt-p11-signed-repo-qemu.sh`. В госте проверяются
    штатные подписи официальных RPM, временным тестовым ключом подписываются
    копии Stratum и создаются индексы `x86_64` и `noarch`. Экспортируется
    только публичная часть репозитория. `debugfs rdump` может сообщить, что
@@ -128,7 +128,7 @@ bash core/tests/alt-p11-stratum-rpm-qemu.sh
    `STRATUM_ALT_SIGNED_FINGERPRINT` на ожидаемый отпечаток непосредственно
    из журнала сборщика, не на значение из непроверенного репозитория.
    Вместе с `STRATUM_ALT_MIN_ROOT` и путями к ядру/initramfs запустите
-   `bash core/tests/alt-p11-signed-consumer-qemu.sh`. ВМ проверяет отказ
+   `bash tests/alt-p11/packaging/alt-p11-signed-consumer-qemu.sh`. ВМ проверяет отказ
    без ключа на пустом кеше, импортирует только ожидаемый открытый ключ в
    отдельную связку APT, устанавливает Stratum и PostgreSQL, обновляет
    Stratum, затем выполняет штатную HTTPS-регистрацию и проверку Bash.

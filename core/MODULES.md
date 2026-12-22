@@ -71,8 +71,8 @@ From the project root:
 
 ```bash
 export STRATUM_ALT_PODMAN_STORE="$PWD/core/target/a1-podman"
-bash core/tests/alt-p11-native.sh /path/to/project-local/cargo-cache
-bash core/tests/alt-p11-qemu.sh core/target/alt-p11-native.RUN/target/debug/stratum-core
+bash tests/alt-p11/support/alt-p11-native.sh /path/to/project-local/cargo-cache
+bash tests/alt-p11/support/alt-p11-qemu.sh core/target/alt-p11-native.RUN/target/debug/stratum-core
 ```
 
 Use the executable path printed by the first command. QEMU boots the
@@ -106,7 +106,7 @@ time for each of `ok wrong-payload wrong-protocol malformed oversized slow`
 and name each output after that case. Run:
 
 ```bash
-bash core/tests/alt-p11-qemu.sh PATH_TO_ALT_NATIVE_BINARY --module-contract PATH_TO_REPLY_FIXTURES
+bash tests/alt-p11/support/alt-p11-qemu.sh PATH_TO_ALT_NATIVE_BINARY --module-contract PATH_TO_REPLY_FIXTURES
 ```
 
 The VM boots systemd, which loads the ALT package’s stock user-namespace
@@ -121,8 +121,8 @@ OS image, prepare the same stock fixture without booting it, then use
 its printed seed directory:
 
 ```bash
-STRATUM_ALT_VM_PREPARE_ONLY=1 bash core/tests/alt-p11-qemu.sh PATH_TO_ALT_NATIVE_BINARY --module-contract PATH_TO_REPLY_FIXTURES
-bash core/tests/alt-p11-module-disk.sh PATH_TO_PRINTED_SEED
+STRATUM_ALT_VM_PREPARE_ONLY=1 bash tests/alt-p11/support/alt-p11-qemu.sh PATH_TO_ALT_NATIVE_BINARY --module-contract PATH_TO_REPLY_FIXTURES
+bash tests/alt-p11/modules/alt-p11-module-disk.sh PATH_TO_PRINTED_SEED
 ```
 
 The disk runner makes a private ext4 copy, boots the official ALT kernel

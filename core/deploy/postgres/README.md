@@ -294,7 +294,7 @@ export STRATUM_ALT_QEMU_KERNEL="$PWD/core/target/ALT_VM_SEED/vmlinuz"
 export STRATUM_ALT_QEMU_EARLY="$PWD/core/target/ALT_DISK_SEED/early.gz"
 export STRATUM_ALT_NATIVE_BINARY="$PWD/core/target/ALT_NATIVE/target/debug/stratum-core"
 export STRATUM_ALT_IMPORT_FIXTURE="$PWD/core/target/ALT_NATIVE/target/debug/examples/sqlite_import_fixture"
-bash core/tests/alt-p11-pg-restore-qemu.sh
+bash tests/alt-p11/storage/alt-p11-pg-restore-qemu.sh
 ```
 
 The packaged ALT kernel and disk early-init image must be from the same
@@ -338,7 +338,7 @@ and agent may run in one guest via loopback; this does not provide a networked
 multi-machine pilot or an RPM installer. For reproducible QEMU acceptance use
 the same offline ALT disk seed paths as the restore runner above, pass the
 native archive as `STRATUM_ALT_INSTALL_ARCHIVE`, and run
-`bash core/tests/alt-p11-pg-fresh-qemu.sh`. The test installs from that archive,
+`bash tests/alt-p11/storage/alt-p11-pg-fresh-qemu.sh`. The test installs from that archive,
 verifies database privilege and file permissions, verifies a SQLite staging
 reinstall preserves configuration/state, and uses the stock server/agent
 services for inventory and a Bash check without any package install permission.
@@ -360,7 +360,7 @@ export STRATUM_ALT_PODMAN_STORE="$PWD/core/target/a1-podman"
 export STRATUM_ALT_QEMU_KERNEL="$PWD/core/target/ALT_VM_SEED/vmlinuz"
 export STRATUM_ALT_QEMU_EARLY="$PWD/core/target/ALT_DISK_SEED/early.gz"
 export STRATUM_ALT_INSTALL_ARCHIVE="$PWD/core/target/ALT_NATIVE/target/dist/stratum-linux-x86_64.tar.gz"
-bash core/tests/alt-p11-pg-pilot-qemu.sh
+bash tests/alt-p11/storage/alt-p11-pg-pilot-qemu.sh
 ```
 
 Requires matching official ALT e1000 kernel module artifacts in the existing

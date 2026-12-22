@@ -1,0 +1,15 @@
+[Unit]
+Description=Stratum local module contract acceptance
+After=systemd-sysctl.service
+OnSuccess=poweroff.target
+OnFailure=poweroff.target
+
+[Service]
+Type=oneshot
+NoNewPrivileges=yes
+WorkingDirectory=/opt/stratum/core
+Environment=HOME=/tmp TMPDIR=/tmp
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=45
+ExecStart=/bin/bash -c 'rc=0; echo "Stock ALT user namespace policy:"; cat /proc/sys/kernel/unprivileged_userns_clone; if test -x /opt/stratum/reply-fixtures/package_assess; then test_file=tests/package-assess.sh; else test_file=tests/module-contract.sh; fi; setpriv --reuid=stratum-probe --regid=stratum-probe --clear-groups bash "$test_file" /opt/stratum/reply-fixtures || rc=$?; echo STRATUM_ALT_VM_EXIT=$rc >/dev/ttyS0; exit "$rc"'
