@@ -19,6 +19,14 @@ while (($#)); do case "$1" in
   --header) case "$2" in @*) auth=${2#@};; esac; shift;;
   --data-binary) data=$2; shift;;
 esac; shift; done
+if [[ $url == https://localhost:8443/v1/modules/admissions ]]; then
+  [[ $auth == - && -z $data ]]
+  read -r header
+  [[ $header == 'Authorization: Bearer '* ]]
+  printf '%s\n' "$url" >> "$REQUESTS"
+  printf '%s\n' '{"items":[{"id":"custom-module","version":"1.0.0","source":"https_admin"}]}'
+  exit 0
+fi
 [[ $url == https://localhost:8443/v1/modules/import && $data == @- && -n $auth && $auth != - ]]
 read -r header < "$auth"
 [[ $header == 'Authorization: Bearer '* ]]
@@ -34,4 +42,6 @@ if STRATUM_CORE_URL=http://127.0.0.1:8443 cli module-import "$bundle" >/dev/null
 printf wrong > "$bundle/module"
 if cli module-import "$bundle" >/dev/null 2>&1; then exit 1; fi
 [[ $(wc -l < "$REQUESTS") == 1 ]]
-printf '%s\n' 'PASS: CLI imports signed release on global HTTPS endpoint via stdin, fails closed on HTTP or changed artifact'
+cli module-admissions | jq -e '.items[0].source=="https_admin" and .items[0].id=="custom-module"' >/dev/null
+[[ $(wc -l < "$REQUESTS") == 2 ]]
+printf '%s\n' 'PASS: HTTPS global CLI import, receipt listing, refuses HTTP and modified artifacts'

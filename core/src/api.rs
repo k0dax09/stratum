@@ -365,6 +365,7 @@ pub fn router(app: App) -> Router {
             get(script_run::artifact),
         )
         .route("/v1/modules", get(module_install::list))
+        .route("/v1/modules/admissions", get(module_install::admissions))
         .route(
             "/v1/modules/import",
             post(module_install::import)

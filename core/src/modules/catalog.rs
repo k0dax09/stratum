@@ -1,6 +1,7 @@
 //! A server-controlled catalog. No network lookups or arbitrary client paths.
 use crate::module_bundle::{self, Release, SignedRelease, MAX_ARTIFACT};
 use crate::publisher_trust::TrustStore;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -10,9 +11,77 @@ use std::{
 };
 
 pub(crate) const MAX_RELEASES: usize = 64;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AdmissionSource {
+    LocalCli,
+    HttpsAdmin,
+}
+
+// Server-owned acceptance record; deliberately not a publisher signature or
+// a time claim from the uploaded manifest. It commits with the release.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdmissionRecord {
+    schema: u8,
+    id: String,
+    version: String,
+    publisher: String,
+    sha256: String,
+    source: AdmissionSource,
+    admitted_at: u64,
+}
+
+impl AdmissionRecord {
+    #[allow(dead_code)] // The standalone verification fixture only reads records.
+    pub(crate) fn new(release: &Release, source: AdmissionSource) -> Result<Self, &'static str> {
+        let admitted_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "invalid server clock for admission")?
+            .as_secs();
+        if admitted_at == 0 {
+            return Err("invalid server clock for admission");
+        }
+        Ok(Self {
+            schema: 1,
+            id: release.id.clone(),
+            version: release.version.clone(),
+            publisher: release.publisher.clone(),
+            sha256: release.sha256.clone(),
+            source,
+            admitted_at,
+        })
+    }
+
+    fn matches(&self, release: &Release) -> bool {
+        self.schema == 1
+            && self.admitted_at > 0
+            && self.id == release.id
+            && self.version == release.version
+            && self.publisher == release.publisher
+            && self.sha256 == release.sha256
+    }
+
+    fn read(directory: &Path, release: &Release) -> Result<Option<Self>, &'static str> {
+        let path = directory.join("admission.json");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("admission receipt unavailable"),
+            Ok(_) => {}
+        }
+        let record: Self = serde_json::from_slice(&safe_read(&path, 4096)?)
+            .map_err(|_| "invalid admission receipt")?;
+        if !record.matches(release) {
+            return Err("admission receipt differs from verified release");
+        }
+        Ok(Some(record))
+    }
+}
 struct Entry {
     signed: SignedRelease,
     executable: PathBuf,
+    #[allow(dead_code)] // The standalone verification fixture does not list receipts.
+    admission: Option<AdmissionRecord>,
 }
 pub(crate) struct Catalog {
     #[allow(dead_code)] // Standalone bundle fixture only verifies catalog contents.
@@ -98,8 +167,16 @@ impl Catalog {
                 let bytes = safe_read(&executable, MAX_ARTIFACT)?;
                 let (publisher, key) = trust.select(&id, Some(&signed.release.publisher))?;
                 module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
+                let admission = AdmissionRecord::read(&directory, &signed.release)?;
                 if entries
-                    .insert((id.clone(), version), Entry { signed, executable })
+                    .insert(
+                        (id.clone(), version),
+                        Entry {
+                            signed,
+                            executable,
+                            admission,
+                        },
+                    )
                     .is_some()
                 {
                     return Err("duplicate module release");
@@ -126,6 +203,14 @@ impl Catalog {
             .map(|entry| entry.signed.release.clone())
             .collect()
     }
+    #[allow(dead_code)] // The standalone verification fixture does not list receipts.
+    pub(crate) fn admissions(&self) -> Vec<AdmissionRecord> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.admission.clone())
+            .collect()
+    }
+
     pub(crate) fn get(&self, id: &str, version: &str) -> Option<&SignedRelease> {
         self.entries
             .get(&(id.into(), version.into()))

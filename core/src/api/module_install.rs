@@ -12,6 +12,14 @@ pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Va
     Ok(Json(json!({"items":catalog.list()})))
 }
 
+pub(super) async fn admissions(
+    actor: Actor,
+    State(app): State<App>,
+) -> Result<Json<Value>, ApiError> {
+    actor.admin()?;
+    Ok(Json(json!({"items": app.module_catalog()?.admissions()})))
+}
+
 fn pinned_release(
     app: &App,
     id: &str,
@@ -98,6 +106,7 @@ fn import_release(
         input.signed_release,
         artifact,
         true,
+        crate::module_catalog::AdmissionSource::HttpsAdmin,
     )
     .map_err(|e| {
         if e.contains("already registered")
