@@ -297,3 +297,40 @@ pub(crate) fn fixture_sql(plan: &Plan) {
     println!("{}", plan.import_sql());
     println!("COMMIT;");
 }
+
+#[cfg(test)]
+mod rollout_schema_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn old_sqlite_import_still_reads_v1_but_never_silently_drops_v2_registry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("migration.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+        drop(db);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Plan::read(&path).is_ok());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../deploy/rollout-schema-sqlite.sql"))
+            .unwrap();
+        db.execute(
+            "INSERT INTO rollout_plans(id,plan) VALUES ('preserve','{}')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Plan::read(&path).is_err());
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            db.query_row("SELECT id FROM rollout_plans", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "preserve"
+        );
+    }
+}

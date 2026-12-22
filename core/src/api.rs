@@ -24,6 +24,7 @@ mod catalog;
 mod enrollment;
 #[cfg(feature = "postgres-storage")]
 mod postgres_runtime;
+mod rollout_plan;
 mod storage;
 
 #[derive(Clone, Copy)]
@@ -179,6 +180,12 @@ pub fn router(app: App) -> Router {
         .route("/v1/operators", post(register_operator))
         .route("/v1/tasks", get(tasks).post(dispatch))
         .route("/v1/batches/{id}/cancel", post(cancel_batch))
+        .route(
+            "/v1/rollouts",
+            post(rollout_plan::create).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route("/v1/rollouts/{id}", get(rollout_plan::get))
+        .route("/v1/rollouts/{id}/stop", post(rollout_plan::stop))
         .route("/v1/events", get(events))
         .route("/v1/agent/enroll", post(enrollment::enroll))
         .route("/v1/agent/claim", post(claim))
