@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
     time::Duration,
 };
 
@@ -53,9 +53,26 @@ struct Inner {
     db: Backend,
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
-    modules: Option<Mutex<crate::module_catalog::Catalog>>,
+    modules: Option<CatalogState>,
     module_import_enabled: bool,
     scripts: Option<crate::script_catalog::Catalog>,
+}
+
+// Readers hold immutable verified snapshots, not a lock over filesystem I/O.
+// Only one import publishes a new view at a time; existing readers finish
+// using the exact release metadata they already selected.
+struct CatalogState {
+    current: RwLock<Arc<crate::module_catalog::Catalog>>,
+    import: Mutex<()>,
+}
+
+impl CatalogState {
+    fn new(catalog: crate::module_catalog::Catalog) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(catalog)),
+            import: Mutex::new(()),
+        }
+    }
 }
 
 enum Backend {
@@ -153,13 +170,16 @@ impl App {
         })))
     }
 
-    fn module_catalog(&self) -> Result<MutexGuard<'_, crate::module_catalog::Catalog>, ApiError> {
-        self.0
-            .modules
-            .as_ref()
-            .ok_or(module_install::UNAVAILABLE)?
-            .lock()
-            .map_err(|_| ApiError::internal("module catalog mutex"))
+    fn module_state(&self) -> Result<&CatalogState, ApiError> {
+        self.0.modules.as_ref().ok_or(module_install::UNAVAILABLE)
+    }
+
+    fn module_catalog(&self) -> Result<Arc<crate::module_catalog::Catalog>, ApiError> {
+        self.module_state()?
+            .current
+            .read()
+            .map(|view| Arc::clone(&view))
+            .map_err(|_| ApiError::internal("module catalog snapshot lock"))
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
@@ -214,7 +234,7 @@ impl App {
                 )?;
                 Arc::get_mut(&mut app.0)
                     .ok_or("module catalog must be configured before serving")?
-                    .modules = Some(Mutex::new(catalog));
+                    .modules = Some(CatalogState::new(catalog));
             }
             _ => {
                 return Err(
@@ -345,6 +365,7 @@ pub fn router(app: App) -> Router {
             get(script_run::artifact),
         )
         .route("/v1/modules", get(module_install::list))
+        .route("/v1/modules/admissions", get(module_install::admissions))
         .route(
             "/v1/modules/import",
             post(module_install::import)
