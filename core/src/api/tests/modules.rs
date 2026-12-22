@@ -1009,3 +1009,92 @@ fn catalog_readers_can_hold_independent_verified_snapshots() {
         "a second reader must not wait for the first snapshot"
     );
 }
+
+#[tokio::test]
+async fn queued_module_invocation_cannot_be_delivered_without_current_trust() {
+    use crate::module_bundle::{Release, SignedRelease};
+    // Simulate an already persisted assignment from a prior configuration.
+    // The new server has no catalog configured. No module may be delivered.
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let release = SignedRelease {
+        release: Release {
+            id: "probe".into(),
+            version: "1.0.0".into(),
+            protocol: 1,
+            schema: "ping".into(),
+            platform: "linux-x86_64-python3".into(),
+            publisher: "lab".into(),
+            author: "Lab".into(),
+            license: "Apache-2.0".into(),
+            permissions: vec![],
+            size: 16,
+            sha256: "a".repeat(64),
+        },
+        signature: "b".repeat(128),
+    };
+    let denied_id = {
+        let db = app.db().unwrap();
+        let action =
+            json!({"type":"module_invoke","release":release,"input":{"kind":"ping"}}).to_string();
+        db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','historical-revoked','class-a',?1)",[action]).unwrap();
+        let batch = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO tasks(batch_id,device_id) VALUES (?1,'pc-a')",
+            [batch],
+        )
+        .unwrap();
+        let task = db.last_insert_rowid();
+        db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','ordinary','class-a','{\"type\":\"inventory\"}')",[]).unwrap();
+        let ordinary = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO tasks(batch_id,device_id) VALUES (?1,'pc-a')",
+            [ordinary],
+        )
+        .unwrap();
+        task
+    };
+    let claim = || {
+        router(app.clone())
+            .layer(Extension(SecureTransport))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/agent/claim")
+                    .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                    .header("x-stratum-module-lifecycle", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+    };
+    assert_eq!(claim().await.unwrap().status(), StatusCode::NO_CONTENT);
+    {
+        let db = app.db().unwrap();
+        let (status, attempt, detail): (String, i64, String) = db
+            .query_row(
+                "SELECT status,attempt,detail FROM tasks WHERE id=?1",
+                [denied_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(attempt, 0);
+        assert!(detail.contains("no longer trusted"));
+        let (actor, event): (String, String) = db
+            .query_row(
+                "SELECT actor,event FROM events WHERE object=?1 ORDER BY id DESC LIMIT 1",
+                [denied_id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(actor, "server/catalog");
+        assert_eq!(event, "task.module_not_trusted");
+    }
+    let response = claim().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let assignment: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(assignment["action"]["type"], "inventory");
+}

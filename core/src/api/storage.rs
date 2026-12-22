@@ -389,13 +389,41 @@ fn lease_seconds(action: &Action) -> i64 {
     }
 }
 
-pub(super) fn claim_task(
+/// A claim-time recheck of the current verified catalog. An earlier
+/// successful dispatch does not authorize a later delivery after trust changes.
+pub(super) struct ModuleClaimPolicy<'a> {
+    catalog: Option<&'a crate::module_catalog::Catalog>,
+}
+impl<'a> ModuleClaimPolicy<'a> {
+    pub(super) fn new(catalog: Option<&'a crate::module_catalog::Catalog>) -> Self {
+        Self { catalog }
+    }
+
+    pub(super) fn permits(&self, action: &Action) -> bool {
+        let release = match action {
+            Action::ModuleInstall { release }
+            | Action::ModuleReplace { release, .. }
+            | Action::ModuleInvoke { release, .. } => release,
+            _ => return true, // status/removal and ordinary tasks remain available
+        };
+        self.catalog
+            .and_then(|catalog| catalog.get(&release.release.id, &release.release.version))
+            == Some(release)
+    }
+}
+pub(super) const MODULE_TRUST_DENIED: &str =
+    "module release is no longer trusted by the current server catalog";
+pub(super) const MODULE_TRUST_EVENT: &str = "task.module_not_trusted";
+pub(super) const MODULE_TRUST_ACTOR: &str = "server/catalog";
+
+pub(super) fn claim_task_verified(
     db: &mut Connection,
     agent: TaskAgent<'_>,
     module_install_capable: bool,
     script_capable: bool,
     lifecycle_capable: bool,
     report_capable: bool,
+    policy: &ModuleClaimPolicy<'_>,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
@@ -437,6 +465,24 @@ pub(super) fn claim_task(
         return Ok(None);
     }
     let action: Action = serde_json::from_str(&payload)?;
+    if !policy.permits(&action) {
+        // Do not allocate a lease or disclose the signed action. An expired
+        // previous attempt remains in the audit and is never reissued here.
+        tx.execute(
+            "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
+            params![MODULE_TRUST_DENIED, id],
+        )?;
+        write_event(
+            &tx,
+            agent.group,
+            MODULE_TRUST_ACTOR,
+            MODULE_TRUST_EVENT,
+            &id.to_string(),
+            Some(previous_attempt),
+        )?;
+        tx.commit()?;
+        return Ok(None);
+    }
     if (action.requires_read_report() && !report_capable)
         || (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
         || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
