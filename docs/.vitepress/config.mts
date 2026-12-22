@@ -6,6 +6,28 @@ export default defineConfig({
   lang: 'ru-RU',
   base: process.env.DOCS_BASE || '/',
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}stratum.svg` }]],
+  markdown: {
+    config(md) {
+      md.core.ruler.after('inline', 'task-checkboxes', ({ tokens, Token }) => {
+        for (let i = 2; i < tokens.length; i++) {
+          const inline = tokens[i]
+          if (tokens[i - 2].type !== 'list_item_open' ||
+              tokens[i - 1].type !== 'paragraph_open' || inline.type !== 'inline') continue
+          const first = inline.children?.[0]
+          if (!first || first.type !== 'text') continue
+          const marker = /^\[([ xX])\] /.exec(first.content)
+          if (!marker) continue
+          const box = new Token('html_inline', '', 0)
+          const checked = marker[1] !== ' '
+          box.content = checked
+            ? '<input type="checkbox" aria-label="Готово" checked disabled> '
+            : '<input type="checkbox" aria-label="Не готово" disabled> '
+          first.content = first.content.slice(marker[0].length)
+          inline.children?.unshift(box)
+        }
+      })
+    },
+  },
   themeConfig: {
     logo: '/stratum.svg',
     nav: [
@@ -26,6 +48,7 @@ export default defineConfig({
       { text: 'Архитектура', items: [
         { text: 'Ядро и агенты', link: '/architecture/core' },
         { text: 'Модули и изоляция', link: '/architecture/modules' },
+        { text: 'Границы доверия пилота', link: '/architecture/pilot-trust' },
         { text: 'Модули и каталог', link: '/modules/catalog' },
         { text: 'API', link: '/api/' },
       ] },

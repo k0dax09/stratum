@@ -1,0 +1,2 @@
+u stratum-server - "Stratum server" /var/lib/stratum-server /sbin/nologin
+u stratum-agent - "Stratum agent" /var/lib/stratum-agent /sbin/nologin
