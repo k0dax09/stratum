@@ -393,6 +393,7 @@ pub(super) fn claim_task(
     module_install_capable: bool,
     script_capable: bool,
     lifecycle_capable: bool,
+    report_capable: bool,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
@@ -434,7 +435,8 @@ pub(super) fn claim_task(
         return Ok(None);
     }
     let action: Action = serde_json::from_str(&payload)?;
-    if (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
+    if (action.requires_read_report() && !report_capable)
+        || (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
         || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
         || (matches!(
             &action,

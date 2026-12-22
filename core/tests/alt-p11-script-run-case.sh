@@ -29,7 +29,8 @@ if [[ $role == server ]];then
   install -d -m0755 /opt/script-catalog
   tar --no-same-owner -xf /opt/script-catalog.tar -C /opt/script-catalog
   chmod -R a+rX,go-w /opt/script-catalog
-  printf '%s\n' 'STRATUM_CORE_SCRIPT_CATALOG_DIR=/opt/script-catalog' 'STRATUM_CORE_SCRIPT_PUBLISHER=stratum-lab' "STRATUM_CORE_SCRIPT_PUBLISHER_KEY=$publisher" >>/etc/stratum/server.env
+  printf '%s\n' 'STRATUM_CORE_SCRIPT_CATALOG_DIR=/opt/script-catalog' >>/etc/stratum/server.env
+  if [[ -f /opt/script-publishers.json ]];then printf '%s\n' 'STRATUM_CORE_SCRIPT_TRUST_FILE=/opt/script-publishers.json' >>/etc/stratum/server.env;else printf '%s\n' 'STRATUM_CORE_SCRIPT_PUBLISHER=stratum-lab' "STRATUM_CORE_SCRIPT_PUBLISHER_KEY=$publisher" >>/etc/stratum/server.env;fi
   systemctl start stratum-server
   admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env);export STRATUM_CORE_TOKEN="$admin"
   api(){ printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -fsS --max-time 4 -H @- "$STRATUM_CORE_URL$1" "${@:2}"; }
@@ -74,7 +75,8 @@ else
   install -d -m0755 /opt/stratum/runtimes
   tar --no-same-owner -xf /opt/script-runtimes.tar -C /opt/stratum/runtimes
   chmod -R go-w /opt/stratum/runtimes
-  printf '%s\n' "STRATUM_CORE_AGENT_TOKEN=$(cat /opt/module-agent.key)" 'STRATUM_CORE_INVENTORY_GRANT=inventory.read' 'STRATUM_CORE_PACKAGE_GRANT=package.read' 'STRATUM_SCRIPT_SCRATCH_DIR=/var/lib/stratum-agent/script-scratch' 'STRATUM_CORE_SCRIPT_RUN_ALLOWLIST=probe,assess' 'STRATUM_SCRIPT_PUBLISHER=stratum-lab' "STRATUM_SCRIPT_PUBLISHER_KEY=$publisher" 'STRATUM_MODULE_RUNTIME_ROOT=/opt/stratum/runtimes' >>/etc/stratum/agent.env
+  printf '%s\n' "STRATUM_CORE_AGENT_TOKEN=$(cat /opt/module-agent.key)" 'STRATUM_CORE_INVENTORY_GRANT=inventory.read' 'STRATUM_CORE_PACKAGE_GRANT=package.read' 'STRATUM_SCRIPT_SCRATCH_DIR=/var/lib/stratum-agent/script-scratch' 'STRATUM_CORE_SCRIPT_RUN_ALLOWLIST=probe,assess' 'STRATUM_MODULE_RUNTIME_ROOT=/opt/stratum/runtimes' >>/etc/stratum/agent.env
+  if [[ -f /opt/script-publishers.json ]];then printf '%s\n' 'STRATUM_SCRIPT_TRUST_FILE=/opt/script-publishers.json' >>/etc/stratum/agent.env;else printf '%s\n' 'STRATUM_SCRIPT_PUBLISHER=stratum-lab' "STRATUM_SCRIPT_PUBLISHER_KEY=$publisher" >>/etc/stratum/agent.env;fi
   if [[ $role == test ]];then printf '%s\n' 'STRATUM_CORE_SCRIPT_RUN_GRANT=script.run' >>/etc/stratum/agent.env;fi
   chmod 0600 /etc/stratum/agent.env
   [[ ! -e /opt/script-catalog.tar ]]

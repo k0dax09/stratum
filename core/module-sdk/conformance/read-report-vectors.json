@@ -1,0 +1,134 @@
+[
+  {
+    "name": "os_observation",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[]}",
+    "valid": true
+  },
+  {
+    "name": "full_observation",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":{\"architecture\":\"x86_64\",\"logical_cpus\":2,\"ram_bytes\":1073741824,\"root_total_bytes\":1000,\"root_available_bytes\":500},\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[{\"name\":\"bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"},{\"name\":\"absent\",\"state\":\"missing\",\"version\":null}]}",
+    "valid": true
+  },
+  {
+    "name": "wrong_id",
+    "kind": "request",
+    "input": "{\"id\":\"bad\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[]}",
+    "valid": false
+  },
+  {
+    "name": "wrong_protocol",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1.0,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[]}",
+    "valid": false
+  },
+  {
+    "name": "unknown_field",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[],\"bad\":1}",
+    "valid": false
+  },
+  {
+    "name": "empty_observation",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[]}",
+    "valid": false
+  },
+  {
+    "name": "missing_nullable",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\"},\"packages\":[]}",
+    "valid": false
+  },
+  {
+    "name": "duplicate_nested",
+    "kind": "request",
+    "input": "{\"id\": \"report\", \"protocol\": 1, \"schema\": \"read_report\", \"inventory\": null, \"os_release\": {\"id\": \"altlinux\", \"id\": \"altlinux\", \"version_id\": null}, \"packages\": []}",
+    "valid": false
+  },
+  {
+    "name": "repeated_package",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":{\"architecture\":\"x86_64\",\"logical_cpus\":2,\"ram_bytes\":1073741824,\"root_total_bytes\":1000,\"root_available_bytes\":500},\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[{\"name\":\"bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"},{\"name\":\"absent\",\"state\":\"missing\",\"version\":null},{\"name\":\"bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"}]}",
+    "valid": false
+  },
+  {
+    "name": "invalid_capacity",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":{\"architecture\":\"x86_64\",\"logical_cpus\":2,\"ram_bytes\":1073741824,\"root_total_bytes\":1000,\"root_available_bytes\":2000},\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[{\"name\":\"bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"},{\"name\":\"absent\",\"state\":\"missing\",\"version\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "invalid_name",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":{\"architecture\":\"x86_64\",\"logical_cpus\":2,\"ram_bytes\":1073741824,\"root_total_bytes\":1000,\"root_available_bytes\":500},\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[{\"name\":\"../bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"},{\"name\":\"absent\",\"state\":\"missing\",\"version\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "contradicted_missing",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":{\"architecture\":\"x86_64\",\"logical_cpus\":2,\"ram_bytes\":1073741824,\"root_total_bytes\":1000,\"root_available_bytes\":500},\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[{\"name\":\"bash\",\"state\":\"installed\",\"version\":\"5.2.37-alt1\"},{\"name\":\"absent\",\"state\":\"missing\",\"version\":\"1\"}]}",
+    "valid": false
+  },
+  {
+    "name": "report",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":2}],\"labels\":[]}",
+    "valid": true
+  },
+  {
+    "name": "bad_status",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"done\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":2}],\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "empty_summary",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"\",\"metrics\":[{\"name\":\"packages\",\"value\":2}],\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "bad_summary",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"a\\n\",\"metrics\":[{\"name\":\"packages\",\"value\":2}],\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "null_metrics",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":null,\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "bool_metric",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":true}],\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "overflow_metric",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":9223372036854775808}],\"labels\":[]}",
+    "valid": false
+  },
+  {
+    "name": "duplicate_field_name",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":2}],\"labels\":[{\"name\":\"packages\",\"value\":\"x\"}]}",
+    "valid": false
+  },
+  {
+    "name": "missing_labels",
+    "kind": "response",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"status\":\"ok\",\"summary\":\"Готово\",\"metrics\":[{\"name\":\"packages\",\"value\":2}]}",
+    "valid": false
+  },
+  {
+    "name": "duplicate_metric_value",
+    "kind": "response",
+    "input": "{\"id\": \"report\", \"protocol\": 1, \"schema\": \"read_report\", \"status\": \"ok\", \"summary\": \"\\u0413\\u043e\\u0442\\u043e\\u0432\\u043e\", \"metrics\": [{\"name\": \"packages\", \"value\": 2, \"value\": 2}], \"labels\": []}",
+    "valid": false
+  }
+]

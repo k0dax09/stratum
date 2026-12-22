@@ -1,5 +1,6 @@
 //! A server-controlled catalog. No network lookups or arbitrary client paths.
 use crate::module_bundle::{self, Release, SignedRelease, MAX_ARTIFACT};
+use crate::publisher_trust::TrustStore;
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,8 +15,7 @@ struct Entry {
     executable: PathBuf,
 }
 pub(crate) struct Catalog {
-    publisher: String,
-    key: [u8; 32],
+    trust: TrustStore,
     entries: BTreeMap<(String, String), Entry>,
 }
 
@@ -52,15 +52,16 @@ pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static s
     Ok(bytes)
 }
 impl Catalog {
+    #[cfg(test)]
     pub(crate) fn open(
         root: &Path,
         publisher: String,
         key: [u8; 32],
     ) -> Result<Self, &'static str> {
+        Self::open_with_trust(root, TrustStore::single(publisher, key)?)
+    }
+    pub(crate) fn open_with_trust(root: &Path, trust: TrustStore) -> Result<Self, &'static str> {
         real_directory(root)?;
-        if !module_bundle::valid_id(&publisher) || key == [0; 32] {
-            return Err("invalid catalog publisher configuration");
-        }
         let mut entries = BTreeMap::new();
         let mut directories = 0;
         for id_entry in fs::read_dir(root).map_err(|_| "catalog unavailable")? {
@@ -93,6 +94,7 @@ impl Catalog {
                 }
                 let executable = directory.join("module");
                 let bytes = safe_read(&executable, MAX_ARTIFACT)?;
+                let (publisher, key) = trust.select(&id, Some(&signed.release.publisher))?;
                 module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
                 if entries
                     .insert((id.clone(), version), Entry { signed, executable })
@@ -102,11 +104,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(Self {
-            publisher,
-            key,
-            entries,
-        })
+        Ok(Self { trust, entries })
     }
     pub(crate) fn list(&self) -> Vec<Release> {
         self.entries
@@ -134,7 +132,10 @@ impl Catalog {
                 .ok_or("invalid catalog directory")?,
         )?;
         let artifact = safe_read(&entry.executable, MAX_ARTIFACT)?;
-        module_bundle::verify_bundle(signed, &self.publisher, &self.key, &artifact)?;
+        let (publisher, key) = self
+            .trust
+            .select(&signed.release.id, Some(&signed.release.publisher))?;
+        module_bundle::verify_bundle(signed, &publisher, &key, &artifact)?;
         Ok(artifact)
     }
 }

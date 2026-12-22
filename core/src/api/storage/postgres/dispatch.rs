@@ -140,6 +140,7 @@ pub(super) async fn dispatch_locked(
                 if !crate::api::module_install::compatible(
                     detail.as_deref(),
                     &release.release.platform,
+                    &release.release.schema,
                 ) {
                     return Err(DispatchError::Conflict(
                         "module installation requires compatible agent inventory",
@@ -156,7 +157,10 @@ pub(super) async fn dispatch_locked(
         ) {
             let platform = match &input.action {
                 Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
-                    Some(release.release.platform.as_str())
+                    Some((
+                        release.release.platform.as_str(),
+                        release.release.schema.as_str(),
+                    ))
                 }
                 _ => None,
             };

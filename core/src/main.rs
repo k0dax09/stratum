@@ -14,10 +14,12 @@ mod migration;
 #[path = "migration/command.rs"]
 mod migration_command;
 mod module_bundle;
+mod module_capabilities;
 mod module_catalog;
 mod module_runtime;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
+mod publisher_trust;
 mod recovery_proof;
 mod script_catalog;
 mod script_contract;
