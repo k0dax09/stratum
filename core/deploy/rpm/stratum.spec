@@ -2,7 +2,7 @@ Name: stratum
 Version: 0.1.0
 Release: %{?stratum_release}%{!?stratum_release:alt1}
 Summary: Stratum Linux infrastructure administration prototype
-License: AGPL-3.0-only
+License: AGPL-3.0-only AND Apache-2.0 AND CC-BY-SA-4.0
 Group: System/Servers
 URL: https://github.com/k0dax09/stratum
 Source0: stratum-linux-x86_64.tar.gz
@@ -45,7 +45,7 @@ install -m 0644 postgres/*.sql %{buildroot}%{_datadir}/stratum/postgres/
 install -m 0755 postgres/bootstrap-alt.sh %{buildroot}%{_datadir}/stratum/postgres/
 
 %files
-%doc LICENSE README.md
+%doc LICENSE LICENSE-SDK-APACHE-2.0 LICENSE-DOCS-CC-BY-SA-4.0 LICENSES.md README.md
 %{_bindir}/stratum-core
 %{_bindir}/stratumctl
 %{_sbindir}/stratum-prepare
