@@ -36,7 +36,17 @@ if [[ $role == server ]];then
   probe=/opt/module-catalog/probe/1.0.0;install -d -m0755 "$probe"
   install -m0644 /opt/module-rust "$probe/module";install -m0644 /opt/module-rust.json "$probe/release.json"
   probe_sha=$(jq -er '.release.sha256' /opt/module-rust.json)
-  printf '%s\n' 'STRATUM_CORE_MODULE_CATALOG_DIR=/opt/module-catalog' 'STRATUM_CORE_MODULE_PUBLISHER=stratum-lab' "STRATUM_CORE_MODULE_PUBLISHER_KEY=$publisher" >>/etc/stratum/server.env
+  catalog_count=3
+  if [[ -f /opt/report-v1 ]];then
+    for v in 1 2 3;do dir=/opt/module-catalog/health-report/$v.0.0;install -d -m0755 "$dir";install -m0644 "/opt/report-v$v" "$dir/module";install -m0644 "/opt/report-v$v.json" "$dir/release.json";done
+    catalog_count=6
+  fi
+  printf '%s\n' 'STRATUM_CORE_MODULE_CATALOG_DIR=/opt/module-catalog' >>/etc/stratum/server.env
+  if [[ -f /opt/module-publishers.json ]];then
+    printf '%s\n' 'STRATUM_CORE_MODULE_TRUST_FILE=/opt/module-publishers.json' >>/etc/stratum/server.env
+  else
+    printf '%s\n' 'STRATUM_CORE_MODULE_PUBLISHER=stratum-lab' "STRATUM_CORE_MODULE_PUBLISHER_KEY=$publisher" >>/etc/stratum/server.env
+  fi
   systemctl start stratum-server
   admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env);export STRATUM_CORE_TOKEN="$admin"
   api(){ printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -fsS --max-time 4 -H @- "$STRATUM_CORE_URL$1" "${@:2}"; }
@@ -48,7 +58,7 @@ if [[ $role == server ]];then
     jq -R --arg id "module-$name" '{id:$id,group:"module-lab",token:.}' "/opt/module-$name.key" > "$tmp/register.json"
     api /v1/devices -H 'Content-Type: application/json' --data-binary @"$tmp/register.json" >/dev/null
   done
-  stratumctl modules|jq -e --arg sha "$digest" '.items|length==3 and any(.[];.id=="package-assess" and .version=="1.0.0" and .sha256==$sha)' >/dev/null
+  stratumctl modules|jq -e --arg sha "$digest" --argjson count "$catalog_count" '.items|length==$count and any(.[];.id=="package-assess" and .version=="1.0.0" and .sha256==$sha)' >/dev/null
   if stratumctl module-install module-lab too-early package-assess 1.0.0 "$digest" >"$tmp/too-early" 2>&1;then exit 1;fi
   stratumctl inventory module-lab caps >/dev/null
   ready=0;for _ in {1..180};do
@@ -121,21 +131,40 @@ if [[ $role == server ]];then
   stratumctl module-results module-lab "$restored_status"|jq -e --arg sha "$digest" 'any(.[];.device=="module-test" and (.detail|fromjson|.state=="installed" and .release.release.sha256==$sha))' >/dev/null
   echo 'PASS: module status reported removed and restored state'
   echo 'PASS: module removal denied execution until explicit restoration'
+  if [[ -f /opt/report-v1 ]];then
+    report1=$(jq -er '.release.sha256' /opt/report-v1.json);report2=$(jq -er '.release.sha256' /opt/report-v2.json);report3=$(jq -er '.release.sha256' /opt/report-v3.json)
+    installed=$(stratumctl module-install module-lab report-install health-report 1.0.0 "$report1"|batch_of);wait_batch "$installed" applied failed
+    denied=$(stratumctl module-report module-lab report-denied health-report 1.0.0 "$report1" --os-release|batch_of);wait_batch "$denied" failed failed
+    stratumctl module-results module-lab "$denied"|jq -e 'any(.[];.device=="module-test" and .detail=="module requested a capability outside the local policy")' >/dev/null
+    check_report(){
+      local version=$1 sha=$2 batch
+      batch=$(stratumctl module-report module-lab "report-${version//./-}" health-report "$version" "$sha" --inventory --package bash|batch_of);wait_batch "$batch" applied failed
+      stratumctl module-results module-lab "$batch"|jq -e --arg sha "$sha" 'any(.[];.device=="module-test" and (.detail|fromjson|.current.sha256==$sha and .result.report.status=="ok" and (.result.report.metrics|any(.[];.name=="packages_installed" and .value==1)) and (.result.report.metrics|any(.[];.name=="logical_cpus" and .value==1))))' >/dev/null
+    }
+    check_report 1.0.0 "$report1"
+    updated=$(stratumctl module-update module-lab report-go health-report 1.0.0 "$report1" 2.0.0 "$report2"|batch_of);wait_batch "$updated" applied failed
+    check_report 2.0.0 "$report2"
+    updated=$(stratumctl module-update module-lab report-rust health-report 2.0.0 "$report2" 3.0.0 "$report3"|batch_of);wait_batch "$updated" applied failed
+    check_report 3.0.0 "$report3"
+    echo 'PASS: Python, Go and Rust read-report modules received only explicitly permitted observations'
+  fi
   sleep 3;systemctl stop stratum-server
 else
   before=$(rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n'|sort|sha256sum)
   ! systemctl is-active --quiet stratum-package-helper-experiment.socket
   sed -i '/^STRATUM_CORE_AGENT_TOKEN=/d;/^STRATUM_CORE_PACKAGE_\(INSTALL\|UPDATE\)_/d;/^STRATUM_MODULE_DIR=/d;/^STRATUM_TRUSTED_MODULES=/d;/^STRATUM_CORE_PACKAGE_GRANT=/d;/^STRATUM_CORE_INVENTORY_GRANT=/d' /etc/stratum/agent.env
   install -d -o stratum-agent -g stratum-agent -m0700 /var/lib/stratum-agent /var/lib/stratum-agent/modules
-  printf '%s\n' "STRATUM_CORE_AGENT_TOKEN=$(cat /opt/module-agent.key)" 'STRATUM_CORE_INVENTORY_GRANT=inventory.read' 'STRATUM_CORE_PACKAGE_GRANT=package.read' 'STRATUM_MANAGED_MODULE_DIR=/var/lib/stratum-agent/modules' 'STRATUM_CORE_MODULE_INSTALL_ALLOWLIST=package-assess,probe' 'STRATUM_MODULE_PUBLISHER=stratum-lab' "STRATUM_MODULE_PUBLISHER_KEY=$publisher" >> /etc/stratum/agent.env
+  printf '%s\n' "STRATUM_CORE_AGENT_TOKEN=$(cat /opt/module-agent.key)" 'STRATUM_CORE_INVENTORY_GRANT=inventory.read' 'STRATUM_CORE_PACKAGE_GRANT=package.read' 'STRATUM_MANAGED_MODULE_DIR=/var/lib/stratum-agent/modules' 'STRATUM_CORE_MODULE_INSTALL_ALLOWLIST=package-assess,probe,health-report' >> /etc/stratum/agent.env
+  if [[ -f /opt/module-publishers.json ]];then printf '%s\n' 'STRATUM_MODULE_TRUST_FILE=/opt/module-publishers.json' >>/etc/stratum/agent.env;else printf '%s\n' 'STRATUM_MODULE_PUBLISHER=stratum-lab' "STRATUM_MODULE_PUBLISHER_KEY=$publisher" >>/etc/stratum/agent.env;fi
   if [[ -f /opt/module-runtimes.tar ]];then
     install -d -m0755 /opt/stratum/runtimes
     tar --no-same-owner -xf /opt/module-runtimes.tar -C /opt/stratum/runtimes
     chmod -R go-w /opt/stratum/runtimes
     printf '%s\n' 'STRATUM_MODULE_RUNTIME_ROOT=/opt/stratum/runtimes' >> /etc/stratum/agent.env
   fi
+  if [[ -f /opt/module-capabilities.json ]];then printf '%s\n' 'STRATUM_MODULE_CAPABILITY_FILE=/opt/module-capabilities.json' >>/etc/stratum/agent.env;fi
   if [[ $role == test ]];then
-    printf '%s\n' 'STRATUM_CORE_MODULE_INSTALL_GRANT=module.install' 'STRATUM_TRUSTED_MODULES=package-assess,probe' 'STRATUM_CORE_MODULE_UPDATE_GRANT=module.update' 'STRATUM_CORE_MODULE_UPDATE_ALLOWLIST=package-assess' 'STRATUM_CORE_MODULE_REMOVE_GRANT=module.remove' 'STRATUM_CORE_MODULE_REMOVE_ALLOWLIST=package-assess' 'STRATUM_CORE_MODULE_READ_GRANT=module.read' 'STRATUM_CORE_MODULE_READ_ALLOWLIST=package-assess,probe' 'STRATUM_CORE_MODULE_RUN_GRANT=module.run' 'STRATUM_CORE_MODULE_RUN_ALLOWLIST=package-assess,probe' >>/etc/stratum/agent.env
+    printf '%s\n' 'STRATUM_CORE_MODULE_INSTALL_GRANT=module.install' 'STRATUM_TRUSTED_MODULES=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_UPDATE_GRANT=module.update' 'STRATUM_CORE_MODULE_UPDATE_ALLOWLIST=package-assess,health-report' 'STRATUM_CORE_MODULE_REMOVE_GRANT=module.remove' 'STRATUM_CORE_MODULE_REMOVE_ALLOWLIST=package-assess' 'STRATUM_CORE_MODULE_READ_GRANT=module.read' 'STRATUM_CORE_MODULE_READ_ALLOWLIST=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_RUN_GRANT=module.run' 'STRATUM_CORE_MODULE_RUN_ALLOWLIST=package-assess,probe,health-report' >>/etc/stratum/agent.env
   fi
   chmod 0600 /etc/stratum/agent.env
   [[ ! -e /var/lib/stratum-agent/modules/package-assess && ! -e /opt/module-artifact ]]

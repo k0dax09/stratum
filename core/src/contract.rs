@@ -126,6 +126,16 @@ impl Action {
         }
     }
 
+    pub fn requires_read_report(&self) -> bool {
+        match self {
+            Self::ModuleInstall { release }
+            | Self::ModuleReplace { release, .. }
+            | Self::ModuleInvoke { release, .. } => {
+                release.release.schema == stratum_module_sdk::read_report::SCHEMA
+            }
+            _ => false,
+        }
+    }
     pub fn validate(&self) -> bool {
         match self {
             Self::ModuleInstall { release } => crate::module_bundle::valid_signed_shape(release),

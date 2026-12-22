@@ -14,7 +14,7 @@ fn encode(value: Value) -> Result<String, &'static str> {
     Ok(detail)
 }
 
-pub fn inventory() -> Result<String, &'static str> {
+fn inventory_summary() -> Result<Value, &'static str> {
     let os = read_text("/etc/os-release", 16384).map_err(|_| "cannot read os-release")?;
     let os_id = os_field(&os, "ID").ok_or("os-release lacks a valid ID")?;
     let memory = read_text("/proc/meminfo", 32768).map_err(|_| "cannot read memory information")?;
@@ -70,6 +70,7 @@ pub fn inventory() -> Result<String, &'static str> {
         "module_install_protocol": if cfg!(all(target_os="linux",target_arch="x86_64")) { 1 } else { 0 },
         "module_install_platforms": crate::module_runtime::available(),
         "module_lifecycle_protocol":1,
+        "module_read_report_protocol":1,
         "script_run_protocol": 1,
         "script_engines": crate::module_runtime::script_engines(),
         "cpu_model": cpu_model,
@@ -78,7 +79,31 @@ pub fn inventory() -> Result<String, &'static str> {
         "root_total_bytes": size(fields.next())?,
         "root_available_bytes": size(fields.next())?,
     });
-    extend_hardware(summary, std::path::Path::new("/sys"))
+    Ok(summary)
+}
+pub fn inventory() -> Result<String, &'static str> {
+    extend_hardware(inventory_summary()?, std::path::Path::new("/sys"))
+}
+pub(crate) fn report_inventory() -> Result<stratum_module_sdk::read_report::Inventory, &'static str>
+{
+    let summary = inventory_summary()?;
+    let number = |name: &str| {
+        summary
+            .get(name)
+            .and_then(Value::as_u64)
+            .ok_or("missing inventory value")
+    };
+    Ok(stratum_module_sdk::read_report::Inventory {
+        architecture: summary
+            .get("architecture")
+            .and_then(Value::as_str)
+            .ok_or("missing architecture")?
+            .to_owned(),
+        logical_cpus: u32::try_from(number("logical_cpus")?).map_err(|_| "invalid CPU count")?,
+        ram_bytes: number("ram_bytes")?,
+        root_total_bytes: number("root_total_bytes")?,
+        root_available_bytes: number("root_available_bytes")?,
+    })
 }
 
 fn extend_hardware(mut summary: Value, sys: &std::path::Path) -> Result<String, &'static str> {

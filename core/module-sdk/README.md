@@ -137,6 +137,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_pack_release test_script_s
 Протокольная совместимость не заменяет интеграционные тесты изоляции,
 установки и исполнения на целевой ОС.
 
+## Read-only отчёты (`read_report`)
+
+Модуль может получать явно запрошенные и разрешённые сведения без доступа к хосту. Автор описывает `permissions` в TOML; пример `examples/manifests/health-report.toml` объявляет три допустимых read-only возможности. Новые помощники SDK: Rust `read_report::{Request, Report}`, Python `read_report_request`, `write_report`, Go `ReadReportRequest`, `NewReport`/`Report.Write`. Примеры: `examples/read_report.rs`, `examples/scripts/read-report.py`, `go/cmd/read-report/main.go`. Общие проверочные сообщения находятся в `conformance/read-report-vectors.json`. Пакет `read_report` не относится к Bash/Lua сценариям. Никакая подписанная возможность не выдаёт локальные права автоматически.
+
 ## Лицензия SDK
 
 SDK, его протоколы, проверочные векторы, вспомогательные сборщики и примеры в этой директории лицензированы под [Apache-2.0](LICENSE). Сторонние авторы могут выбирать лицензию собственных независимых модулей. Ядро и официальные встроенные модули Stratum сохраняют AGPL-3.0-only; точные границы — в [LICENSES.md](../../LICENSES.md).

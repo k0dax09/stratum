@@ -176,42 +176,50 @@ impl App {
             _ => Err("STRATUM_CORE_BACKEND must be sqlite or postgres".into()),
         }?;
         let root = std::env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR");
-        let publisher = std::env::var("STRATUM_CORE_MODULE_PUBLISHER").ok();
-        let key = std::env::var("STRATUM_CORE_MODULE_PUBLISHER_KEY").ok();
-        match (root, publisher, key) {
-            (None, None, None) => {}
-            (Some(root), Some(publisher), Some(key)) if tls => {
-                let key = crate::module_bundle::decode_hex::<32>(&key)
-                    .ok_or("invalid module catalog publisher key")?;
-                let catalog = crate::module_catalog::Catalog::open(
+        let trust = crate::publisher_trust::TrustStore::configured(
+            "STRATUM_CORE_MODULE_TRUST_FILE",
+            "STRATUM_CORE_MODULE_PUBLISHER",
+            "STRATUM_CORE_MODULE_PUBLISHER_KEY",
+        )?;
+        match (root, trust) {
+            (None, None) => {}
+            (Some(root), Some(trust)) if tls => {
+                let catalog = crate::module_catalog::Catalog::open_with_trust(
                     std::path::Path::new(&root),
-                    publisher,
-                    key,
+                    trust,
                 )?;
                 Arc::get_mut(&mut app.0)
                     .ok_or("module catalog must be configured before serving")?
                     .modules = Some(catalog);
             }
-            _ => return Err("module catalog needs directory, publisher, key and HTTPS".into()),
+            _ => {
+                return Err(
+                    "module catalog needs directory, explicit publisher trust and HTTPS".into(),
+                )
+            }
         }
         let root = std::env::var_os("STRATUM_CORE_SCRIPT_CATALOG_DIR");
-        let publisher = std::env::var("STRATUM_CORE_SCRIPT_PUBLISHER").ok();
-        let key = std::env::var("STRATUM_CORE_SCRIPT_PUBLISHER_KEY").ok();
-        match (root, publisher, key) {
-            (None, None, None) => {}
-            (Some(root), Some(publisher), Some(key)) if tls => {
-                let key = crate::module_bundle::decode_hex::<32>(&key)
-                    .ok_or("invalid script publisher key")?;
-                let catalog = crate::script_catalog::Catalog::open(
+        let trust = crate::publisher_trust::TrustStore::configured(
+            "STRATUM_CORE_SCRIPT_TRUST_FILE",
+            "STRATUM_CORE_SCRIPT_PUBLISHER",
+            "STRATUM_CORE_SCRIPT_PUBLISHER_KEY",
+        )?;
+        match (root, trust) {
+            (None, None) => {}
+            (Some(root), Some(trust)) if tls => {
+                let catalog = crate::script_catalog::Catalog::open_with_trust(
                     std::path::Path::new(&root),
-                    publisher,
-                    key,
+                    trust,
                 )?;
                 Arc::get_mut(&mut app.0)
                     .ok_or("script catalog must be configured before serving")?
                     .scripts = Some(catalog);
             }
-            _ => return Err("script catalog needs directory, publisher, key and HTTPS".into()),
+            _ => {
+                return Err(
+                    "script catalog needs directory, explicit publisher trust and HTTPS".into(),
+                )
+            }
         }
         Ok(app)
     }
@@ -840,7 +848,11 @@ fn dispatch_locked(
             for id in expected.ok_or_else(|| ApiError::bad("module install requires roster"))? {
                 let detail = storage::device_card(tx, id, &input.group)?
                     .and_then(|card| card.inventory_detail);
-                if !module_install::compatible(detail.as_deref(), &release.release.platform) {
+                if !module_install::compatible(
+                    detail.as_deref(),
+                    &release.release.platform,
+                    &release.release.schema,
+                ) {
                     return Err(ApiError::conflict(
                         "module installation requires compatible agent inventory",
                     ));
@@ -856,7 +868,10 @@ fn dispatch_locked(
         ) {
             let platform = match &input.action {
                 Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
-                    Some(release.release.platform.as_str())
+                    Some((
+                        release.release.platform.as_str(),
+                        release.release.schema.as_str(),
+                    ))
                 }
                 _ => None,
             };
@@ -1124,6 +1139,9 @@ async fn claim(
     let capable = headers
         .get("x-stratum-module-install")
         .is_some_and(|v| v == "1");
+    let report_capable = headers
+        .get("x-stratum-module-read-report")
+        .is_some_and(|v| v == "1");
     let lifecycle_capable = headers
         .get("x-stratum-module-lifecycle")
         .is_some_and(|v| v == "1");
@@ -1147,6 +1165,7 @@ async fn claim(
                 capable,
                 script_capable,
                 lifecycle_capable,
+                report_capable,
             )
             .await?
             {
@@ -1157,7 +1176,14 @@ async fn claim(
     }
     let mut db = app.db()?;
     Ok(
-        match storage::claim_task(&mut db, agent, capable, script_capable, lifecycle_capable)? {
+        match storage::claim_task(
+            &mut db,
+            agent,
+            capable,
+            script_capable,
+            lifecycle_capable,
+            report_capable,
+        )? {
             Some(assignment) => Json(assignment).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
         },

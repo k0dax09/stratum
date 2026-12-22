@@ -124,6 +124,7 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         )
         .header("x-stratum-script-run", "1")
         .header("x-stratum-module-lifecycle", "1")
+        .header("x-stratum-module-read-report", "1")
         .bearer_auth(token)
         .send()?;
     let response = response.error_for_status()?;
@@ -503,12 +504,8 @@ fn install_module(
     {
         return Err("module installation requires supported Linux and pinned HTTPS");
     }
-    let publisher =
-        std::env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
-    let key = std::env::var("STRATUM_MODULE_PUBLISHER_KEY")
-        .ok()
-        .and_then(|key| module_bundle::decode_hex::<32>(&key))
-        .ok_or("module publisher key not configured")?;
+    let (publisher, key) =
+        crate::publisher_trust::module_agent(&signed.release.id, Some(&signed.release.publisher))?;
     module_bundle::verify_release(signed, &publisher, &key)?;
     let runtime = module_bundle::RuntimeKind::from_platform(&signed.release.platform)
         .ok_or("unsupported module runtime")?;
@@ -580,12 +577,7 @@ fn lifecycle_config(
     let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
         .map(std::path::PathBuf::from)
         .ok_or("managed module root not configured")?;
-    let publisher =
-        std::env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
-    let key = std::env::var("STRATUM_MODULE_PUBLISHER_KEY")
-        .ok()
-        .and_then(|k| crate::module_bundle::decode_hex::<32>(&k))
-        .ok_or("module publisher key not configured")?;
+    let (publisher, key) = crate::publisher_trust::module_agent(id, None)?;
     Ok((root, publisher, key))
 }
 fn replace_module(

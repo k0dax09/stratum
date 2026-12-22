@@ -80,12 +80,7 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<TrustedExecutable>
             .any(|entry| entry == id)
     {
         let root = managed_root.ok_or("managed module root not configured")?;
-        let publisher =
-            env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
-        let key = env::var("STRATUM_MODULE_PUBLISHER_KEY")
-            .ok()
-            .and_then(|key| crate::module_bundle::decode_hex::<32>(&key))
-            .ok_or("module publisher key not configured")?;
+        let (publisher, key) = crate::publisher_trust::module_agent(id, None)?;
         let verified =
             crate::module_bundle::verify_installed_release(&root, id, schema, &publisher, &key)?;
         let kind = crate::module_bundle::RuntimeKind::from_platform(&verified.release.platform)
@@ -228,6 +223,70 @@ pub(crate) fn invoke_managed(
         .ok_or("unsupported module runtime")?;
     let mut bytes = Vec::new();
     let result = match input {
+        InvokeInput::ReadReport {
+            inventory,
+            os_release,
+            packages,
+        } => {
+            use stratum_module_sdk::read_report as report;
+            crate::module_capabilities::authorize(
+                &release.release.id,
+                &input.requested_capabilities(),
+            )?;
+            let inv = if *inventory {
+                Some(crate::inventory::report_inventory()?)
+            } else {
+                None
+            };
+            let os = if *os_release {
+                let source = crate::host::read_text("/etc/os-release", 16384)
+                    .map_err(|_| "cannot read os-release")?;
+                Some(report::OsRelease {
+                    id: crate::host::os_field(&source, "ID")
+                        .ok_or("os-release lacks ID")?
+                        .to_owned(),
+                    version_id: crate::host::os_field(&source, "VERSION_ID").map(str::to_owned),
+                })
+            } else {
+                None
+            };
+            let mut observed = Vec::new();
+            for name in packages {
+                let (state, version) = match crate::alt_packages::package_check(name) {
+                    Ok(p) => match p.version {
+                        Some(v)
+                            if PackageRequest::new(
+                                name,
+                                "1",
+                                PackageObservation::Installed(v.clone()),
+                            )
+                            .is_ok() =>
+                        {
+                            (report::PackageState::Installed, Some(v))
+                        }
+                        Some(_) => (report::PackageState::QueryError, None),
+                        None => (report::PackageState::Missing, None),
+                    },
+                    Err(_) => (report::PackageState::QueryError, None),
+                };
+                observed.push(report::Package {
+                    name: name.clone(),
+                    state,
+                    version,
+                });
+            }
+            let request = report::Request::new(&release.release.id, inv, os, observed)
+                .map_err(|_| "invalid report observation")?;
+            request
+                .write(&mut bytes)
+                .map_err(|_| "report observation too large")?;
+            let reply = report::Report::read(
+                run_sandbox_kind(&verified.path, kind, &bytes)?.as_slice(),
+                &release.release.id,
+            )
+            .map_err(|_| "invalid module report")?;
+            InvokeResult::ReadReport { report: reply }
+        }
         InvokeInput::Ping {} => {
             let request = Envelope::ping(&release.release.id);
             request
