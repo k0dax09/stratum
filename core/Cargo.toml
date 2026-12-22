@@ -9,6 +9,10 @@ members = ["module-sdk", "modules/os-release"]
 default-members = ["."]
 resolver = "2"
 
+[features]
+# Enables explicit local PostgreSQL server and offline migration options.
+postgres-storage = ["dep:tokio-postgres"]
+
 [dependencies]
 axum = "0.8"
 hyper = { version = "1", features = ["http1", "server"] }
@@ -22,6 +26,7 @@ serde_json = "1"
 stratum-module-sdk = { path = "module-sdk" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tokio-rustls = "0.24"
+tokio-postgres = { version = "=0.7.19", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

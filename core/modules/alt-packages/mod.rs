@@ -42,8 +42,9 @@ fn installed_version(
                     && stderr.trim_end() == format!("error: package '{package}' was not found")
             }
             Manager::Rpm => {
-                stderr.is_empty()
-                    && stdout.trim_end() == format!("package {package} is not installed")
+                let missing = format!("package {package} is not installed");
+                (stderr.is_empty() && stdout.trim_end() == missing)
+                    || (stdout.is_empty() && stderr.trim_end() == missing)
             }
         };
     if absent {
@@ -102,6 +103,23 @@ pub(crate) fn package_check(package: &str) -> Result<PackageReport, &'static str
     }
     let os = read_text("/etc/os-release", 16384).map_err(|_| "cannot read os-release")?;
     let backend = manager(&os).ok_or("package queries require ALT Linux or Arch Linux")?;
+    query_package(backend, package)
+}
+
+pub(crate) fn package_check_alt(
+    package: &str,
+) -> Result<Result<PackageReport, &'static str>, &'static str> {
+    if !valid_package_name(package) {
+        return Err("invalid package name");
+    }
+    let os = read_text("/etc/os-release", 16384).map_err(|_| "cannot read os-release")?;
+    if manager(&os) != Some(Manager::Rpm) {
+        return Err("package assessment requires ALT Linux");
+    }
+    Ok(query_package(Manager::Rpm, package))
+}
+
+fn query_package(backend: Manager, package: &str) -> Result<PackageReport, &'static str> {
     let output = match backend {
         Manager::Pacman => system_command("/usr/bin/pacman", &["-Q", "--", package]),
         Manager::Rpm => system_command(
@@ -247,6 +265,27 @@ mod tests {
         for name in ["", "--help", "../../bash", "bash\nsh", "bash*"] {
             assert!(!valid_package_name(name));
         }
+    }
+
+    #[test]
+    fn alt_p11_formatted_query_reports_missing_on_stderr() {
+        let missing = "package demo is not installed\n";
+        assert_eq!(
+            installed_version(Manager::Rpm, "demo", Some(1), "", missing),
+            Ok(None)
+        );
+        assert!(installed_version(
+            Manager::Rpm,
+            "demo",
+            Some(1),
+            "",
+            &format!("error: cannot open Packages database\n{missing}")
+        )
+        .is_err());
+        assert!(
+            installed_version(Manager::Rpm, "demo", Some(1), "unexpected output", missing).is_err()
+        );
+        assert!(installed_version(Manager::Rpm, "demo", Some(2), "", missing).is_err());
     }
 
     #[test]

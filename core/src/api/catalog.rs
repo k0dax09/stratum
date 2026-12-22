@@ -10,7 +10,7 @@ use super::{event, require_group, Actor, ApiError, App, GroupQuery};
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PackageCatalog {
-    packages: Vec<String>,
+    pub(super) packages: Vec<String>,
 }
 
 pub(super) fn read(db: &Connection, group: &str) -> Result<Vec<String>, ApiError> {
@@ -26,11 +26,31 @@ pub(super) async fn list(
     Query(scope): Query<GroupQuery>,
 ) -> Result<Json<PackageCatalog>, ApiError> {
     actor.operator_group(&scope.group, false)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return Ok(Json(
+            super::storage::postgres::list_catalog(&db, &scope.group).await?,
+        ));
+    }
     let db = app.db()?;
     require_group(&db, &scope.group)?;
     Ok(Json(PackageCatalog {
         packages: read(&db, &scope.group)?,
     }))
+}
+
+pub(super) fn normalize(catalog: &mut PackageCatalog) -> Result<(), &'static str> {
+    if catalog.packages.len() > MAX_PACKAGES
+        || !catalog.packages.iter().all(|name| valid_package(name))
+    {
+        return Err("expected up to 8 valid package names");
+    }
+    catalog.packages.sort_unstable();
+    if catalog.packages.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err("duplicate package name");
+    }
+
+    Ok(())
 }
 
 pub(super) async fn replace(
@@ -40,16 +60,20 @@ pub(super) async fn replace(
     Json(mut catalog): Json<PackageCatalog>,
 ) -> Result<Json<PackageCatalog>, ApiError> {
     actor.operator_group(&scope.group, true)?;
-    if catalog.packages.len() > MAX_PACKAGES
-        || !catalog.packages.iter().all(|name| valid_package(name))
-    {
-        return Err(ApiError::bad("expected up to 8 valid package names"));
-    }
-    catalog.packages.sort_unstable();
-    if catalog.packages.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(ApiError::bad("duplicate package name"));
-    }
+    normalize(&mut catalog).map_err(ApiError::bad)?;
 
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        return Ok(Json(
+            super::storage::postgres::replace_catalog(
+                &mut db,
+                actor.pg_writer()?,
+                &scope.group,
+                catalog,
+            )
+            .await?,
+        ));
+    }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_group(&tx, &scope.group)?;

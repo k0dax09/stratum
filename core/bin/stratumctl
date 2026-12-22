@@ -22,7 +22,8 @@ Stratum. Управление группами компьютеров
   package-results ГРУППА [ПОСЛЕ_ID] Показать версии и ошибки по устройствам
   packages-install ГРУППА ID_ЗАПРОСА  Установить недостающие пакеты (ALT)
   label ГРУППА ID_ЗАПРОСА МЕТКА    Сохранить тестовую метку на компьютерах
-  module-check                     Проверить os_release на этом компьютере
+  module-check [ID]                Проверить локальный модуль (без ID — os_release)
+  module-package-assess ID ПАКЕТ ВЕРСИЯ  Локальная проверка точной RPM-версии на ALT
   --help                           Показать справку
 
 Примеры
@@ -38,7 +39,8 @@ Stratum. Управление группами компьютеров
 На стороне оператора задайте STRATUM_CORE_URL и STRATUM_CORE_TOKEN.
 Для собственного центра сертификации задайте STRATUM_CORE_CA_CERT.
 Для enroll задайте HTTPS-адрес, STRATUM_CORE_CA_CERT и STRATUM_CORE_AGENT_DB.
-Для module-check задайте STRATUM_CORE_OS_RELEASE_MODULE_DIR
+Для module-check ID задайте STRATUM_MODULE_DIR и STRATUM_TRUSTED_MODULES (ID через запятую).
+Для module-check без ID задайте STRATUM_CORE_OS_RELEASE_MODULE_DIR
 и STRATUM_CORE_OS_RELEASE_GRANT=os_release.read. Право задаётся явно.
 Для enroll и module-check путь к stratum-core задаётся через STRATUM_CORE_BIN,
 если команда отсутствует в PATH.
@@ -66,7 +68,13 @@ id_pattern='^[a-zA-Z0-9_-]{1,64}$'
 action=$1
 group=${2:-}
 case "$action" in
-  groups|enroll|join|module-check)
+  module-package-assess)
+    [[ $# == 4 && $group =~ $id_pattern && $3 =~ $package_pattern ]] || fail "укажите ID модуля, пакет и точную версию"
+    ;;
+  module-check)
+    [[ $# == 1 || ( $# == 2 && $group =~ $id_pattern ) ]] || fail 'укажите один ID модуля'
+    ;;
+  groups|enroll|join)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
     ;;
   group-create|devices|packages)
@@ -104,11 +112,13 @@ case "$action" in
   *) fail 'неизвестная команда. Список команд выводит stratumctl --help' ;;
 esac
 
-if [[ $action == enroll || $action == join || $action == module-check ]]; then
+if [[ $action == enroll || $action == join || $action == module-check || $action == module-package-assess ]]; then
   bin=${STRATUM_CORE_BIN:-stratum-core}
   command -v -- "$bin" >/dev/null || fail 'укажите путь к stratum-core в STRATUM_CORE_BIN'
   unset STRATUM_CORE_TOKEN STRATUM_CORE_ADMIN_TOKEN STRATUM_CORE_AGENT_TOKEN
+  if [[ $action == module-package-assess ]]; then exec "$bin" "$@"; fi
   if [[ $action == module-check ]]; then
+    if [[ $# == 2 ]]; then exec "$bin" module-check "$2"; fi
     exec "$bin" os-release-check
   fi
   if [[ -t 0 ]]; then
@@ -252,7 +262,7 @@ case "$action" in
                 ($task.detail // "-")]
             end;
         map(select(.action.type == "package_check" or .action.type == "package_list_check"
-          or .action.type == "package_list_install"))
+          or .action.type == "package_list_install" or .action.type == "package_list_install_exact"))
         | if length == 0 then ["Нет пакетных заданий"]
           else (["ЗАДАНИЕ","УСТРОЙСТВО","ДЕЙСТВИЕ","СТАТУС","ПАКЕТ","НАЛИЧИЕ","ВЕРСИЯ / ОШИБКА"],
                 (.[] | result_rows))

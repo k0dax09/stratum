@@ -18,6 +18,7 @@ import uuid
 STAGES = ("test", "pilot", "production")
 IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PACKAGE = re.compile(r"[A-Za-z0-9](?:[-_A-Za-z0-9]{0,126}[A-Za-z0-9])?")
+VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}")
 
 
 def need(condition, message):
@@ -106,7 +107,12 @@ def check_tasks(api, group, ids, action, versions, receipt):
 def step(api, state, save, stage, submit, max_age):
     plan, stages = state["plan"], state["stages"]
     versions = plan["versions"]
-    action = {"type": "package_list_install", "packages": sorted(versions)}
+    if state.get("exact_install") is True:
+        need(all(VERSION.fullmatch(v) for v in versions.values()), "invalid exact version")
+        action = {"type": "package_list_install_exact", "packages": [
+            {"name": name, "version": versions[name]} for name in sorted(versions)]}
+    else:
+        action = {"type": "package_list_install", "packages": sorted(versions)}
     for previous in STAGES[:STAGES.index(stage)]:
         record = stages.get(previous, {})
         need(record.get("verified") is True, previous + " is not verified")
@@ -169,6 +175,7 @@ def main():
     init.add_argument("plan", type=Path)
     init.add_argument("--server", required=True)
     init.add_argument("--ca-cert")
+    init.add_argument("--exact", action="store_true", help="use exact-version action; requires a configured local helper")
     for command in ("submit", "check"):
         c = sub.add_parser(command)
         c.add_argument("stage", choices=STAGES)
@@ -187,7 +194,7 @@ def main():
                 validate(plan)
                 persist(path, {"plan": plan, "server": args.server,
                                "ca": str(Path(args.ca_cert).resolve()) if args.ca_cert else None,
-                               "stages": {}})
+                               "exact_install": args.exact, "stages": {}})
                 print("initialized; no tasks submitted")
                 return
             if args.command == "submit":
