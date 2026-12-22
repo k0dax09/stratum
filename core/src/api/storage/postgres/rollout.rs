@@ -10,7 +10,7 @@ async fn require_v2(db: &impl GenericClient) -> Result<(), ApiError> {
         .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
         .await?
         .try_get(0)?;
-    if !matches!(version, Some(2..=4)) {
+    if !matches!(version, Some(2..=5)) {
         return Err(UNAVAILABLE);
     }
     Ok(())
@@ -109,7 +109,7 @@ pub(in crate::api) async fn stop_rollout(
         return Ok(view);
     }
     tx.execute("UPDATE rollout_plans SET phase='stopped',reason=$1,stopped_at=floor(extract(epoch FROM clock_timestamp()))::bigint WHERE id=$2",&[&reason,&id]).await?;
-    if matches!(schema_version(&tx).await?, Some(3 | 4)) {
+    if matches!(schema_version(&tx).await?, Some(3..=5)) {
         tx.execute(
             "UPDATE tasks SET status='failed',detail=$1
             WHERE batch_id IN(SELECT batch_id FROM rollout_stages WHERE rollout_id=$2)
@@ -118,7 +118,7 @@ pub(in crate::api) async fn stop_rollout(
         )
         .await?;
     }
-    if schema_version(&tx).await? == Some(4) {
+    if matches!(schema_version(&tx).await?, Some(4..=5)) {
         tx.execute("UPDATE tasks SET status='failed',detail='rollout read-only probe stopped',lease_until=NULL
             WHERE batch_id IN(SELECT batch_id FROM rollout_probes WHERE rollout_id=$1) AND status IN('queued','leased')",&[&id]).await?;
     }
@@ -146,10 +146,10 @@ async fn schema_version(db: &impl GenericClient) -> Result<Option<i32>, ApiError
 }
 async fn require_stage(db: &impl GenericClient, stage: &str) -> Result<(), ApiError> {
     let version = schema_version(db).await?;
-    if !matches!(version, Some(3 | 4)) {
+    if !matches!(version, Some(3..=5)) {
         return Err(STAGE_UNAVAILABLE);
     }
-    if stage != "test" && version != Some(4) {
+    if stage != "test" && !matches!(version, Some(4..=5)) {
         return Err(ApiError::conflict(FRESH_UNAVAILABLE));
     }
     Ok(())
@@ -797,5 +797,49 @@ pub(super) mod tests {
             Err(ApiError(axum::http::StatusCode::CONFLICT, _))
         ));
         println!("PASS: PG18 fresh gates, historical success insufficient, wrong version refused, expiry refresh, two predecessor probes, stop");
+        db.batch_execute(include_str!(
+            "../../../../deploy/postgres/0005_recovery_body.sql"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(get_rollout(db, "fresh").await.unwrap().phase, "stopped");
+        assert!(create_rollout(db, "v5-fresh", &fresh).await.unwrap().0);
+        assert!(matches!(
+            submit_stage(db, "v5-fresh", "test").await.unwrap(),
+            StageSubmit::Ready(true, _)
+        ));
+        let assignment = claim_task(db, f_a()).await.unwrap().unwrap();
+        version(db, f_a(), assignment, "2.0-alt1").await;
+        assert!(matches!(
+            submit_stage(db, "v5-fresh", "pilot").await.unwrap(),
+            StageSubmit::Pending(_)
+        ));
+        let probe = claim_task(db, f_a()).await.unwrap().unwrap();
+        assert_eq!(
+            stop_rollout(db, "v5-fresh", "freeze probe")
+                .await
+                .unwrap()
+                .phase,
+            "stopped"
+        );
+        assert!(matches!(
+            report_task(
+                db,
+                f_a(),
+                probe.id,
+                Report {
+                    attempt: probe.attempt,
+                    outcome: crate::contract::Outcome::Applied,
+                    detail: json!([{"package":"fixture","installed":true,"version":"2.0-alt1"}])
+                        .to_string()
+                }
+            )
+            .await,
+            Err(TaskError::LeaseConflict)
+        ));
+        assert!(claim_task(db, f_a()).await.unwrap().is_none());
+        let recovery = recovery_view(db, "stage").await.unwrap();
+        assert_eq!(recovery.tasks[0].disposition, "uncertain_fenced");
+        println!("PASS: PG18 v5 preserves fresh probes, stop and existing uncertain fence");
     }
 }

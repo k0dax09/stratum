@@ -57,3 +57,23 @@ for stage in test pilot production;do
 done
 echo 'PASS: immutable rollout registration and permanent stop persisted across server restart; no tasks dispatched'
 systemctl stop stratum-server
+# Upgrade to v5 only with the server stopped; the current runtime role must
+# still read the existing stopped plan and all previous ordinary APIs.
+pg -qf /opt/registry-schema/rollout-stage-schema-apply.sql
+pg -qf /opt/registry-schema/rollout-probe-schema-apply.sql
+systemctl start stratum-server;ready
+if pg -qf /opt/registry-schema/recovery-schema-apply.sql >"$tmp/running-v5.log" 2>&1;then exit 1;fi
+grep -Fq 'stop Stratum before upgrading its schema' "$tmp/running-v5.log"
+[[ $(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 4 ]]
+systemctl stop stratum-server
+pg -qf /opt/registry-schema/recovery-schema-apply.sql
+pg -qf /opt/registry-schema/recovery-schema-apply.sql
+[[ $(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]
+[[ $(pg -Atc "SELECT has_table_privilege('stratum_app','recovery_proofs','SELECT,INSERT') AND NOT has_table_privilege('stratum_app','recovery_proofs','UPDATE,DELETE')") == t ]]
+systemctl start stratum-server;ready
+api /v1/rollouts/registry-fixture | diff -u "$tmp/stopped" -
+api /v1/rollouts/registry-fixture/recovery | jq -e '.phase=="stopped" and (.tasks|length==0)' >/dev/null
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 0 ]]
+for stage in test pilot production;do api "/v1/tasks?group=registry-$stage"|jq -e 'length==0' >/dev/null;done
+echo 'PASS: explicit v5 recovery schema refuses online upgrade, accepts stopped migration and preserves stopped plan; runtime role append-only, no tasks or proof'
+systemctl stop stratum-server

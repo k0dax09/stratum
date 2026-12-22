@@ -2152,6 +2152,13 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
 
 #[tokio::test]
 async fn server_rollout_requires_fresh_exact_probes_before_pilot_and_production() {
+    exercise_fresh_exact_probes(false).await;
+}
+#[tokio::test]
+async fn recovery_schema_preserves_fresh_exact_rollout_gates() {
+    exercise_fresh_exact_probes(true).await;
+}
+async fn exercise_fresh_exact_probes(recovery: bool) {
     let app = App::open(":memory:", ADMIN).unwrap();
     fixture(&app).await;
     let prod = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -2208,6 +2215,12 @@ async fn server_rollout_requires_fresh_exact_probes_before_pilot_and_production(
         .unwrap()
         .execute_batch(include_str!("../../deploy/rollout-probe-schema-sqlite.sql"))
         .unwrap();
+    if recovery {
+        app.db()
+            .unwrap()
+            .execute_batch(include_str!("../../deploy/recovery-schema-sqlite.sql"))
+            .unwrap();
+    }
     let body = json!({"id":"fresh","plan":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1",
         "test":{"group":"class-a","targets":[{"device_id":"pc-a","snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},
         "pilot":{"group":"class-b","targets":[{"device_id":"pc-b","snapshot_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},
@@ -2469,4 +2482,33 @@ async fn server_rollout_requires_fresh_exact_probes_before_pilot_and_production(
             .0,
         StatusCode::NO_CONTENT
     );
+}
+
+#[test]
+fn sqlite_recovery_schema_refuses_partial_and_unversioned_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.sqlite");
+    let name = path.to_str().unwrap();
+    drop(App::open(name, ADMIN).unwrap());
+    let db = Connection::open(name).unwrap();
+    db.execute_batch("CREATE TABLE recovery_provider_keys(device_id TEXT);")
+        .unwrap();
+    assert!(App::open(name, ADMIN).is_err());
+    db.execute_batch("DROP TABLE recovery_provider_keys; PRAGMA user_version=5;")
+        .unwrap();
+    assert!(App::open(name, ADMIN).is_err());
+    db.execute_batch("PRAGMA user_version=0;").unwrap();
+    for migration in [
+        include_str!("../../deploy/rollout-schema-sqlite.sql"),
+        include_str!("../../deploy/rollout-stage-schema-sqlite.sql"),
+        include_str!("../../deploy/rollout-probe-schema-sqlite.sql"),
+        include_str!("../../deploy/recovery-schema-sqlite.sql"),
+    ] {
+        db.execute_batch(migration).unwrap();
+    }
+    assert!(App::open(name, ADMIN).is_ok());
+    db.execute_batch("DROP TABLE recovery_proofs;").unwrap();
+    assert!(App::open(name, ADMIN).is_err());
+    db.execute_batch("PRAGMA user_version=6;").unwrap();
+    assert!(App::open(name, ADMIN).is_err());
 }
