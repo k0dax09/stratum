@@ -21,7 +21,17 @@ for role in server "${roles[@]}";do
   debugfs -w -R "write $repo/core/tests/alt-p11-d3-update-fleet-case.sh /opt/fleet-case" "$file";debugfs -w -R "write $work/poweroff /opt/fleet-poweroff" "$file"
   for path in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "set_inode_field $path mode 0100755" "$file";done
   debugfs -w -R "write $corebin /opt/d3-update-core" "$file"
-  if [[ $role == server ]];then debugfs -w -R "write $repo/core/rollout.py /opt/d3-update-rollout.py" "$file";continue;fi
+  if [[ $role == server ]];then
+    debugfs -w -R "write $repo/core/rollout.py /opt/d3-update-rollout.py" "$file"
+    if [[ ${STRATUM_ALT_D3_SERVER_FRESH:-0} == 1 ]];then
+      debugfs -w -R "mkdir /opt/registry-schema" "$file"
+      for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql rollout-stage-schema-apply.sql 0003_rollout_stages_body.sql rollout-probe-schema-apply.sql 0004_rollout_probes_body.sql;do
+        debugfs -w -R "write $repo/core/deploy/postgres/$sql /opt/registry-schema/$sql" "$file"
+        debugfs -w -R "set_inode_field /opt/registry-schema/$sql mode 0100644" "$file"
+      done
+    fi
+    continue
+  fi
   [[ $role != control ]]||continue
   for pair in "$helper:/opt/d3-updated-helper" "$pkg:/opt/d3-update-rpm" "$fixture/public.asc:/opt/d3-update-public" "$work/fingerprint:/opt/d3-update-fingerprint";do debugfs -w -R "write ${pair%:*} ${pair##*:}" "$file";done
   chmod 400 "$file";sha256sum "$file" > "$work/$role.sha256";base=$(cut -d' ' -f1 "$work/$role.sha256");sid=$(openssl rand -hex 16);printf '%s\n' "$sid" > "$work/$role.sid"
@@ -50,4 +60,5 @@ failed=0;for pid in "${pids[@]}";do wait "$pid"||failed=1;done;pids=();[[ $faile
 for role in server "${roles[@]}";do grep -aFq 'D3_UPDATE_FLEET_EXIT=0' "$role.serial.log";grep -aFq 'Power down' "$role.serial.log";done
 for role in test pilot production;do grep -aFq "PASS: separate $role guest updated" "$role.serial.log";sha256sum -c "$role.sha256";done
 grep -aFq 'PASS: full update rollout has fresh verification' server.serial.log;grep -aFq 'PASS: update control guest unchanged' control.serial.log
+if [[ ${STRATUM_ALT_D3_SERVER_FRESH:-0} == 1 ]];then grep -aFq 'PASS: full server-owned rollout receipts and stop persisted' server.serial.log;fi
 echo "PASS: five-guest exact update fleet, immutable target snapshots and fresh gates: $work"

@@ -88,7 +88,7 @@ pub(in crate::api) async fn claim_task(
     }
     let id: i64 = row.try_get(0)?;
     let previous_attempt: i64 = row.try_get(1)?;
-    if previous_attempt>0 && tx.query_one("SELECT max(version)=3 FROM stratum_schema_migrations",&[]).await?.try_get::<_,bool>(0)?
+    if previous_attempt>0 && tx.query_one("SELECT max(version)>=3 FROM stratum_schema_migrations",&[]).await?.try_get::<_,bool>(0)?
         && tx.query_one("SELECT EXISTS(SELECT 1 FROM rollout_stages s JOIN rollout_plans p ON p.id=s.rollout_id JOIN tasks t ON t.batch_id=s.batch_id WHERE t.id=$1 AND p.phase='stopped')",&[&id]).await?.try_get::<_,bool>(0)? {
         tx.commit().await?;
         return Ok(None);
