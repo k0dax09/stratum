@@ -15,6 +15,8 @@ mod migration;
 mod migration_command;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
+#[cfg(test)]
+mod recovery_proof;
 mod snapshot_preflight;
 mod transport;
 
