@@ -14,6 +14,7 @@ The project is in active development. **ALT Linux p11 is the first tested platfo
 - PostgreSQL for new server deployments on ALT p11; existing SQLite servers remain supported with explicit migration. Agents retain local SQLite.
 - Device and software inventory, read-only package checks, and group assessments of exact RPM versions with a locally trusted module.
 - CLI; signed module catalog, explicit install/update/rollback/remove/restore, external JSON contracts and Rust, Python and Go SDKs. Modules are separately executed. Python uses an optional isolated runtime. Bash and Lua are separate signed automation scripts, not installed modules.
+- Local catalog search by verified signed metadata, explicit publisher/module revocation, pinned historical key rotation, reviewed policy revisions and read-only agent trust preflight/observations. Distributed ALT acceptance for the newer policy workflow remains pending.
 - Signed offline ALT RPM delivery tested in QEMU. Exact package installation/update and snapshot recovery have been demonstrated using disposable packages and guests. A connected ALT p11 Btrfs QEMU test also verified real snapshot-bound update, restored root and a signed recovery proof through the stock agent; the device fence remains closed. The privileged helper and VM recovery are **experimental**, not a production rollback service.
 
 ### Resource measurements (ALT p11)
@@ -63,7 +64,7 @@ Use an isolated ALT p11 test system for installation. The archive includes serve
 - [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](sdk/README.md)
 - [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
 
-The API and the SDKs are not declared stable yet. Public module publishing, managed publisher key rotation, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
+The API and the SDKs are not declared stable yet. Public module publishing, coordinated agent policy deployment, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
 
 ## License
 

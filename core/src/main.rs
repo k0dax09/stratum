@@ -77,6 +77,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let result = modules::trust_plan::configured(std::path::Path::new(path))?;
             println!("{}", serde_json::to_string(&result)?);
         }
+        Some("agent-trust-plan") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else { return Err("usage: stratum-core agent-trust-plan /absolute/root-owned/candidate.json".into()); };
+            let result = modules::agent_trust_plan::configured(std::path::Path::new(path))?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
         Some("migrate-sqlite") => {
             #[cfg(feature = "postgres-storage")]
             {
@@ -148,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|catalog-import [--apply] RELEASE|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|catalog-import [--apply] RELEASE|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }
