@@ -188,7 +188,7 @@ pub(crate) fn admit_signed(
         }
         return Ok(receipt(&signed, "already_present"));
     }
-    if catalog.list().len() >= MAX_RELEASES {
+    if catalog.all_releases().len() >= MAX_RELEASES {
         return Err("catalog capacity reached");
     }
     let id = root.join(&release.id);
@@ -525,6 +525,165 @@ mod tests {
         );
         fs::write(root.join("probe/1.0.0/module"), b"tampered").unwrap();
         assert!(crate::modules::trust_plan::plan(&root, current.clone(), current).is_err());
+    }
+
+    #[test]
+    fn explicit_revocation_keeps_catalog_readable_and_denies_active_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[21; 32]).unwrap();
+        let public = key
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let current =
+            TrustStore::single("lab".into(), key.public_key().as_ref().try_into().unwrap())
+                .unwrap();
+        let staged = source(&temp.path().join("staging"), &key, "1.0.0");
+        admit(&root, current.clone(), &staged, true).unwrap();
+        let mut signed: SignedRelease =
+            serde_json::from_slice(&fs::read(staged.join("release.json")).unwrap()).unwrap();
+        let revoked_release = signed.clone();
+        signed.release.id = "other-probe".into();
+        signed.signature = key
+            .sign(&module_bundle::signing_bytes(&signed.release))
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let other = temp.path().join("staging/other-probe/1.0.0");
+        fs::create_dir_all(&other).unwrap();
+        fs::copy(staged.join("module"), other.join("module")).unwrap();
+        fs::write(
+            other.join("release.json"),
+            serde_json::to_vec(&signed).unwrap(),
+        )
+        .unwrap();
+        admit(&root, current, &other, true).unwrap();
+        let policy = serde_json::json!({"publishers":[{"id":"lab","public_key":public,"ids":["probe","other-probe"]}],"revoked_module_ids":["probe"]});
+        let candidate = TrustStore::parse(&serde_json::to_vec(&policy).unwrap()).unwrap();
+        let catalog = Catalog::open_with_trust(&root, candidate.clone())
+            .expect("one revoked id must not break entire catalog");
+        assert_eq!(
+            catalog
+                .list()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["other-probe"]
+        );
+        assert_eq!(
+            catalog
+                .revoked()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["probe"]
+        );
+        assert_eq!(catalog.admissions().len(), 2);
+        assert!(catalog.get("probe", "1.0.0").is_none());
+        assert!(catalog.artifact(&revoked_release).is_err());
+        assert!(catalog.artifact(&signed).is_ok());
+        assert!(admit(&root, candidate.clone(), &staged, true).is_err());
+        let all_revoked = TrustStore::parse(
+            &serde_json::to_vec(&serde_json::json!({
+                "publishers":[{"id":"lab","public_key":public,"ids":["probe","other-probe"]}],
+                "revoked_module_publishers":["lab"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let view = Catalog::open_with_trust(&root, all_revoked.clone()).unwrap();
+        assert!(view.list().is_empty());
+        assert_eq!(view.revoked().len(), 2);
+        let plan = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, candidate, all_revoked).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plan["affected"], 2);
+        assert!(plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["reason"] == "candidate_explicitly_revoked"));
+    }
+
+    #[test]
+    fn revoked_releases_still_count_toward_global_capacity() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("catalog");
+        fs::create_dir(&root).unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[22; 32]).unwrap();
+        let public = key
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        for index in 0..MAX_RELEASES {
+            let version = format!("1.0.{index}");
+            let staged = source(&temp.path().join("staging"), &key, &version);
+            let id_dir = root.join("probe").join(version);
+            fs::create_dir_all(&id_dir).unwrap();
+            for name in ["release.json", "module"] {
+                fs::copy(staged.join(name), id_dir.join(name)).unwrap();
+            }
+        }
+        let staged = source(&temp.path().join("other-staging"), &key, "1.0.0");
+        let mut signed: SignedRelease =
+            serde_json::from_slice(&fs::read(staged.join("release.json")).unwrap()).unwrap();
+        signed.release.id = "other-probe".into();
+        signed.signature = key
+            .sign(&module_bundle::signing_bytes(&signed.release))
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let policy = TrustStore::parse(
+            &serde_json::to_vec(&serde_json::json!({
+                "publishers":[{"id":"lab","public_key":public,"ids":["probe","other-probe"]}],
+                "revoked_module_ids":["probe"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            Catalog::open_with_trust(&root, policy.clone())
+                .unwrap()
+                .revoked()
+                .len(),
+            MAX_RELEASES
+        );
+        let artifact = fs::read(staged.join("module")).unwrap();
+        assert!(admit_signed(
+            &root,
+            policy.clone(),
+            signed.clone(),
+            artifact.clone(),
+            false,
+            AdmissionSource::HttpsAdmin
+        )
+        .is_err());
+        assert!(admit_signed(
+            &root,
+            policy.clone(),
+            signed,
+            artifact,
+            true,
+            AdmissionSource::HttpsAdmin
+        )
+        .is_err());
+        assert!(!root.join("other-probe").exists());
+        assert_eq!(
+            Catalog::open_with_trust(&root, policy)
+                .unwrap()
+                .all_releases()
+                .len(),
+            MAX_RELEASES
+        );
     }
 
     #[test]

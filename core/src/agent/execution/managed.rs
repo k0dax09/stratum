@@ -94,6 +94,7 @@ fn lifecycle_config(
     grant_var: &str,
     grant: &str,
     allow_var: &str,
+    verification_only: bool,
 ) -> Result<(std::path::PathBuf, String, [u8; 32]), &'static str> {
     if base.scheme() != "https" || !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("module lifecycle requires supported Linux and pinned HTTPS");
@@ -111,7 +112,11 @@ fn lifecycle_config(
     let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
         .map(std::path::PathBuf::from)
         .ok_or("managed module root not configured")?;
-    let (publisher, key) = crate::publisher_trust::module_agent(id, None)?;
+    let (publisher, key) = if verification_only {
+        crate::publisher_trust::module_agent_for_maintenance(id)?
+    } else {
+        crate::publisher_trust::module_agent(id, None)?
+    };
     Ok((root, publisher, key))
 }
 pub(super) fn replace_module(
@@ -130,6 +135,7 @@ pub(super) fn replace_module(
         "STRATUM_CORE_MODULE_UPDATE_GRANT",
         "module.update",
         "STRATUM_CORE_MODULE_UPDATE_ALLOWLIST",
+        false,
     )?;
     module_bundle::verify_release(signed, &publisher, &key)?;
     crate::module_runtime::resolve(
@@ -165,6 +171,7 @@ pub(super) fn remove_module(
         "STRATUM_CORE_MODULE_REMOVE_GRANT",
         "module.remove",
         "STRATUM_CORE_MODULE_REMOVE_ALLOWLIST",
+        true,
     )?;
     let result = crate::module_bundle::remove_bundle(&root, id, previous, &publisher, &key)?;
     serde_json::to_string(&crate::module_bundle::RemoveReceipt {
@@ -181,6 +188,7 @@ pub(super) fn status_module(base: &Url, id: &str) -> Result<String, &'static str
         "STRATUM_CORE_MODULE_READ_GRANT",
         "module.read",
         "STRATUM_CORE_MODULE_READ_ALLOWLIST",
+        true,
     )?;
     let receipt = crate::module_bundle::inspect_bundle(&root, id, &publisher, &key)?;
     serde_json::to_string(&receipt).map_err(|_| "cannot encode module status")
@@ -196,6 +204,7 @@ pub(super) fn invoke_module(
         "STRATUM_CORE_MODULE_RUN_GRANT",
         "module.run",
         "STRATUM_CORE_MODULE_RUN_ALLOWLIST",
+        false,
     )?;
     let receipt = crate::external_module::invoke_managed(&root, release, &publisher, &key, input)?;
     serde_json::to_string(&receipt).map_err(|_| "cannot encode module invocation receipt")

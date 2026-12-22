@@ -29,6 +29,7 @@ impl Catalog {
         Self::open_with_trust(root, TrustStore::single(publisher, key)?)
     }
     pub(crate) fn open_with_trust(root: &Path, trust: TrustStore) -> Result<Self, &'static str> {
+        trust.require_script_policy()?;
         real_directory(root)?;
         let mut entries = BTreeMap::new();
         let mut directories = 0;

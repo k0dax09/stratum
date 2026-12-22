@@ -912,6 +912,54 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
     assert_eq!(items[0]["source"], "https_admin");
     assert_eq!(items[0]["id"], "probe");
     assert_eq!(items[0]["sha256"], release.sha256);
+    // Simulate startup with the deliberately revoked, retained key.
+    let public = hex(key.public_key().as_ref());
+    let deny = crate::publisher_trust::TrustStore::parse(
+        &serde_json::to_vec(&json!({
+            "publishers":[{"id":"lab","public_key":public,"ids":["probe"]}],
+            "revoked_module_ids":["probe"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(CatalogState::new(
+        crate::module_catalog::Catalog::open_with_trust(&root, deny).unwrap(),
+    ));
+    assert_eq!(
+        request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None).await,
+        (StatusCode::OK, json!({"items":[]}))
+    );
+    let (revoked_status, revoked) =
+        request(&app, "GET", "/v1/modules/revoked", ADMIN, Value::Null, None).await;
+    assert_eq!(revoked_status, StatusCode::OK);
+    assert_eq!(revoked["items"][0]["id"], "probe");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules/revoked",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules/admissions",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await
+        .1,
+        receipts
+    );
+
     assert_eq!(
         request(
             &app,
