@@ -106,6 +106,7 @@ impl From<pg::AdminStorageError> for ApiError {
                 "invalid stored PostgreSQL action ({:?})",
                 error.classify()
             )),
+            MissingSnapshotTarget => Self::internal("missing snapshot target for task"),
             Invalid => Self::bad("invalid identifier or credential format"),
             Missing => Self::missing(),
             Reserved => Self::conflict("credential is already assigned"),

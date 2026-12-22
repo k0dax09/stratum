@@ -93,7 +93,7 @@ def check_tasks(api, group, ids, action, versions, receipt):
          and {r["device"] for r in rows} == set(ids), "missing or unexpected task/device")
     for row in rows:
         device = row["device"]
-        need(row["batch_id"] == batch and row["action"] == action,
+        need(row["batch_id"] == batch and row["action"] == project_action(action, device),
              "task scope/action mismatch: " + device)
         need(row["status"] == "applied", device + ": " + row["status"])
         reports = json.loads(row["detail"])
@@ -104,17 +104,53 @@ def check_tasks(api, group, ids, action, versions, receipt):
              "version not confirmed: " + device)
 
 
+def update_snapshot_map(plan):
+    snapshots = plan.get("snapshots")
+    need(isinstance(snapshots, dict) and set(snapshots) == set(STAGES),
+         "update requires snapshot targets for all stages")
+    per_stage, all_receipts = {}, set()
+    for stage in STAGES:
+        ids = plan[stage]["devices"]
+        supplied = snapshots[stage]
+        if isinstance(supplied, str):
+            need(len(ids) == 1, "legacy snapshot requires one device per stage and snapshot")
+            supplied = {ids[0]: supplied}
+        need(isinstance(supplied, dict) and set(supplied) == set(ids),
+             "snapshot targets differ from frozen device set")
+        for receipt in supplied.values():
+            need(isinstance(receipt, str) and re.fullmatch(r"[0-9a-fA-F]{32}", receipt),
+                 "invalid snapshot ID")
+            need(receipt.lower() not in all_receipts, "update requires distinct snapshot IDs")
+            all_receipts.add(receipt.lower())
+        per_stage[stage] = supplied
+    return per_stage
+
+
+def project_action(action, device):
+    if action["type"] != "package_update_group_exact":
+        return action
+    update = action["update"]
+    matches = [t["snapshot_id"] for t in update["targets"] if t["device_id"] == device]
+    need(len(matches) == 1, "snapshot target missing or duplicated")
+    return {"type": "package_update_exact", "update": {
+        "name": update["name"], "from_version": update["from_version"],
+        "version": update["version"], "snapshot_id": matches[0]}}
+
+
 def stage_action(state, stage):
     plan, versions = state["plan"], state["plan"]["versions"]
     if state.get("exact_update") is True:
-        need(all(len(plan[name]["devices"]) == 1 for name in STAGES), "exact update currently requires one device per stage and snapshot")
-        from_versions, snapshots = plan.get("from_versions"), plan.get("snapshots")
+        from_versions = plan.get("from_versions")
         need(len(versions)==1 and isinstance(from_versions,dict) and set(from_versions)==set(versions), "update requires exactly one source and target pin")
-        need(isinstance(snapshots,dict) and set(snapshots)==set(STAGES) and all(isinstance(v,str) and re.fullmatch(r"[0-9a-fA-F]{32}",v) for v in snapshots.values()) and len({v.lower() for v in snapshots.values()})==len(STAGES), "update requires distinct stage snapshot IDs")
+        snapshots = update_snapshot_map(plan)[stage]
         name = next(iter(versions))
         old, new = from_versions[name], versions[name]
         need(isinstance(old,str) and VERSION.fullmatch(old) and VERSION.fullmatch(new) and old!=new, "invalid update source or target version")
-        return {"type":"package_update_exact","update":{"name":name,"from_version":old,"version":new,"snapshot_id":snapshots[stage]}}
+        pin = {"name":name,"from_version":old,"version":new}
+        if len(snapshots) == 1:
+            return {"type":"package_update_exact","update":{**pin,"snapshot_id":next(iter(snapshots.values()))}}
+        return {"type":"package_update_group_exact","update":{**pin,"targets":[
+            {"device_id":device,"snapshot_id":snapshots[device]} for device in sorted(snapshots)]}}
     if state.get("exact_install") is True:
         need(all(VERSION.fullmatch(v) for v in versions.values()), "invalid exact version")
         return {"type": "package_list_install_exact", "packages": [
@@ -209,6 +245,14 @@ def bind_operator(state, token, save):
              "retry requires the same operator credential used for this rollout")
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        need(key not in result, "duplicate JSON key in rollout plan or state")
+        result[key] = value
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state", type=Path, required=True)
@@ -219,7 +263,7 @@ def main():
     init.add_argument("--ca-cert")
     mode=init.add_mutually_exclusive_group()
     mode.add_argument("--exact", action="store_true", help="use exact-version action; requires a configured local helper")
-    mode.add_argument("--update", action="store_true", help="use exact update with per-stage snapshot receipts; experimental helper required")
+    mode.add_argument("--update", action="store_true", help="use exact update with distinct per-device snapshot receipts; experimental helper required")
     for command in ("submit", "check"):
         c = sub.add_parser(command)
         c.add_argument("stage", choices=STAGES)
@@ -236,7 +280,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.command == "init":
                 need(not path.exists(), "state already exists")
-                plan = json.loads(args.plan.read_text())
+                plan = json.loads(args.plan.read_text(), object_pairs_hook=unique_object)
                 validate(plan)
                 if args.update: stage_action({"plan":plan,"exact_update":True}, "test")
                 persist(path, {"plan": plan, "server": args.server,
@@ -245,7 +289,7 @@ def main():
                 print("initialized; no tasks submitted")
                 return
             if args.command == "invalidate":
-                data=json.loads(path.read_text())
+                data=json.loads(path.read_text(), object_pairs_hook=unique_object)
                 validate(data["plan"])
                 invalidate(data,args.reason)
                 persist(path,data)
@@ -254,7 +298,7 @@ def main():
             if args.command == "submit":
                 need(args.approve == args.stage, "approval must name this exact stage")
             need(1 <= args.max_heartbeat_age <= 120, "heartbeat limit must be 1..120 seconds")
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(), object_pairs_hook=unique_object)
             validate(data["plan"])
             token = os.environ["STRATUM_TOKEN"]
             need(re.fullmatch(r"[A-Fa-f0-9]{64}", token), "invalid STRATUM_TOKEN")

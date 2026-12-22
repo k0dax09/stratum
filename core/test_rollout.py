@@ -89,6 +89,67 @@ class RolloutTest(unittest.TestCase):
             self.step("test", True)
         self.assertEqual(self.posts, [])
 
+    def multi_snapshot_plan(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["test"]["devices"]=["test-pc","test-second"]
+        self.data["plan"]["snapshots"]={"test":{"test-pc":"1"*32,"test-second":"2"*32},"pilot":{"pilot-pc":"3"*32},"production":{"production-pc":"4"*32}}
+
+    def test_group_update_projects_each_result_and_checks_previous_stage(self):
+        self.multi_snapshot_plan()
+        rows=[]
+        submitted=[]
+        def api(path, **kwargs):
+            group=kwargs.get("group")
+            if path=="/v1/devices":
+                ids=self.data["plan"][group]["devices"]
+                return [{"id":d,"last_seen_at":int(time.time())} for d in ids]
+            if "body" in kwargs:
+                body=kwargs["body"]
+                submitted.append(body)
+                batch=len(submitted)
+                ids=[]
+                for device in body["expected_devices"]:
+                    action=body["action"]
+                    if action["type"]=="package_update_group_exact":
+                        u=action["update"]
+                        receipt=next(t["snapshot_id"] for t in u["targets"] if t["device_id"]==device)
+                        action={"type":"package_update_exact","update":{k:u[k] for k in ("name","from_version","version")} | {"snapshot_id":receipt}}
+                    ident=len(rows)+1
+                    ids.append(ident)
+                    rows.append({"group":body["group"],"id":ident,"batch_id":batch,"device":device,"action":action,"status":"applied","detail":json.dumps([{"package":"demo","installed":True,"version":"1.0"}])})
+                return {"batch_id":batch,"task_ids":ids}
+            return [r for r in rows if r["group"]==group and r["id"]>kwargs.get("after",0)]
+        def step(stage,submit=False):
+            return rollout.step(api,self.data,lambda:None,stage,submit,120)
+        step("test",True)
+        self.assertEqual(submitted[0]["action"]["type"],"package_update_group_exact")
+        self.assertEqual(len(rows),2)
+        # An agent cannot satisfy the batch using a different receipt.
+        rows[1]["action"]["update"]["snapshot_id"]="1"*32
+        with self.assertRaisesRegex(ValueError,"scope/action mismatch"):
+            step("test")
+        rows[1]["action"]["update"]["snapshot_id"]="2"*32
+        self.assertEqual(step("test"),"verified")
+        step("pilot",True)
+        self.assertEqual(submitted[1]["action"]["type"],"package_list_check")
+        self.assertEqual(submitted[1]["expected_devices"],["test-pc","test-second"])
+        self.assertEqual(submitted[2]["action"]["type"],"package_update_exact")
+
+    def test_duplicate_snapshot_object_keys_are_rejected(self):
+        with self.assertRaisesRegex(ValueError,"duplicate JSON key"):
+            json.loads('{"test":{"pc-a":"x","pc-a":"y"}}', object_pairs_hook=rollout.unique_object)
+
+    def test_group_update_rejects_incomplete_and_reused_receipts(self):
+        self.multi_snapshot_plan()
+        mapping=self.data["plan"]["snapshots"]["test"]
+        mapping.pop("test-second")
+        with self.assertRaisesRegex(ValueError,"snapshot targets"):
+            rollout.stage_action(self.data,"test")
+        mapping["test-second"]="1"*32
+        with self.assertRaisesRegex(ValueError,"distinct snapshot"):
+            rollout.stage_action(self.data,"test")
+
     def test_fresh_update_probe_detects_restored_old_version(self):
         self.data["exact_update"]=True
         self.data["plan"]["from_versions"]={"demo":"0.9"}

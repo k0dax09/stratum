@@ -28,6 +28,10 @@ pub enum Action {
     PackageUpdateExact {
         update: PackageUpdatePin,
     },
+    /// Server-side batch only. Each device receives PackageUpdateExact.
+    PackageUpdateGroupExact {
+        update: PackageGroupUpdatePin,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -46,7 +50,45 @@ pub struct PackageUpdatePin {
     pub snapshot_id: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageGroupUpdatePin {
+    pub name: String,
+    pub from_version: String,
+    pub version: String,
+    pub targets: Vec<SnapshotTarget>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotTarget {
+    pub device_id: String,
+    pub snapshot_id: String,
+}
+
 impl Action {
+    /// Project a stored group action onto precisely one task. Never deliver
+    /// the batch target map to an agent or display another agent's receipt.
+    pub fn for_device(self, device: &str) -> Option<Self> {
+        match self {
+            Self::PackageUpdateGroupExact { update } => {
+                if !valid_group_update_pin(&update) {
+                    return None;
+                }
+                let target = update.targets.into_iter().find(|t| t.device_id == device)?;
+                Some(Self::PackageUpdateExact {
+                    update: PackageUpdatePin {
+                        name: update.name,
+                        from_version: update.from_version,
+                        version: update.version,
+                        snapshot_id: target.snapshot_id,
+                    },
+                })
+            }
+            other => Some(other),
+        }
+    }
+
     pub fn catalog_packages(&self) -> Option<Vec<String>> {
         match self {
             Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => {
@@ -56,6 +98,7 @@ impl Action {
                 Some(packages.iter().map(|pin| pin.name.clone()).collect())
             }
             Self::PackageUpdateExact { update } => Some(vec![update.name.clone()]),
+            Self::PackageUpdateGroupExact { update } => Some(vec![update.name.clone()]),
             _ => None,
         }
     }
@@ -77,6 +120,7 @@ impl Action {
                 Request::new(package, desired_version, Observation::Missing).is_ok()
             }
             Self::PackageUpdateExact { update } => valid_update_pin(update),
+            Self::PackageUpdateGroupExact { update } => valid_group_update_pin(update),
             Self::PackageListInstallExact { packages } => {
                 !packages.is_empty()
                     && packages.len() <= MAX_PACKAGES
@@ -127,6 +171,31 @@ pub fn valid_update_pin(pin: &PackageUpdatePin) -> bool {
         })
         && pin.snapshot_id.len() == 32
         && pin.snapshot_id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_group_update_pin(pin: &PackageGroupUpdatePin) -> bool {
+    use std::collections::HashSet;
+    if pin.targets.is_empty() || pin.targets.len() > 200 {
+        return false;
+    }
+    let mut devices = HashSet::new();
+    let mut receipts = HashSet::new();
+    pin.targets.iter().all(|target| {
+        !target.device_id.is_empty()
+            && target.device_id.len() <= 64
+            && target
+                .device_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && devices.insert(&target.device_id)
+            && receipts.insert(target.snapshot_id.to_ascii_lowercase())
+            && valid_update_pin(&PackageUpdatePin {
+                name: pin.name.clone(),
+                from_version: pin.from_version.clone(),
+                version: pin.version.clone(),
+                snapshot_id: target.snapshot_id.clone(),
+            })
+    })
 }
 
 pub const MAX_PACKAGES: usize = 8;

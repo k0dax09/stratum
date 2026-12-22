@@ -24,6 +24,7 @@
 | `package_list_install` | `packages`: массив имён | `package.install`, локальный allowlist; только недостающие пакеты, ALT |
 | `package_list_install_exact` | `packages`: массив объектов name/version | Экспериментальный helper, точная версия и подписанный артефакт |
 | `package_update_exact` | `update`: name/from_version/version/snapshot_id | Экспериментальный helper и право package.update; ровно один явный expected_devices, сверка состава группы |
+| `package_update_group_exact` | `update`: name/from_version/version/targets (device_id/snapshot_id) | Серверное групповое назначение с явным полным expected_devices; каждая задача получает свой `package_update_exact`, без передачи чужих квитанций |
 
 Списки содержат до 8 уникальных пакетов. Точная установка и обновление
 не являются стандартным production-откатом. Примеры и правила работы —

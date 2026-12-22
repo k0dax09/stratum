@@ -14,6 +14,7 @@ pub(in crate::api) enum AdminStorageError {
     Reserved,
     AlreadyExists,
     InvalidAction(serde_json::Error),
+    MissingSnapshotTarget,
 }
 
 impl From<Error> for AdminStorageError {
@@ -177,11 +178,17 @@ pub(in crate::api) async fn list_tasks(
     .into_iter()
     .map(|row| {
         let stored: &str = row.try_get(3)?;
+        let device: String = row.try_get(2)?;
+        let action: Action =
+            serde_json::from_str(stored).map_err(AdminStorageError::InvalidAction)?;
+        let action = action
+            .for_device(&device)
+            .ok_or(AdminStorageError::MissingSnapshotTarget)?;
         Ok(TaskSummary {
             id: row.try_get(0)?,
             batch_id: row.try_get(1)?,
-            device: row.try_get(2)?,
-            action: serde_json::from_str(stored).map_err(AdminStorageError::InvalidAction)?,
+            device,
+            action,
             status: row.try_get(4)?,
             attempt: row.try_get(5)?,
             lease_until: row.try_get(6)?,

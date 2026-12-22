@@ -202,6 +202,19 @@ impl DispatchRequest {
                 "exact update requires one explicit snapshot target",
             ));
         }
+        if let Action::PackageUpdateGroupExact { update } = &mut input.action {
+            // Include one receipt per frozen target, and serialize a canonical
+            // order so equivalent retries retain the original batch.
+            update
+                .targets
+                .sort_unstable_by(|a, b| a.device_id.cmp(&b.device_id));
+            let targets: Vec<_> = update.targets.iter().map(|t| t.device_id.clone()).collect();
+            if expected.as_ref() != Some(&targets) {
+                return Err(super::ApiError::bad(
+                    "group update snapshot targets differ from expected devices",
+                ));
+            }
+        }
         let action = serde_json::to_string(&input.action).map_err(super::ApiError::internal)?;
         input.expected_devices = expected;
         Ok(Self {
@@ -234,6 +247,7 @@ pub(super) enum TaskError {
     #[cfg(feature = "postgres-storage")]
     Pg(tokio_postgres::Error),
     InvalidAction(serde_json::Error),
+    MissingSnapshotTarget,
     AttemptOverflow,
     InactiveKey,
     Missing,
@@ -256,7 +270,8 @@ fn lease_seconds(action: &Action) -> i64 {
     match action {
         Action::PackageListInstall { .. }
         | Action::PackageListInstallExact { .. }
-        | Action::PackageUpdateExact { .. } => 1800,
+        | Action::PackageUpdateExact { .. }
+        | Action::PackageUpdateGroupExact { .. } => 1800,
         Action::PackageListCheck { .. } => 150,
         _ => 30,
     }
@@ -299,6 +314,9 @@ pub(super) fn claim_task(
     }
 
     let action: Action = serde_json::from_str(&payload)?;
+    let action = action
+        .for_device(agent.device)
+        .ok_or(TaskError::MissingSnapshotTarget)?;
     let attempt = previous_attempt
         .checked_add(1)
         .ok_or(TaskError::AttemptOverflow)?;
