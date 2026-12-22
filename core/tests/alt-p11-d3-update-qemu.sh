@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual host-side QEMU provider for disposable guest; no production provider/automatic rollback.
+# Host-side QEMU provider for disposable guest; optional test-only automatic recovery.
 set -euo pipefail
 umask 077
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -11,6 +11,10 @@ kernel=$(realpath -e "${STRATUM_ALT_QEMU_KERNEL:?}")
 early=$(realpath -e "${STRATUM_ALT_QEMU_EARLY:?}")
 fp=${STRATUM_ALT_D3_V2_FP:?}
 (( EUID != 0 ))
+postcheck=${STRATUM_ALT_D3_POSTCHECK:-manual}
+[[ $postcheck == manual || $postcheck == healthy || $postcheck == fault ]]
+extra=
+if [[ $postcheck != manual ]]; then extra=" stratum_d3_postcheck=$postcheck"; fi
 [[ $fp =~ ^[A-Fa-f0-9]{40}$ && $(cat "$fixture/FINGERPRINT") == "$fp" ]]
 for path in "$seed" "$fixture" "$helper" "$kernel" "$early"; do [[ $path == "$target/"* ]]; done
 work=$(mktemp -d "$target/alt-p11-d3-update.XXXXXX")
@@ -54,8 +58,20 @@ truncate -s 8M "$work/receipt.ext4"
 FAKEROOTDONTTRYCHOWN=1 fakeroot -- bash -euc 'chown -hR 0:0 -- "$1"; mkfs.ext4 -q -F -d "$1" "$2"' _ "$work/receipt-root" "$work/receipt.ext4"
 chmod 400 "$work/receipt.ext4"
 boot=(-machine accel=tcg -cpu max -m 1536 -smp 2 -display none -serial stdio -monitor none -nic none -no-reboot -kernel "$kernel" -initrd "$early")
-timeout 360 qemu-system-x86_64 "${boot[@]}" -drive "file=$work/apply.qcow2,if=virtio,format=qcow2" -drive "file=$work/receipt.ext4,if=virtio,format=raw,readonly=on" -append 'console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet stratum_d3_helper_fixture=1 stratum_d3_update_mode=apply' | tee "$work/apply.serial.log"
-grep -aFq 'D3_UPDATE_QEMU_EXIT=0' "$work/apply.serial.log"
+timeout 360 qemu-system-x86_64 "${boot[@]}" -drive "file=$work/apply.qcow2,if=virtio,format=qcow2" -drive "file=$work/receipt.ext4,if=virtio,format=raw,readonly=on" -append "console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet stratum_d3_helper_fixture=1 stratum_d3_update_mode=apply$extra" | tee "$work/apply.serial.log"
+if [[ $postcheck == manual ]]; then
+  grep -aFq 'D3_UPDATE_QEMU_EXIT=0' "$work/apply.serial.log"
+else
+  decision=$(python3 "$repo/core/tests/d3_recovery_gate.py" "$work/apply.serial.log")
+  sha256sum -c "$work/base.sha256"
+  if [[ $decision == retain ]]; then
+    [[ $postcheck == healthy && ! -e $work/restore.qcow2 ]]
+    echo "PASS: healthy postcheck retained updated overlay: $work"
+    exit 0
+  fi
+  [[ $postcheck == fault && $decision == restore ]]
+  echo 'RESTORE: explicit failed fixture postcheck; keeping failed overlay for inspection'
+fi
 grep -aFq 'PASS: missing and mismatched provider receipt denied' "$work/apply.serial.log"
 grep -aFq 'PASS: signed exact update 1.0 to 2.0' "$work/apply.serial.log"
 sha256sum -c "$work/base.sha256"
@@ -64,4 +80,9 @@ timeout 360 qemu-system-x86_64 "${boot[@]}" -drive "file=$work/restore.qcow2,if=
 grep -aFq 'D3_UPDATE_QEMU_EXIT=0' "$work/restore.serial.log"
 grep -aFq 'PASS: restored snapshot has exact old RPM and old marker' "$work/restore.serial.log"
 sha256sum -c "$work/base.sha256"
-echo "PASS: explicit QEMU provider receipt and manual restoration: $work"
+if [[ $postcheck == fault ]]; then
+  [[ -f $work/apply.qcow2 && -f $work/restore.qcow2 ]]
+  echo "PASS: automatic lab recovery after failed postcheck; failed overlay retained: $work"
+else
+  echo "PASS: explicit QEMU provider receipt and manual restoration: $work"
+fi
