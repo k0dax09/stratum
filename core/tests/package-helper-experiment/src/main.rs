@@ -15,13 +15,23 @@ fn success(seconds: &str, path: &str, args: &[&str]) -> Result<String> {
     if !out.status.success() { return Err("command_failed"); }
     String::from_utf8(out.stdout).map_err(|_| "command_failed")
 }
+fn btrfs_fixture() -> Result<bool> {
+    let cmd=fs::read_to_string("/proc/cmdline").map_err(|_|"not_fixture")?;
+    Ok(cmd.split_whitespace().any(|x|x=="stratum_btrfs_helper_fixture=1"))
+}
 fn ensure_fixture() -> Result<()> {
     if unsafe { libc::getuid() } != 0 || unsafe { libc::geteuid() } != 0 { return Err("root_required"); }
     let os=fs::read_to_string("/etc/os-release").map_err(|_| "not_fixture")?;
     if !os.lines().any(|l| l=="ALT_BRANCH_ID=p11" || l=="ALT_BRANCH_ID=\"p11\"") { return Err("not_fixture"); }
     let cmd=fs::read_to_string("/proc/cmdline").map_err(|_| "not_fixture")?;
     if !cmd.split_whitespace().any(|x| x=="stratum_d3_helper_fixture=1") { return Err("not_fixture"); }
-    if success("5s","/usr/bin/findmnt",&["-n","-o","SOURCE,FSTYPE","/"])?.split_whitespace().collect::<Vec<_>>() != ["/dev/vda","ext4"] { return Err("not_fixture"); }
+    if btrfs_fixture()? {
+        if !cmd.split_whitespace().any(|x|x=="stratum_btrfs_phase=update") ||
+            success("5s","/usr/bin/findmnt",&["-n","-o","FSTYPE,FSROOT","/"])?.split_whitespace().collect::<Vec<_>>() != ["btrfs","/@"] ||
+            success("5s","/usr/bin/findmnt",&["-n","-o","SOURCE,FSTYPE,FSROOT","/mnt/stratum-root-top"])?.split_whitespace().collect::<Vec<_>>() != ["/dev/vda","btrfs","/"] {
+            return Err("not_fixture");
+        }
+    } else if success("5s","/usr/bin/findmnt",&["-n","-o","SOURCE,FSTYPE","/"])?.split_whitespace().collect::<Vec<_>>() != ["/dev/vda","ext4"] { return Err("not_fixture"); }
     let devices=fs::read_dir("/sys/class/net").map_err(|_| "not_fixture")?.map(|e| e.map(|e|e.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(|_| "not_fixture")?;
     if devices.len()!=1 || devices[0]!="lo" { return Err("not_fixture"); }
     Ok(())
@@ -79,6 +89,20 @@ fn verified_artifact(root:&Path, approved:&Approved, name:&str, version:&str)->R
     if !success("10s","/usr/bin/rpm",&["-qp","--scripts","--",path])?.trim().is_empty() {return Err("scripts_denied");}
     Ok(artifact)
 }
+fn verify_bound_btrfs(permit:&stratum_package_helper_experiment::UpdatePermit) -> Result<()> {
+    use stratum_package_helper_experiment::btrfs_evidence::{Receipt,inspect_dir};
+    let top=Path::new("/mnt/stratum-root-top");
+    safe_dir(top)?;
+    let file=top.join("stratum-receipt.tsv");
+    let mut data=Vec::new();
+    safe_file(&file)?.take(513).read_to_end(&mut data).map_err(|_|"snapshot_required")?;
+    let receipt=Receipt::decode(std::str::from_utf8(&data).map_err(|_|"snapshot_required")?)?;
+    let digest=success("5s","/usr/bin/sha256sum",&["--",file.to_str().ok_or("unsafe_file")?])?;
+    let digest=digest.split_whitespace().next().ok_or("snapshot_binding_mismatch")?;
+    let root=inspect_dir(Path::new("/"))?;
+    let snapshot=inspect_dir(&top.join("root-before"))?;
+    receipt.authorize_bound(&permit.snapshot,digest,&permit.base_digest,&root,&snapshot)
+}
 fn handle(sock: &mut UnixStream) -> Result<String> {
     check_peer_uid(peer_uid(sock)?, expected_uid()?)?;
     let mut frame=Vec::new();
@@ -102,6 +126,7 @@ fn handle(sock: &mut UnixStream) -> Result<String> {
         let file=safe_file(&root.join("snapshot.tsv")).map_err(|_|"snapshot_required")?;
         file.take(513).read_to_end(&mut receipt).map_err(|_|"snapshot_required")?;
         let approved=authorize_update(&permit,&request,Some(&receipt))?;
+        if btrfs_fixture()? { verify_bound_btrfs(&permit)?; }
         let artifact=verified_artifact(root,approved,&request.name,&request.to)?;
         let path=artifact.to_str().ok_or("unsafe_file")?;
         match update_current(&request,installed(&request.name)?.as_deref())? {

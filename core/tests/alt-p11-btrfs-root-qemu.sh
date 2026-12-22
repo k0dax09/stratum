@@ -28,6 +28,14 @@ for role in builder rescue;do
       debugfs -w -R "write ${pair%:*} ${pair##*:}" "$file"
     done
     debugfs -w -R "set_inode_field /opt/preflight-core mode 0100755" "$file"
+    if [[ ${STRATUM_ALT_BTRFS_HELPER:-0} == 1 ]];then
+      helper=$(realpath -e "${STRATUM_ALT_BTRFS_HELPER_BIN:?}")
+      issuer=$(realpath -e "${STRATUM_ALT_BTRFS_ISSUER_BIN:?}")
+      [[ $helper == "$target/"* && $issuer == "$target/"* ]]
+      debugfs -w -R "write $helper /opt/btrfs-helper" "$file"
+      debugfs -w -R "write $issuer /opt/btrfs-receipt-fixture" "$file"
+      for item in /opt/btrfs-helper /opt/btrfs-receipt-fixture;do debugfs -w -R "set_inode_field $item mode 0100755" "$file";done
+    fi
   fi
 done
 # Append an isolated initramfs overlay with same vendor modules + Btrfs mount.
@@ -67,10 +75,15 @@ run(){
 }
 run builder "$early" "$work/builder.ext4" '' -drive "file=$data,if=virtio,format=raw"
 grep -aF 'PASS: dedicated ALT Btrfs' "$work/builder.serial.log"
-run update "$work/btrfs-early.gz" "$data" 'stratum_btrfs_phase=update'
+marker="";[[ ${STRATUM_ALT_BTRFS_HELPER:-0} != 1 ]]||marker="stratum_btrfs_helper_fixture=1"
+run update "$work/btrfs-early.gz" "$data" "stratum_btrfs_phase=update $marker"
 grep -aF 'PASS: Btrfs root @ snapshot' "$work/update.serial.log"
 run rescue "$early" "$work/rescue.ext4" '' -drive "file=$data,if=virtio,format=raw"
 grep -aF 'PASS: offline rescue created' "$work/rescue.serial.log"
-run restored "$work/btrfs-early.gz" "$data" 'stratum_btrfs_phase=restored'
+run restored "$work/btrfs-early.gz" "$data" "stratum_btrfs_phase=restored $marker"
 grep -aF 'PASS: restored Btrfs root booted' "$work/restored.serial.log"
+if [[ ${STRATUM_ALT_BTRFS_HELPER:-0} == 1 ]];then
+  grep -aF 'PASS: Btrfs helper denied tampered generation and wrong snapshot, genuine receipt applied' "$work/update.serial.log"
+  grep -aF 'PASS: pre-update Btrfs receipt matches booted restored lineage' "$work/restored.serial.log"
+fi
 echo "PASS: ALT Btrfs root update and separate offline restored-root boot (disposable VM): $work"
