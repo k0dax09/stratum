@@ -21,6 +21,8 @@ jobs:
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+      - name: Test the PostgreSQL-enabled release configuration
+        run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: bash core/deploy/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable
@@ -36,6 +38,8 @@ jobs:
             sha256sum -c "$archive.tar.gz.sha256"
             tar -xzf "$archive.tar.gz" -C "$work"
           )
+          grep -Fx 'STRATUM_CORE_BACKEND=postgres' "$work/$archive/server.env.example"
+          grep -Fx 'STRATUM_CORE_BACKEND=sqlite' "$work/$archive/server.sqlite.env.example"
           export DESTDIR="$work/root"
           mkdir "$DESTDIR"
           bash "$work/$archive/install.sh" server
