@@ -1,0 +1,7 @@
+# Authoring metadata; pack_release.py generates the signed JSON release.
+id = "probe"
+version = "1.0.0"
+schema = "ping"
+publisher = "stratum-lab"
+author = "Example author"
+license = "AGPL-3.0-only"

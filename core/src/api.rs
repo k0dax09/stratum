@@ -27,6 +27,7 @@ mod module_install;
 mod postgres_runtime;
 mod recovery;
 mod rollout_plan;
+mod script_run;
 mod storage;
 
 #[derive(Clone, Copy)]
@@ -40,6 +41,7 @@ struct Inner {
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
     modules: Option<crate::module_catalog::Catalog>,
+    scripts: Option<crate::script_catalog::Catalog>,
 }
 
 enum Backend {
@@ -132,6 +134,7 @@ impl App {
             auth_key,
             admin_tag,
             modules: None,
+            scripts: None,
         })))
     }
 
@@ -190,6 +193,25 @@ impl App {
                     .modules = Some(catalog);
             }
             _ => return Err("module catalog needs directory, publisher, key and HTTPS".into()),
+        }
+        let root = std::env::var_os("STRATUM_CORE_SCRIPT_CATALOG_DIR");
+        let publisher = std::env::var("STRATUM_CORE_SCRIPT_PUBLISHER").ok();
+        let key = std::env::var("STRATUM_CORE_SCRIPT_PUBLISHER_KEY").ok();
+        match (root, publisher, key) {
+            (None, None, None) => {}
+            (Some(root), Some(publisher), Some(key)) if tls => {
+                let key = crate::module_bundle::decode_hex::<32>(&key)
+                    .ok_or("invalid script publisher key")?;
+                let catalog = crate::script_catalog::Catalog::open(
+                    std::path::Path::new(&root),
+                    publisher,
+                    key,
+                )?;
+                Arc::get_mut(&mut app.0)
+                    .ok_or("script catalog must be configured before serving")?
+                    .scripts = Some(catalog);
+            }
+            _ => return Err("script catalog needs directory, publisher, key and HTTPS".into()),
         }
         Ok(app)
     }
@@ -265,8 +287,18 @@ pub fn router(app: App) -> Router {
         .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(register_operator))
         .route("/v1/tasks", get(tasks).post(dispatch))
+        .route("/v1/scripts", get(script_run::list))
+        .route("/v1/scripts/run", post(script_run::run))
+        .route(
+            "/v1/agent/script-artifacts/{task_id}",
+            get(script_run::artifact),
+        )
         .route("/v1/modules", get(module_install::list))
         .route("/v1/modules/install", post(module_install::install))
+        .route("/v1/modules/replace", post(module_install::replace))
+        .route("/v1/modules/remove", post(module_install::remove))
+        .route("/v1/modules/status", post(module_install::status))
+        .route("/v1/modules/invoke", post(module_install::invoke))
         .route(
             "/v1/agent/module-artifacts/{task_id}",
             get(module_install::artifact),
@@ -690,6 +722,46 @@ async fn dispatch(
         // Verify the artifact before queuing; the agent independently verifies again.
         catalog.artifact(release).map_err(ApiError::internal)?;
     }
+    if matches!(
+        &input.action,
+        Action::ModuleReplace { .. }
+            | Action::ModuleRemove { .. }
+            | Action::ModuleStatus { .. }
+            | Action::ModuleInvoke { .. }
+    ) {
+        actor.admin()?;
+        if !matches!(input.expected_devices.as_ref(),Some(ids) if (1..=64).contains(&ids.len())) {
+            return Err(ApiError::bad(
+                "module lifecycle requires explicit group roster (1–64 devices)",
+            ));
+        }
+        if let Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } =
+            &input.action
+        {
+            let catalog = app.0.modules.as_ref().ok_or(module_install::UNAVAILABLE)?;
+            if catalog.get(&release.release.id, &release.release.version) != Some(release) {
+                return Err(ApiError::conflict(
+                    "module release is not in trusted catalog",
+                ));
+            }
+            catalog.artifact(release).map_err(ApiError::internal)?;
+        }
+    }
+    if let Action::ScriptRun { script, .. } = &input.action {
+        actor.admin()?;
+        let catalog = app.0.scripts.as_ref().ok_or(script_run::UNAVAILABLE)?;
+        if catalog.get(&script.script.id, &script.script.version) != Some(script) {
+            return Err(ApiError::conflict(
+                "script release is not in trusted catalog",
+            ));
+        }
+        if !matches!(input.expected_devices.as_ref(),Some(ids) if (1..=64).contains(&ids.len())) {
+            return Err(ApiError::bad(
+                "script execution requires explicit group roster (1–64 devices)",
+            ));
+        }
+        catalog.artifact(script).map_err(ApiError::internal)?;
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -764,13 +836,47 @@ fn dispatch_locked(
                 return Err(ApiError::conflict("group differs from expected devices"));
             }
         }
-        if matches!(&input.action, Action::ModuleInstall { .. }) {
+        if let Action::ModuleInstall { release } = &input.action {
             for id in expected.ok_or_else(|| ApiError::bad("module install requires roster"))? {
                 let detail = storage::device_card(tx, id, &input.group)?
                     .and_then(|card| card.inventory_detail);
-                if !module_install::compatible(detail.as_deref()) {
+                if !module_install::compatible(detail.as_deref(), &release.release.platform) {
                     return Err(ApiError::conflict(
                         "module installation requires compatible agent inventory",
+                    ));
+                }
+            }
+        }
+        if matches!(
+            &input.action,
+            Action::ModuleReplace { .. }
+                | Action::ModuleRemove { .. }
+                | Action::ModuleStatus { .. }
+                | Action::ModuleInvoke { .. }
+        ) {
+            let platform = match &input.action {
+                Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
+                    Some(release.release.platform.as_str())
+                }
+                _ => None,
+            };
+            for id in expected.ok_or_else(|| ApiError::bad("module lifecycle requires roster"))? {
+                let detail =
+                    storage::device_card(tx, id, &input.group)?.and_then(|c| c.inventory_detail);
+                if !module_install::lifecycle_compatible(detail.as_deref(), platform) {
+                    return Err(ApiError::conflict(
+                        "module lifecycle requires compatible agent inventory",
+                    ));
+                }
+            }
+        }
+        if let Action::ScriptRun { script, .. } = &input.action {
+            for id in expected.ok_or_else(|| ApiError::bad("script run requires roster"))? {
+                let detail =
+                    storage::device_card(tx, id, &input.group)?.and_then(|c| c.inventory_detail);
+                if !script_run::compatible(detail.as_deref(), &script.script.engine) {
+                    return Err(ApiError::conflict(
+                        "script execution requires compatible agent inventory",
                     ));
                 }
             }
@@ -995,7 +1101,7 @@ impl From<storage::TaskError> for ApiError {
             storage::TaskError::Pg(error) => Self::postgres_sql(&error),
             storage::TaskError::InvalidAction(error) => Self::internal(error),
             storage::TaskError::InvalidModuleReceipt => {
-                Self::bad("module installation receipt does not match signed release")
+                Self::bad("module or script receipt does not match assignment")
             }
             storage::TaskError::MissingSnapshotTarget => {
                 Self::internal("missing snapshot target for task")
@@ -1018,6 +1124,12 @@ async fn claim(
     let capable = headers
         .get("x-stratum-module-install")
         .is_some_and(|v| v == "1");
+    let lifecycle_capable = headers
+        .get("x-stratum-module-lifecycle")
+        .is_some_and(|v| v == "1");
+    let script_capable = headers
+        .get("x-stratum-script-run")
+        .is_some_and(|v| v == "1");
     let (device, group, credential) = actor.agent()?;
     let audit_actor = actor.audit_id();
     let agent = storage::TaskAgent {
@@ -1029,17 +1141,27 @@ async fn claim(
     #[cfg(feature = "postgres-storage")]
     if let Some(mut db) = app.pg().await? {
         return Ok(
-            match storage::postgres::claim_task_capable(&mut db, agent, capable).await? {
+            match storage::postgres::claim_task_capable(
+                &mut db,
+                agent,
+                capable,
+                script_capable,
+                lifecycle_capable,
+            )
+            .await?
+            {
                 Some(assignment) => Json(assignment).into_response(),
                 None => StatusCode::NO_CONTENT.into_response(),
             },
         );
     }
     let mut db = app.db()?;
-    Ok(match storage::claim_task(&mut db, agent, capable)? {
-        Some(assignment) => Json(assignment).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+    Ok(
+        match storage::claim_task(&mut db, agent, capable, script_capable, lifecycle_capable)? {
+            Some(assignment) => Json(assignment).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        },
+    )
 }
 
 async fn report(

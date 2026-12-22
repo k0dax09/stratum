@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use stratum_module_sdk::{
+    os_release,
     package_assess::{Request, Verdict},
     Envelope,
 };
@@ -26,17 +27,13 @@ fn shared_protocol_conformance() {
     for vector in vectors {
         let bytes = vector.input.as_bytes();
         let actual = match vector.kind.as_str() {
-            // The Rust codec decodes the envelope; the application then must
-            // check all ping fields, including the independently expected ID.
-            "ping" => Envelope::read(bytes)
-                .map_err(|e| e.to_string())
-                .and_then(|ping| {
-                    if ping == Envelope::ping("probe") {
-                        Ok(None)
-                    } else {
-                        Err("unexpected ping envelope".into())
-                    }
-                }),
+            "ping" => Envelope::read_ping(bytes, "probe")
+                .map(|_| None)
+                .map_err(|e| e.to_string()),
+            "os_release" => os_release::read_observation(bytes)
+                .and_then(|obs| os_release::write_observation(Vec::new(), &obs))
+                .map(|_| None)
+                .map_err(|e| e.to_string()),
             "package_request" => Request::read(bytes)
                 .map(|request| Some(request.verdict()))
                 .map_err(|e| e.to_string()),

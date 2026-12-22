@@ -19,3 +19,7 @@ directory writable by untrusted users. Exact field names, the 512-byte
 wire frame and typed verdicts are exercised by the shared conformance
 vectors. Stratum, not the module, is responsible for validating verdicts
 against the observed RPM data.
+
+Legacy OS metadata uses `ReadOsRelease` and `OsRelease.Write`.
+See the [shared SDK guide](../README.md) for offline signed catalog release
+creation; packaging and trust configuration are independent from the SDK.

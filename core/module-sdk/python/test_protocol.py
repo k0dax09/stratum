@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 from stratum_module_sdk import (Observation, ProtocolError, Verdict, read_assessment,
-                                read_ping, read_verdict, write_pong, write_verdict)
+                                read_ping, read_verdict, write_pong, write_verdict, read_os_release, write_os_release)
 
 
 def payload(data):
@@ -83,7 +83,7 @@ class ContractTests(unittest.TestCase):
         vectors = Path(__file__).resolve().parent.parent / "conformance" / "vectors.json"
         if not vectors.is_file():
             self.skipTest("shared conformance vectors not in this source copy")
-        codecs = {"ping": lambda wire: read_ping(wire, "probe"), "package_request": read_assessment, "verdict": read_verdict}
+        codecs = {"ping": lambda wire: read_ping(wire, "probe"), "package_request": read_assessment, "verdict": read_verdict, "os_release": read_os_release}
         for case in json.loads(vectors.read_text(encoding="utf-8")):
             with self.subTest(name=case["name"]):
                 codec = codecs[case["kind"]]
@@ -95,5 +95,9 @@ class ContractTests(unittest.TestCase):
                 reply = codec(wire)
                 if case["kind"] == "package_request":
                     self.assertEqual(reply.expected_verdict().value, case["verdict"])
+                elif case["kind"] == "os_release":
+                    out = io.BytesIO()
+                    write_os_release(out, reply)
+                    self.assertEqual(read_os_release(io.BytesIO(out.getvalue())), reply)
                 elif case["kind"] == "verdict" and "verdict" in case:
                     self.assertEqual(reply.value, case["verdict"])

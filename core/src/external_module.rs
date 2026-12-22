@@ -44,7 +44,12 @@ fn regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
-fn trusted_executable(id: &str, schema: &str) -> ModuleResult<PathBuf> {
+struct TrustedExecutable {
+    path: PathBuf,
+    kind: crate::module_bundle::RuntimeKind,
+    _lock: Option<File>,
+}
+fn trusted_executable(id: &str, schema: &str) -> ModuleResult<TrustedExecutable> {
     if !(1..=64).contains(&id.len())
         || id == MODULE_ID
         || !id
@@ -81,7 +86,15 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<PathBuf> {
             .ok()
             .and_then(|key| crate::module_bundle::decode_hex::<32>(&key))
             .ok_or("module publisher key not configured")?;
-        return crate::module_bundle::verify_installed(&root, id, schema, &publisher, &key);
+        let verified =
+            crate::module_bundle::verify_installed_release(&root, id, schema, &publisher, &key)?;
+        let kind = crate::module_bundle::RuntimeKind::from_platform(&verified.release.platform)
+            .ok_or("unsupported module runtime")?;
+        return Ok(TrustedExecutable {
+            path: verified.path,
+            kind,
+            _lock: Some(verified._lock),
+        });
     }
     let root = env::var_os("STRATUM_MODULE_DIR")
         .map(PathBuf::from)
@@ -121,7 +134,11 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<PathBuf> {
     {
         return Err("refusing privileged module execution");
     }
-    Ok(executable)
+    Ok(TrustedExecutable {
+        path: executable,
+        kind: crate::module_bundle::RuntimeKind::Static,
+        _lock: None,
+    })
 }
 
 pub fn check(id: &str) -> ModuleResult<Envelope> {
@@ -131,7 +148,7 @@ pub fn check(id: &str) -> ModuleResult<Envelope> {
     request
         .write(&mut input)
         .map_err(|_| "invalid module input")?;
-    let output = run_sandbox(&executable, &input)?;
+    let output = run_sandbox_kind(&executable.path, executable.kind, &input)?;
     let reply = Envelope::read(output.as_slice()).map_err(|_| "invalid module output")?;
     if reply != request.pong() {
         return Err("unexpected module response");
@@ -140,10 +157,20 @@ pub fn check(id: &str) -> ModuleResult<Envelope> {
 }
 
 pub fn package_assess(id: &str, package: &str, desired: &str) -> ModuleResult<Verdict> {
+    let executable = trusted_executable(id, package_assess::SCHEMA)?;
+    let request = package_request(package, desired)?;
+    let mut input = Vec::new();
+    request
+        .write(&mut input)
+        .map_err(|_| "invalid module input")?;
+    let output = run_sandbox_kind(&executable.path, executable.kind, &input)?;
+    checked_package_reply(&request, &output)
+}
+
+pub(crate) fn package_request(package: &str, desired: &str) -> ModuleResult<PackageRequest> {
     if env::var("STRATUM_CORE_PACKAGE_GRANT").as_deref() != Ok("package.read") {
         return Err("package.read is not granted");
     }
-    let executable = trusted_executable(id, package_assess::SCHEMA)?;
     PackageRequest::new(package, desired, PackageObservation::Missing)
         .map_err(|_| "invalid package assessment fields")?;
     let observation = match crate::alt_packages::package_check_alt(package)? {
@@ -154,23 +181,90 @@ pub fn package_assess(id: &str, package: &str, desired: &str) -> ModuleResult<Ve
         Err(_) => PackageObservation::QueryError,
     };
     // A multi-version or otherwise unrepresentable RPM result is not absence.
-    let request = PackageRequest::new(package, desired, observation)
+    PackageRequest::new(package, desired, observation)
         .or_else(|_| PackageRequest::new(package, desired, PackageObservation::QueryError))
-        .map_err(|_| "invalid package assessment fields")?;
-    let mut input = Vec::new();
-    request
-        .write(&mut input)
-        .map_err(|_| "invalid module input")?;
-    let output = run_sandbox(&executable, &input)?;
-    checked_package_reply(&request, &output)
+        .map_err(|_| "invalid package assessment fields")
 }
-
-fn checked_package_reply(request: &PackageRequest, output: &[u8]) -> ModuleResult<Verdict> {
+pub(crate) fn checked_package_reply(
+    request: &PackageRequest,
+    output: &[u8],
+) -> ModuleResult<Verdict> {
     let reply = Verdict::read(output).map_err(|_| "invalid module output")?;
     if reply != request.verdict() {
         return Err("unexpected package assessment");
     }
     Ok(reply)
+}
+pub(crate) fn invoke_managed(
+    root: &Path,
+    release: &crate::module_bundle::SignedRelease,
+    publisher: &str,
+    key: &[u8; 32],
+    input: &crate::module_bundle::InvokeInput,
+) -> ModuleResult<crate::module_bundle::InvokeReceipt> {
+    use crate::module_bundle::{self, InvokeInput, InvokeReceipt, InvokeResult, ReleasePin};
+    module_bundle::verify_release(release, publisher, key)?;
+    if !input.valid_for(&release.release) {
+        return Err("module invocation input schema mismatch");
+    }
+    if !env::var("STRATUM_TRUSTED_MODULES")
+        .unwrap_or_default()
+        .split(',')
+        .any(|id| id == release.release.id)
+    {
+        return Err("module is not trusted");
+    }
+    let verified = module_bundle::verify_installed_release(
+        root,
+        &release.release.id,
+        &release.release.schema,
+        publisher,
+        key,
+    )?;
+    if verified.release != release.release {
+        return Err("installed module differs from requested release");
+    }
+    let kind = module_bundle::RuntimeKind::from_platform(&verified.release.platform)
+        .ok_or("unsupported module runtime")?;
+    let mut bytes = Vec::new();
+    let result = match input {
+        InvokeInput::Ping {} => {
+            let request = Envelope::ping(&release.release.id);
+            request
+                .write(&mut bytes)
+                .map_err(|_| "invalid module input")?;
+            let output = run_sandbox_kind(&verified.path, kind, &bytes)?;
+            let reply = Envelope::read(output.as_slice()).map_err(|_| "invalid module output")?;
+            if reply != request.pong() {
+                return Err("unexpected module response");
+            }
+            InvokeResult::Ping { reply }
+        }
+        InvokeInput::PackageAssess {
+            package,
+            desired_version,
+        } => {
+            let request = package_request(package, desired_version)?;
+            request
+                .write(&mut bytes)
+                .map_err(|_| "invalid module input")?;
+            let verdict =
+                checked_package_reply(&request, &run_sandbox_kind(&verified.path, kind, &bytes)?)?;
+            if verdict == Verdict::QueryError {
+                return Err("package query failed");
+            }
+            InvokeResult::PackageAssess {
+                package: package.clone(),
+                desired_version: desired_version.clone(),
+                verdict,
+            }
+        }
+    };
+    Ok(InvokeReceipt {
+        module: release.release.id.clone(),
+        current: ReleasePin::from_release(&release.release),
+        result,
+    })
 }
 pub fn read_os_release() -> ModuleResult<String> {
     if env::var("STRATUM_CORE_OS_RELEASE_GRANT").as_deref() != Ok(PERMISSION) {
@@ -270,22 +364,65 @@ fn parse_os_release(text: &str) -> ModuleResult<Observation> {
 }
 
 fn run_sandbox(executable: &Path, input: &[u8]) -> ModuleResult<Vec<u8>> {
-    let mut child = Command::new("/usr/bin/bwrap")
-        .env_clear()
-        .args([
-            "--unshare-all",
-            "--unshare-user",
-            "--disable-userns",
-            "--cap-drop",
-            "ALL",
-            "--die-with-parent",
-            "--as-pid-1",
-            "--new-session",
-            "--clearenv",
-            "--ro-bind",
-        ])
-        .arg(executable)
-        .args([
+    run_sandbox_kind(executable, crate::module_bundle::RuntimeKind::Static, input)
+}
+pub(crate) fn run_sandbox_kind(
+    executable: &Path,
+    kind: crate::module_bundle::RuntimeKind,
+    input: &[u8],
+) -> ModuleResult<Vec<u8>> {
+    use crate::module_bundle::RuntimeKind;
+    crate::module_bundle::local_uid()?;
+    let runtime = crate::module_runtime::resolve(kind)?;
+    // Limits apply to the sandbox and descendants. Go's reserved virtual memory
+    // requires a larger address-space limit than the interpreted profiles;
+    // this is a bound on virtual address space, not a measured RSS target.
+    let as_limit = if kind == RuntimeKind::Static {
+        "--as=1073741824"
+    } else {
+        "--as=268435456"
+    };
+    let mut command = Command::new("/usr/bin/prlimit");
+    command.env_clear().args([
+        as_limit,
+        "--cpu=3",
+        "--nproc=64",
+        "--nofile=64",
+        "--fsize=1048576",
+        "--core=0",
+        "--",
+        "/usr/bin/bwrap",
+        "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
+        "--cap-drop",
+        "ALL",
+        "--die-with-parent",
+        "--as-pid-1",
+        "--new-session",
+        "--clearenv",
+    ]);
+    if let Some(profile) = runtime {
+        command
+            .arg("--ro-bind")
+            .arg(&profile.root)
+            .arg("/")
+            .args(["--dev", "/dev", "--ro-bind"])
+            .arg(executable)
+            .args([
+                "/module",
+                "--remount-ro",
+                "/",
+                "--chdir",
+                "/",
+                "--setenv",
+                "PATH",
+                "/usr/bin",
+                "--",
+            ])
+            .args(profile.argv());
+    } else {
+        command.arg("--ro-bind").arg(executable).args([
             "/module",
             "--remount-ro",
             "/",
@@ -293,7 +430,9 @@ fn run_sandbox(executable: &Path, input: &[u8]) -> ModuleResult<Vec<u8>> {
             "/",
             "--",
             "/module",
-        ])
+        ]);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -304,7 +443,14 @@ fn run_sandbox(executable: &Path, input: &[u8]) -> ModuleResult<Vec<u8>> {
     // deadline, so neither the sandbox nor its output can stall agent polling.
     let sent = child.stdin.take().expect("piped stdin").write_all(input);
     let result = (|| {
-        let deadline = Instant::now() + TIMEOUT;
+        // A cold Python stdlib import on slow machines (including TCG guests)
+        // can take several seconds; keep CPU bound unchanged and only widen wall time.
+        let wall_timeout = if kind == RuntimeKind::Python3 {
+            Duration::from_secs(10)
+        } else {
+            TIMEOUT
+        };
+        let deadline = Instant::now() + wall_timeout;
         loop {
             match child
                 .try_wait()

@@ -6,8 +6,19 @@ usage() {
   cat <<'EOF'
 Stratum. Управление группами компьютеров
 
+  scripts                          Каталог подписанных сценариев (admin, JSON)
+  script-run ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256        Выполнить ping-сценарий (admin, JSON)
+  script-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ ВЕРСИЯ  Сверить RPM через сценарий
+  script-results ГРУППА BATCH_ID   Результаты запуска сценария (JSON)
+  script-check ID ВЕРСИЯ           Проверить подписанный локальный сценарий
   modules                          Каталог подписанных модулей (admin, JSON)
   module-install ГРУППА ЗАПРОС ID ВЕРСИЯ [SHA256]   Установить точный модуль (admin, JSON)
+  module-update ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA   Заменить точный релиз (admin)
+  module-restore ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA  Восстановить удалённый релиз (admin)
+  module-remove ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256    Удалить точный релиз (admin)
+  module-status ГРУППА ЗАПРОС ID   Запросить фактическое состояние на группе (admin)
+  module-invoke ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256     Запустить точную ping-схему модуля
+  module-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ RPM_VER  Вызвать точную package_assess-схему
   module-results ГРУППА BATCH_ID   Результаты установки для всего назначения (JSON)
   rollouts [BEFORE_AT BEFORE_ID]  Список планов обновления и курсор (admin, JSON)
   rollout ID                       Просмотр плана обновления (admin, JSON)
@@ -79,11 +90,31 @@ version_pattern='^[a-zA-Z0-9:._+~^-]{1,128}$'
 action=$1
 group=${2:-}
 case "$action" in
-  module-results)
+  module-results|script-results)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
     ;;
-  modules)
+  modules|scripts)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
+    ;;
+  script-check)
+    [[ $# == 3 && $group =~ $id_pattern && $3 =~ $module_version_pattern && $3 != *..* ]] || fail 'укажите ID сценария и версию'
+    ;;
+  script-run|script-assess)
+    [[ $group =~ $id_pattern && ${3:-} =~ $id_pattern && ${4:-} =~ $id_pattern && ${5:-} =~ $module_version_pattern && ${5:-} != *..* && ${6:-} =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID сценария, версию и SHA256'
+    if [[ $action == script-run ]];then [[ $# == 6 ]] || fail 'неверное число аргументов';else [[ $# == 8 && $7 =~ $package_pattern && $8 =~ $version_pattern ]] || fail 'укажите пакет и точную версию';fi
+    ;;
+  module-status)
+    [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern ]] || fail 'укажите группу, запрос и ID модуля'
+    ;;
+  module-invoke|module-assess)
+    [[ $group =~ $id_pattern && ${3:-} =~ $id_pattern && ${4:-} =~ $id_pattern && ${5:-} =~ $module_version_pattern && ${5:-} != *..* && ${6:-} =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, версию и SHA256 модуля'
+    if [[ $action == module-invoke ]];then [[ $# == 6 ]] || fail 'неверное число аргументов';else [[ $# == 8 && $7 =~ $package_pattern && $8 =~ $version_pattern ]] || fail 'укажите пакет и точную версию';fi
+    ;;
+  module-update|module-restore)
+    [[ $# == 8 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ && $7 =~ $module_version_pattern && $7 != *..* && $8 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, прежнюю версию/SHA256 и целевую версию/SHA256'
+    ;;
+  module-remove)
+    [[ $# == 6 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, ожидаемую версию и SHA256'
     ;;
   module-install)
     [[ $# -ge 5 && $# -le 6 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern &&
@@ -152,11 +183,11 @@ case "$action" in
   *) fail 'неизвестная команда. Список команд выводит stratumctl --help' ;;
 esac
 
-if [[ $action == enroll || $action == join || $action == module-check || $action == module-package-assess ]]; then
+if [[ $action == enroll || $action == join || $action == module-check || $action == module-package-assess || $action == script-check ]]; then
   bin=${STRATUM_CORE_BIN:-stratum-core}
   command -v -- "$bin" >/dev/null || fail 'укажите путь к stratum-core в STRATUM_CORE_BIN'
   unset STRATUM_CORE_TOKEN STRATUM_CORE_ADMIN_TOKEN STRATUM_CORE_AGENT_TOKEN
-  if [[ $action == module-package-assess ]]; then exec "$bin" "$@"; fi
+  if [[ $action == module-package-assess || $action == script-check ]]; then exec "$bin" "$@"; fi
   if [[ $action == module-check ]]; then
     if [[ $# == 2 ]]; then exec "$bin" module-check "$2"; fi
     exec "$bin" os-release-check
@@ -215,11 +246,58 @@ render_tasks() {
 }
 
 case "$action" in
-  module-results)
+  module-results|script-results)
     request "$url/v1/tasks?group=$group&batch_id=$3" | jq -ae .
+    ;;
+  scripts)
+    request "$url/v1/scripts" | jq -ae .
+    ;;
+  script-run|script-assess)
+    selected=$(request "$url/v1/scripts" | jq -ce --arg id "$4" --arg version "$5" '[.items[] | select(.id==$id and .version==$version)] | select(length==1) | .[0]')
+    digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
+    [[ $6 == "$digest" ]] || fail 'SHA256 сценария изменился'
+    if [[ $action == script-run ]];then
+      jq -e '.schema=="ping"' <<<"$selected" >/dev/null || fail 'ожидался ping-сценарий'
+      input='{"kind":"ping"}'
+    else
+      jq -e '.schema=="package_assess"' <<<"$selected" >/dev/null || fail 'ожидался package_assess-сценарий'
+      input=$(jq -nc --arg package "$7" --arg version "$8" '{kind:"package_assess",package:$package,desired_version:$version}')
+    fi
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$digest" --argjson roster "$roster" --argjson input "$input" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster,input:$input}')
+    post scripts/run "$payload" --header "Idempotency-Key: $3" | jq -ae .
     ;;
   modules)
     request "$url/v1/modules" | jq -ae .
+    ;;
+  module-status)
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$4" --argjson roster "$roster" '{group:$group,id:$id,expected_devices:$roster}')
+    post modules/status "$payload" --header "Idempotency-Key: $3" | jq -ae .
+    ;;
+  module-invoke|module-assess)
+    selected=$(request "$url/v1/modules" | jq -ce --arg id "$4" --arg version "$5" '[.items[] | select(.id==$id and .version==$version)] | select(length==1) | .[0]')
+    digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
+    [[ $6 == "$digest" ]] || fail 'SHA256 модуля изменился'
+    if [[ $action == module-invoke ]];then jq -e '.schema=="ping"' <<<"$selected" >/dev/null || fail 'ожидался ping-модуль'; input='{"kind":"ping"}'
+    else jq -e '.schema=="package_assess"' <<<"$selected" >/dev/null || fail 'ожидался package_assess-модуль'; input=$(jq -nc --arg package "$7" --arg version "$8" '{kind:"package_assess",package:$package,desired_version:$version}');fi
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$digest" --argjson roster "$roster" --argjson input "$input" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster,input:$input}')
+    post modules/invoke "$payload" --header "Idempotency-Key: $3" | jq -ae .
+    ;;
+  module-update|module-restore)
+    selected=$(request "$url/v1/modules" | jq -ce --arg id "$4" --arg version "$7" '[.items[] | select(.id==$id and .version==$version)] | select(length==1) | .[0]')
+    digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
+    [[ $8 == "$digest" ]] || fail 'SHA256 целевого релиза изменился'
+    restore=false;[[ $action == module-restore ]] && restore=true
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$4" --arg previous_version "$5" --arg previous_sha "$6" --arg version "$7" --arg digest "$digest" --argjson restore "$restore" --argjson roster "$roster" '{group:$group,id:$id,version:$version,sha256:$digest,previous:{version:$previous_version,sha256:$previous_sha},restore:$restore,expected_devices:$roster}')
+    post modules/replace "$payload" --header "Idempotency-Key: $3" | jq -ae .
+    ;;
+  module-remove)
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$6" --argjson roster "$roster" '{group:$group,id:$id,previous:{version:$version,sha256:$digest},expected_devices:$roster}')
+    post modules/remove "$payload" --header "Idempotency-Key: $3" | jq -ae .
     ;;
   module-install)
     selected=$(request "$url/v1/modules" | jq -ce --arg id "$4" --arg version "$5" '

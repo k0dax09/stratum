@@ -77,6 +77,12 @@ else
   sed -i '/^STRATUM_CORE_AGENT_TOKEN=/d;/^STRATUM_CORE_PACKAGE_\(INSTALL\|UPDATE\)_/d;/^STRATUM_MODULE_DIR=/d;/^STRATUM_TRUSTED_MODULES=/d;/^STRATUM_CORE_PACKAGE_GRANT=/d;/^STRATUM_CORE_INVENTORY_GRANT=/d' /etc/stratum/agent.env
   install -d -o stratum-agent -g stratum-agent -m0700 /var/lib/stratum-agent /var/lib/stratum-agent/modules
   printf '%s\n' "STRATUM_CORE_AGENT_TOKEN=$(cat /opt/module-agent.key)" 'STRATUM_CORE_INVENTORY_GRANT=inventory.read' 'STRATUM_CORE_PACKAGE_GRANT=package.read' 'STRATUM_MANAGED_MODULE_DIR=/var/lib/stratum-agent/modules' 'STRATUM_CORE_MODULE_INSTALL_ALLOWLIST=package-assess' 'STRATUM_MODULE_PUBLISHER=stratum-lab' "STRATUM_MODULE_PUBLISHER_KEY=$publisher" >> /etc/stratum/agent.env
+  if [[ -f /opt/module-runtimes.tar ]];then
+    install -d -m0755 /opt/stratum/runtimes
+    tar --no-same-owner -xf /opt/module-runtimes.tar -C /opt/stratum/runtimes
+    chmod -R go-w /opt/stratum/runtimes
+    printf '%s\n' 'STRATUM_MODULE_RUNTIME_ROOT=/opt/stratum/runtimes' >> /etc/stratum/agent.env
+  fi
   if [[ $role == test ]];then
     printf '%s\n' 'STRATUM_CORE_MODULE_INSTALL_GRANT=module.install' 'STRATUM_TRUSTED_MODULES=package-assess' >>/etc/stratum/agent.env
   fi

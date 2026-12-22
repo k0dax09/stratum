@@ -19,7 +19,7 @@ pub(crate) struct Catalog {
     entries: BTreeMap<(String, String), Entry>,
 }
 
-fn real_directory(path: &Path) -> Result<(), &'static str> {
+pub(crate) fn real_directory(path: &Path) -> Result<(), &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "catalog directory unavailable")?;
     if !meta.is_dir()
         || meta.permissions().mode() & 0o022 != 0
@@ -32,7 +32,7 @@ fn real_directory(path: &Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
-fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
     let first = fs::symlink_metadata(path).map_err(|_| "catalog file unavailable")?;
     if !first.is_file() || first.permissions().mode() & 0o022 != 0 || first.len() > limit as u64 {
         return Err("unsafe or oversized catalog file");

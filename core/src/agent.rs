@@ -122,6 +122,8 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
                 "0"
             },
         )
+        .header("x-stratum-script-run", "1")
+        .header("x-stratum-module-lifecycle", "1")
         .bearer_auth(token)
         .send()?;
     let response = response.error_for_status()?;
@@ -136,6 +138,46 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         Action::DeviceLabel { .. } => (Outcome::Applied, apply(local_db, &assignment)?),
         Action::ModuleInstall { release } if assignment.action.validate() => {
             match install_module(client, base, token, &assignment, release) {
+                Ok(report) => (Outcome::Applied, report),
+                Err(error) => (Outcome::Failed, error.to_owned()),
+            }
+        }
+        Action::ModuleReplace {
+            release,
+            previous,
+            restore,
+        } if assignment.action.validate() => match replace_module(
+            client,
+            base,
+            token,
+            &assignment,
+            release,
+            previous,
+            *restore,
+        ) {
+            Ok(report) => (Outcome::Applied, report),
+            Err(error) => (Outcome::Failed, error.into()),
+        },
+        Action::ModuleRemove { id, previous } if assignment.action.validate() => {
+            match remove_module(base, id, previous) {
+                Ok(report) => (Outcome::Applied, report),
+                Err(error) => (Outcome::Failed, error.into()),
+            }
+        }
+        Action::ModuleStatus { id } if assignment.action.validate() => {
+            match status_module(base, id) {
+                Ok(report) => (Outcome::Applied, report),
+                Err(error) => (Outcome::Failed, error.into()),
+            }
+        }
+        Action::ModuleInvoke { release, input } if assignment.action.validate() => {
+            match invoke_module(base, release, input) {
+                Ok(report) => (Outcome::Applied, report),
+                Err(error) => (Outcome::Failed, error.into()),
+            }
+        }
+        Action::ScriptRun { script, input } if assignment.action.validate() => {
+            match run_script(client, base, token, &assignment, script, input) {
                 Ok(report) => (Outcome::Applied, report),
                 Err(error) => (Outcome::Failed, error.to_owned()),
             }
@@ -292,6 +334,11 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
             Err("group update action must be projected to one device")
         }
         Action::ModuleInstall { .. } => Err("expected module artifact transport"),
+        Action::ScriptRun { .. } => Err("expected script artifact transport"),
+        Action::ModuleReplace { .. }
+        | Action::ModuleRemove { .. }
+        | Action::ModuleStatus { .. }
+        | Action::ModuleInvoke { .. } => Err("expected module lifecycle transport"),
         Action::DeviceLabel { .. } => Err("expected a separate assignment"),
     }
 }
@@ -463,6 +510,9 @@ fn install_module(
         .and_then(|key| module_bundle::decode_hex::<32>(&key))
         .ok_or("module publisher key not configured")?;
     module_bundle::verify_release(signed, &publisher, &key)?;
+    let runtime = module_bundle::RuntimeKind::from_platform(&signed.release.platform)
+        .ok_or("unsupported module runtime")?;
+    crate::module_runtime::resolve(runtime)?;
     let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
         .map(std::path::PathBuf::from)
         .ok_or("managed module root not configured")?;
@@ -505,6 +555,184 @@ fn install_module(
         result,
     })
     .map_err(|_| "cannot encode module install receipt")
+}
+
+fn lifecycle_config(
+    base: &Url,
+    id: &str,
+    grant_var: &str,
+    grant: &str,
+    allow_var: &str,
+) -> Result<(std::path::PathBuf, String, [u8; 32]), &'static str> {
+    if base.scheme() != "https" || !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("module lifecycle requires supported Linux and pinned HTTPS");
+    }
+    if std::env::var(grant_var).as_deref() != Ok(grant) {
+        return Err("module lifecycle grant missing");
+    }
+    if !std::env::var(allow_var)
+        .unwrap_or_default()
+        .split(',')
+        .any(|entry| entry == id)
+    {
+        return Err("module lifecycle ID not in local allowlist");
+    }
+    let root = std::env::var_os("STRATUM_MANAGED_MODULE_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or("managed module root not configured")?;
+    let publisher =
+        std::env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
+    let key = std::env::var("STRATUM_MODULE_PUBLISHER_KEY")
+        .ok()
+        .and_then(|k| crate::module_bundle::decode_hex::<32>(&k))
+        .ok_or("module publisher key not configured")?;
+    Ok((root, publisher, key))
+}
+fn replace_module(
+    client: &Client,
+    base: &Url,
+    token: &str,
+    assignment: &Assignment,
+    signed: &crate::module_bundle::SignedRelease,
+    previous: &crate::module_bundle::ReleasePin,
+    restore: bool,
+) -> Result<String, &'static str> {
+    use crate::module_bundle;
+    let (root, publisher, key) = lifecycle_config(
+        base,
+        &signed.release.id,
+        "STRATUM_CORE_MODULE_UPDATE_GRANT",
+        "module.update",
+        "STRATUM_CORE_MODULE_UPDATE_ALLOWLIST",
+    )?;
+    module_bundle::verify_release(signed, &publisher, &key)?;
+    crate::module_runtime::resolve(
+        module_bundle::RuntimeKind::from_platform(&signed.release.platform)
+            .ok_or("unsupported module runtime")?,
+    )?;
+    if assignment.id <= 0 || assignment.attempt <= 0 {
+        return Err("invalid module lease");
+    }
+    let endpoint = base
+        .join(&format!(
+            "v1/agent/module-artifacts/{}?attempt={}",
+            assignment.id, assignment.attempt
+        ))
+        .map_err(|_| "invalid module artifact endpoint")?;
+    let response = client
+        .get(endpoint)
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "module download failed")?;
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|n| n != signed.release.size)
+    {
+        return Err("module download rejected or size mismatch");
+    }
+    let mut bytes = Vec::new();
+    response
+        .take((module_bundle::MAX_ARTIFACT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "module download failed")?;
+    let result = if restore {
+        module_bundle::restore_bundle(&root, previous, signed, &publisher, &key, &bytes)?
+    } else {
+        module_bundle::replace_bundle(&root, previous, signed, &publisher, &key, &bytes)?
+    };
+    serde_json::to_string(&module_bundle::ReplaceReceipt {
+        module: signed.release.id.clone(),
+        previous: previous.clone(),
+        current: module_bundle::ReleasePin::from_release(&signed.release),
+        restore,
+        result,
+    })
+    .map_err(|_| "cannot encode module lifecycle receipt")
+}
+fn remove_module(
+    base: &Url,
+    id: &str,
+    previous: &crate::module_bundle::ReleasePin,
+) -> Result<String, &'static str> {
+    let (root, publisher, key) = lifecycle_config(
+        base,
+        id,
+        "STRATUM_CORE_MODULE_REMOVE_GRANT",
+        "module.remove",
+        "STRATUM_CORE_MODULE_REMOVE_ALLOWLIST",
+    )?;
+    let result = crate::module_bundle::remove_bundle(&root, id, previous, &publisher, &key)?;
+    serde_json::to_string(&crate::module_bundle::RemoveReceipt {
+        module: id.into(),
+        previous: previous.clone(),
+        result,
+    })
+    .map_err(|_| "cannot encode module removal receipt")
+}
+fn status_module(base: &Url, id: &str) -> Result<String, &'static str> {
+    let (root, publisher, key) = lifecycle_config(
+        base,
+        id,
+        "STRATUM_CORE_MODULE_READ_GRANT",
+        "module.read",
+        "STRATUM_CORE_MODULE_READ_ALLOWLIST",
+    )?;
+    let receipt = crate::module_bundle::inspect_bundle(&root, id, &publisher, &key)?;
+    serde_json::to_string(&receipt).map_err(|_| "cannot encode module status")
+}
+fn invoke_module(
+    base: &Url,
+    release: &crate::module_bundle::SignedRelease,
+    input: &crate::module_bundle::InvokeInput,
+) -> Result<String, &'static str> {
+    let (root, publisher, key) = lifecycle_config(
+        base,
+        &release.release.id,
+        "STRATUM_CORE_MODULE_RUN_GRANT",
+        "module.run",
+        "STRATUM_CORE_MODULE_RUN_ALLOWLIST",
+    )?;
+    let receipt = crate::external_module::invoke_managed(&root, release, &publisher, &key, input)?;
+    serde_json::to_string(&receipt).map_err(|_| "cannot encode module invocation receipt")
+}
+fn run_script(
+    client: &Client,
+    base: &Url,
+    token: &str,
+    assignment: &Assignment,
+    script: &crate::script_release::SignedScript,
+    input: &crate::script_release::ScriptInput,
+) -> Result<String, &'static str> {
+    if base.scheme() != "https" || assignment.id <= 0 || assignment.attempt <= 0 {
+        return Err("script execution requires pinned HTTPS");
+    }
+    crate::script_release::preflight(script)?;
+    let endpoint = base
+        .join(&format!(
+            "v1/agent/script-artifacts/{}?attempt={}",
+            assignment.id, assignment.attempt
+        ))
+        .map_err(|_| "invalid script endpoint")?;
+    let response = client
+        .get(endpoint)
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "script download failed")?;
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|n| n != script.script.size)
+    {
+        return Err("script download rejected or size mismatch");
+    }
+    let mut bytes = Vec::new();
+    response
+        .take((crate::module_bundle::MAX_SCRIPT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "script download failed")?;
+    let receipt = crate::script_release::run(script, &bytes, input)?;
+    serde_json::to_string(&receipt).map_err(|_| "cannot encode script receipt")
 }
 
 #[cfg(test)]

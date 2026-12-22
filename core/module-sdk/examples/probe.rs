@@ -2,9 +2,6 @@ use std::io;
 use stratum_module_sdk::Envelope;
 
 fn main() -> io::Result<()> {
-    let request = Envelope::read(io::stdin().lock())?;
-    if request != Envelope::ping("probe") {
-        return Err(io::Error::other("unexpected request"));
-    }
+    let request = Envelope::read_ping(io::stdin().lock(), "probe")?;
     request.pong().write(io::stdout().lock())
 }

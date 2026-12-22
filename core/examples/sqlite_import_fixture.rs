@@ -1,4 +1,7 @@
 //! Synthetic migration smoke helper; never opens a user-supplied database.
+#[allow(dead_code)]
+#[path = "../src/script_contract.rs"]
+mod script_contract;
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},

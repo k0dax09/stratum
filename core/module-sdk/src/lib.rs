@@ -112,6 +112,25 @@ impl Envelope {
     pub fn read(input: impl Read) -> io::Result<Self> {
         decode(input)
     }
+    /// Read a ping addressed to this module. Unlike read(), this validates direction,
+    /// protocol, schema, message and the independently configured ID.
+    pub fn read_ping(input: impl Read, expected_id: &str) -> io::Result<Self> {
+        let request = Self::read(input)?;
+        if expected_id.is_empty()
+            || expected_id.len() > 64
+            || !expected_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || matches!(expected_id, "os_release" | "os-release")
+            || request != Self::ping(expected_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected ping request",
+            ));
+        }
+        Ok(request)
+    }
     pub fn write(&self, output: impl Write) -> io::Result<()> {
         encode(output, self)
     }

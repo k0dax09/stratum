@@ -1,0 +1,74 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import build_script
+import pack_release
+import pack_script as pack
+
+ROOT = Path(__file__).resolve().parent
+
+
+class ScriptPackTests(unittest.TestCase):
+    def metadata(self, **changes):
+        options = dict(id="probe", version_id="1.0.0", engine="bash", schema="ping",
+                       publisher="lab", author="Автор", license_id="AGPL-3.0-only", data=b"echo hello")
+        options.update(changes)
+        return pack.metadata(**options)
+
+    def test_shape_and_domain(self):
+        script = self.metadata()
+        self.assertEqual(list(script), ["id", "version", "engine", "schema", "publisher",
+                         "author", "license", "permissions", "size", "sha256"])
+        self.assertEqual(script["permissions"], [])
+        self.assertTrue(pack.canonical(script).startswith(b"STRATUM-SCRIPT-RELEASE-V1\0"))
+        self.assertFalse(pack.canonical(script).startswith(pack_release.DOMAIN))
+        self.assertIn('Автор'.encode(), pack.canonical(script))
+        self.assertEqual(self.metadata(engine="lua54")["engine"],"lua54")
+
+    def test_invalid_metadata(self):
+        for changes in (dict(engine="python3"),dict(id="../bad"),dict(id="os_release"),
+                        dict(version_id="1..2"),dict(schema="os_release"),dict(author=" A"),
+                        dict(publisher="invalid/path"),dict(data=b""),dict(data=b"\0"),
+                        dict(data=b"\xff"),dict(data=b"x"*(pack.MAX_SCRIPT+1))):
+            with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
+                self.metadata(**changes)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_cli_signature_and_domain_separation(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            key, public = root/"key.pem", root/"pub.pem"
+            subprocess.run(["openssl","genpkey","-algorithm","Ed25519","-out",key],check=True)
+            subprocess.run(["openssl","pkey","-in",key,"-pubout","-out",public],check=True)
+            for engine, suffix in (("bash","sh"),("lua54","lua")):
+                with self.subTest(engine=engine):
+                    binary = root / engine
+                    binary.write_text(build_script.assemble(engine, (ROOT/"examples/scripts"/("probe."+suffix)).read_text()))
+                    command = [sys.executable,ROOT/"pack_script.py","--key",key,"--artifact",binary,
+                               "--manifest",ROOT/"examples/scripts"/("probe-"+("lua" if engine=="lua54" else "bash")+".toml"),
+                               "--output",root/("out-"+engine)]
+                    result = json.loads(subprocess.check_output(command))
+                    destination = Path(result["directory"])
+                    signed = json.loads((destination/"script.json").read_text())
+                    self.assertEqual((destination/"script").read_bytes(),binary.read_bytes())
+                    self.assertEqual(signed["script"]["engine"],engine)
+                    self.assertEqual(set(signed),{"script","signature"})
+                    message, signature = root/"message",root/"signature"
+                    signature.write_bytes(bytes.fromhex(signed["signature"]))
+                    verify = ["openssl","pkeyutl","-verify","-rawin","-pubin","-inkey",public,
+                              "-in",message,"-sigfile",signature]
+                    message.write_bytes(pack.canonical(signed["script"]))
+                    self.assertEqual(subprocess.run(verify,capture_output=True).returncode,0)
+                    message.write_bytes(pack_release.DOMAIN+pack.canonical(signed["script"])[len(pack.DOMAIN):])
+                    self.assertNotEqual(subprocess.run(verify,capture_output=True).returncode,0)
+                    self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
+                    self.assertEqual(signed,json.loads((destination/"script.json").read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()

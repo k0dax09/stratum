@@ -28,6 +28,12 @@ raise ProtocolError; they do not become a normal verdict. Input and
 output are limited to 512 bytes including framing whitespace/newline.
 
 This is a codec package, not a standalone sandbox executable: ordinary
-Python scripts still need a Python interpreter and are not directly
-runnable in Stratum's current executable-only sandbox. There is no
+Python scripts still need an explicitly supported Python runtime and
+cannot run as static ELF modules. There is no
 fleet client, enrolment, or remote execution API here.
+
+Legacy OS metadata is separate: `read_os_release` / `write_os_release`.
+Build a self-contained signed-script candidate with the common
+`build_script.py` and `pack_release.py` described in the
+[shared SDK guide](../README.md). Signing a script does not make it a native
+ELF and does not enable a Python runtime on the agent.

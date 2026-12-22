@@ -46,7 +46,7 @@ def _read(stream: BinaryIO):
 
 
 def _write(stream: BinaryIO, value):
-    data = json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    data = json.dumps(value, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
     if len(data) > MESSAGE_LIMIT:
         raise ProtocolError("module output exceeds size limit")
     offset = 0
@@ -72,7 +72,7 @@ class Ping:
     id: str
 
     def __post_init__(self):
-        if not _matches(_ID, self.id) or self.id == "os_release":
+        if not _matches(_ID, self.id) or self.id in ("os_release", "os-release"):
             raise ProtocolError("invalid or reserved module ID")
 
 
@@ -157,3 +157,33 @@ def read_verdict(stream: BinaryIO, assessment: Optional[Assessment] = None) -> V
     if assessment is not None and reply is not assessment.expected_verdict():
         raise ProtocolError("verdict contradicts host observation")
     return reply
+
+
+@dataclass(frozen=True)
+class OsRelease:
+    """Legacy OS metadata supplied by the agent, not an RPM observation."""
+    id: str
+    version_id: Optional[str] = None
+
+    def __post_init__(self):
+        for value in (self.id, self.version_id):
+            if value is not None:
+                if not isinstance(value, str):
+                    raise ProtocolError("invalid OS release field")
+                try:
+                    value.encode("utf-8")
+                except UnicodeError as error:
+                    raise ProtocolError("invalid OS release Unicode") from error
+        if not isinstance(self.id, str):
+            raise ProtocolError("invalid OS release ID")
+
+
+def read_os_release(stream: BinaryIO) -> OsRelease:
+    obj = _read(stream)
+    if not isinstance(obj, dict) or "id" not in obj or set(obj) - {"id", "version_id"}:
+        raise ProtocolError("invalid OS release observation")
+    return OsRelease(**obj)
+
+
+def write_os_release(stream: BinaryIO, observation: OsRelease):
+    _write(stream, {"id": observation.id, "version_id": observation.version_id})
