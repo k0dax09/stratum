@@ -1,26 +1,20 @@
 mod agent;
-#[path = "../../modules/alt-packages/mod.rs"]
-mod alt_packages;
 mod api;
 mod contract;
-mod enrollment;
-mod exact_helper;
+mod db;
 mod host;
-mod inventory;
-#[cfg(feature = "postgres-storage")]
-mod migration;
-#[cfg(feature = "postgres-storage")]
-#[path = "migration/command.rs"]
-mod migration_command;
-#[cfg(feature = "postgres-storage")]
-mod postgres_local;
-mod recovery_proof;
-mod snapshot_preflight;
+mod recovery;
 mod transport;
 
 mod modules;
 mod runtime;
 mod scripts;
+
+pub(crate) use agent::enrollment;
+#[cfg(feature = "postgres-storage")]
+pub(crate) use db::{migration, migration_command, postgres_local};
+pub(crate) use host::{exact_helper, inventory, packages as alt_packages};
+pub(crate) use recovery::{preflight as snapshot_preflight, proof as recovery_proof};
 
 // Keep the existing domain names at the crate seam while responsibilities live together.
 pub(crate) use modules::{
