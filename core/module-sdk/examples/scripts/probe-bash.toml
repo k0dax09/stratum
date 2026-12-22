@@ -1,0 +1,8 @@
+# Signed automation script, not a module manifest.
+id = "probe"
+version = "1.0.0"
+engine = "bash"
+schema = "ping"
+publisher = "stratum-lab"
+author = "Example author"
+license = "AGPL-3.0-only"

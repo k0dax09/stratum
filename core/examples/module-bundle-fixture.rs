@@ -109,6 +109,124 @@ mod tests {
         SignedRelease { release, signature }
     }
     #[test]
+    fn update_requires_exact_previous_identity_and_is_atomic_replay_safe() {
+        use module_bundle::{
+            install_bundle, replace_bundle, InstallOutcome, ReleasePin, ReplaceOutcome,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let old_bytes = elf();
+        let old = sign(release(&old_bytes), &key);
+        let mut new_bytes = old_bytes.clone();
+        new_bytes[127] = 7;
+        let mut new_meta = release(&new_bytes);
+        new_meta.version = "2.0.0".into();
+        let new = sign(new_meta, &key);
+        assert_eq!(
+            install_bundle(&root, &old, "stratum-lab", public, &old_bytes),
+            Ok(InstallOutcome::Installed)
+        );
+        let old_pin = ReleasePin::from_release(&old.release);
+        let new_pin = ReleasePin::from_release(&new.release);
+        let mut wrong = old_pin.clone();
+        wrong.sha256 = "ab".repeat(32);
+        assert!(replace_bundle(&root, &wrong, &new, "stratum-lab", public, &new_bytes).is_err());
+        assert!(replace_bundle(&root, &old_pin, &new, "stratum-lab", public, &old_bytes).is_err());
+        assert_eq!(
+            std::fs::read(root.join("package-assess/module")).unwrap(),
+            old_bytes
+        );
+        let held = module_bundle::verify_installed_release(
+            &root,
+            "package-assess",
+            "package_assess",
+            "stratum-lab",
+            public,
+        )
+        .unwrap();
+        assert!(replace_bundle(&root, &old_pin, &new, "stratum-lab", public, &new_bytes).is_err());
+        drop(held);
+        assert_eq!(
+            replace_bundle(&root, &old_pin, &new, "stratum-lab", public, &new_bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            replace_bundle(&root, &old_pin, &new, "stratum-lab", public, &new_bytes),
+            Ok(ReplaceOutcome::AlreadyUpdated)
+        );
+        assert!(replace_bundle(&root, &wrong, &new, "stratum-lab", public, &new_bytes).is_err());
+        assert_eq!(
+            std::fs::read(root.join("package-assess/module")).unwrap(),
+            new_bytes
+        );
+        assert_eq!(
+            replace_bundle(&root, &new_pin, &old, "stratum-lab", public, &old_bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            std::fs::read(root.join("package-assess/module")).unwrap(),
+            old_bytes
+        );
+    }
+    #[test]
+    fn removal_keeps_tombstone_and_explicit_restore_requires_exact_pin() {
+        use module_bundle::{
+            install_bundle, remove_bundle, restore_bundle, ReleasePin, RemoveOutcome,
+            ReplaceOutcome,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let bytes = elf();
+        let signed = sign(release(&bytes), &key);
+        let pin = ReleasePin::from_release(&signed.release);
+        install_bundle(&root, &signed, "stratum-lab", public, &bytes).unwrap();
+        let mut wrong = pin.clone();
+        wrong.sha256 = "ab".repeat(32);
+        assert!(remove_bundle(&root, &signed.release.id, &wrong, "stratum-lab", public).is_err());
+        assert_eq!(
+            remove_bundle(&root, &signed.release.id, &pin, "stratum-lab", public),
+            Ok(RemoveOutcome::Removed)
+        );
+        assert_eq!(
+            remove_bundle(&root, &signed.release.id, &pin, "stratum-lab", public),
+            Ok(RemoveOutcome::AlreadyRemoved)
+        );
+        assert!(root.join("package-assess").is_dir());
+        assert!(!root.join("package-assess/module").exists());
+        assert!(module_bundle::verify_installed_release(
+            &root,
+            "package-assess",
+            "package_assess",
+            "stratum-lab",
+            public
+        )
+        .is_err());
+        assert!(install_bundle(&root, &signed, "stratum-lab", public, &bytes).is_err());
+        assert!(restore_bundle(&root, &wrong, &signed, "stratum-lab", public, &bytes).is_err());
+        assert_eq!(
+            restore_bundle(&root, &pin, &signed, "stratum-lab", public, &bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            restore_bundle(&root, &pin, &signed, "stratum-lab", public, &bytes),
+            Ok(ReplaceOutcome::AlreadyUpdated)
+        );
+        assert_eq!(
+            std::fs::read(root.join("package-assess/module")).unwrap(),
+            bytes
+        );
+    }
+    #[test]
     fn atomic_install_replay_and_conflicts_leave_existing_artifact_unchanged() {
         use module_bundle::{install_bundle, InstallOutcome};
         use std::os::unix::fs::{symlink, PermissionsExt};
@@ -230,6 +348,34 @@ mod tests {
         assert!(Catalog::open(tmp.path(), "stratum-lab".into(), *public).is_err());
     }
 
+    #[test]
+    fn optional_script_contract_requires_literal_utf8_and_exact_runtime() {
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        for platform in ["linux-x86_64-bash", "linux-x86_64-lua54"] {
+            let body = b"automation";
+            let meta = Release {
+                platform: platform.into(),
+                ..release(body)
+            };
+            assert!(verify_bundle(&sign(meta, &key), "stratum-lab", public, body).is_err());
+        }
+        for platform in ["linux-x86_64-python3"] {
+            let script = b"test module script";
+            let meta = Release {
+                platform: platform.into(),
+                ..release(script)
+            };
+            assert!(verify_bundle(&sign(meta, &key), "stratum-lab", public, script).is_ok());
+            for script in [b"bad\0text".as_slice(), &[0xff], b""] {
+                let meta = Release {
+                    platform: platform.into(),
+                    ..release(script)
+                };
+                assert!(verify_bundle(&sign(meta, &key), "stratum-lab", public, script).is_err());
+            }
+        }
+    }
     #[test]
     fn signed_metadata_binds_identity_version_bytes_and_supported_contract() {
         let key = signer();

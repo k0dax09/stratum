@@ -25,5 +25,21 @@
   {"name":"legacy_is_not_ping","kind":"ping","input":"{\"id\":\"altlinux\",\"version_id\":\"11\"}","valid":false},
   {"name":"legacy_is_not_assessment","kind":"package_request","input":"{\"id\":\"altlinux\",\"version_id\":\"11\"}","valid":false},
   {"name":"ping_is_not_assessment","kind":"package_request","input":"{\"id\":\"probe\",\"protocol\":1,\"schema\":\"ping\",\"payload\":\"ping\"}","valid":false},
-  {"name":"assessment_is_not_ping","kind":"ping","input":"{\"package\":\"bash\",\"desired_version\":\"1-alt1\",\"observation\":{\"state\":\"missing\"}}","valid":false}
+  {"name":"assessment_is_not_ping","kind":"ping","input":"{\"package\":\"bash\",\"desired_version\":\"1-alt1\",\"observation\":{\"state\":\"missing\"}}","valid":false},
+  {"name":"os_version","kind":"os_release","input":"{\"id\":\"altlinux\",\"version_id\":\"11\"}","valid":true},
+  {"name":"os_null_version","kind":"os_release","input":"{\"id\":\"altlinux\",\"version_id\":null}","valid":true},
+  {"name":"os_missing_version","kind":"os_release","input":"{\"id\":\"altlinux\"}","valid":true},
+  {"name":"os_wrong_id_type","kind":"os_release","input":"{\"id\":1}","valid":false},
+  {"name":"os_null_id","kind":"os_release","input":"{\"id\":null}","valid":false},
+  {"name":"os_unknown_field","kind":"os_release","input":"{\"id\":\"altlinux\",\"version_id\":\"11\",\"extra\":1}","valid":false},
+  {"name":"os_duplicate_id","kind":"os_release","input":"{\"id\":\"altlinux\",\"id\":\"altlinux\"}","valid":false},
+  {"name":"os_invalid_version","kind":"os_release","input":"{\"id\":\"altlinux\",\"version_id\":11}","valid":false},
+  {"name":"os_ping","kind":"os_release","input":"{\"id\":\"probe\",\"protocol\":1,\"schema\":\"ping\",\"payload\":\"ping\"}","valid":false},
+  {"name":"os_unicode_pair","kind":"os_release","input":"{\"id\":\"\\ud83d\\ude00\"}","valid":true},
+  {"name":"os_lone_high_surrogate","kind":"os_release","input":"{\"id\":\"\\ud800\"}","valid":false},
+  {"name":"os_lone_low_surrogate","kind":"os_release","input":"{\"id\":\"\\udc00\"}","valid":false},
+  {"name":"ping_float_version","kind":"ping","input":"{\"id\":\"probe\",\"protocol\":1.0,\"schema\":\"ping\",\"payload\":\"ping\"}","valid":false},
+  {"name":"ping_exponent_version","kind":"ping","input":"{\"id\":\"probe\",\"protocol\":1e0,\"schema\":\"ping\",\"payload\":\"ping\"}","valid":false},
+  {"name":"package_trailing_newline","kind":"package_request","input":"{\"package\":\"bash\\n\",\"desired_version\":\"1-alt1\",\"observation\":{\"state\":\"missing\"}}","valid":false},
+  {"name":"package_duplicate_observation","kind":"package_request","input":"{\"package\":\"bash\",\"desired_version\":\"1-alt1\",\"observation\":{\"state\":\"missing\"},\"observation\":{\"state\":\"missing\"}}","valid":false}
 ]

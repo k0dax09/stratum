@@ -10,6 +10,9 @@ mod recovery_health;
 #[allow(dead_code)]
 #[path = "../src/recovery_proof.rs"]
 mod recovery_proof;
+#[allow(dead_code)]
+#[path = "../src/script_contract.rs"]
+mod script_contract;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

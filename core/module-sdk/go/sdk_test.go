@@ -39,6 +39,21 @@ func TestSharedVectors(t *testing.T) {
 						t.Fatalf("pong: %q, %v", out.String(), err)
 					}
 				}
+			case "os_release":
+				var obs OsRelease
+				obs, err = ReadOsRelease(input)
+				if err == nil {
+					var out bytes.Buffer
+					if err := obs.Write(&out); err != nil {
+						t.Fatal(err)
+					}
+					got, err := ReadOsRelease(&out)
+					if err != nil || got.ID != obs.ID ||
+						((got.VersionID == nil) != (obs.VersionID == nil)) ||
+						(got.VersionID != nil && *got.VersionID != *obs.VersionID) {
+						t.Fatal("OS round trip", err)
+					}
+				}
 			case "package_request":
 				var request Request
 				request, err = ReadRequest(input)
@@ -86,3 +101,19 @@ func TestFrameBoundaryAndUTF8(t *testing.T) {
 type shortWriter struct{}
 
 func (shortWriter) Write([]byte) (int, error) { return 0, nil }
+
+func TestOsUnicode(t *testing.T) {
+	for _, wire := range []string{
+		`{"id":"\ud800"}`,
+		`{"id":"\udc00"}`,
+		`{"id":"\ud800\u0041"}`,
+	} {
+		if _, err := ReadOsRelease(strings.NewReader(wire)); err == nil {
+			t.Fatalf("accepted invalid UTF-16 surrogate %s", wire)
+		}
+	}
+	obs, err := ReadOsRelease(strings.NewReader(`{"id":"\ud83d\ude00"}`))
+	if err != nil || obs.ID != "😀" {
+		t.Fatalf("valid pair: %q, %v", obs.ID, err)
+	}
+}

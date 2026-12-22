@@ -6,17 +6,26 @@ seed=$(realpath -e "${STRATUM_ALT_D3_FLEET:?}");corebin=$(realpath -e "${STRATUM
 kernel=$(realpath -e "${STRATUM_ALT_QEMU_KERNEL:?}");early=$(realpath -e "${STRATUM_ALT_QEMU_EARLY:?}")
 ((EUID!=0));for f in "$seed" "$corebin" "$module" "$kernel" "$early";do [[ $f == "$target/"* ]];done
 work=$(mktemp -d "$target/alt-p11-module-install.XXXXXX");echo "Module install QEMU evidence: $work"
+platform=${STRATUM_ALT_MODULE_PLATFORM:-linux-x86_64-static}
+case "$platform" in
+  linux-x86_64-static) ;;
+  linux-x86_64-python3)
+    runtime=$(realpath -e "${STRATUM_ALT_MODULE_RUNTIMES:?}");[[ $runtime == "$target/"* && -d $runtime/python3 ]]
+    tar -C "$runtime" -cf "$work/runtimes.tar" python3
+    ;;
+  *) exit 1;;
+esac
 pids=();cleanup(){ for pid in "${pids[@]}";do if kill -0 "$pid" 2>/dev/null;then kill "$pid" 2>/dev/null||:;wait "$pid" 2>/dev/null||:;fi;done;};trap cleanup EXIT
 for role in test control;do openssl rand -hex 32 > "$work/$role.key";done
 # Disposable laboratory publisher; only signed metadata, public key and executable
 # enter the server image. Neither the private key nor module bytes enter agents.
 openssl genpkey -algorithm ED25519 -out "$work/issuer.pem"
 openssl pkey -in "$work/issuer.pem" -pubout -outform DER > "$work/issuer.der"
-python3 - "$work" "$module" <<'PY'
+python3 - "$work" "$module" "$platform" <<'PY'
 import hashlib,json,pathlib,subprocess,sys
 w=pathlib.Path(sys.argv[1]);module=pathlib.Path(sys.argv[2]);data=module.read_bytes()
 assert len(data)<=8*1024*1024
-r=dict(id="package-assess",version="1.0.0",protocol=1,schema="package_assess",platform="linux-x86_64-static",publisher="stratum-lab",author="Laboratory",license="AGPL-3.0-only",permissions=[],size=len(data),sha256=hashlib.sha256(data).hexdigest())
+r=dict(id="package-assess",version="1.0.0",protocol=1,schema="package_assess",platform=sys.argv[3],publisher="stratum-lab",author="Laboratory",license="AGPL-3.0-only",permissions=[],size=len(data),sha256=hashlib.sha256(data).hexdigest())
 m=w/"signature-input";m.write_bytes(b"STRATUM-MODULE-RELEASE-V1\x00"+json.dumps(r,separators=(",",":"),ensure_ascii=False).encode())
 sig=subprocess.check_output(["openssl","pkeyutl","-sign","-rawin","-inkey",str(w/"issuer.pem"),"-in",str(m)])
 der=(w/"issuer.der").read_bytes();assert len(der)==44 and der[:12]==bytes.fromhex("302a300506032b6570032100")
@@ -47,6 +56,9 @@ for role in server test control;do
     for name in test control;do debugfs -w -R "write $work/$name.key /opt/module-$name.key" "$file";done
   else
     debugfs -w -R "write $work/$role.key /opt/module-agent.key" "$file"
+    if [[ $platform == linux-x86_64-python3 ]];then
+      debugfs -w -R "write $work/runtimes.tar /opt/module-runtimes.tar" "$file"
+    fi
   fi
 done
 rm -- "$work/test.key" "$work/control.key"

@@ -8,6 +8,9 @@ mod module_bundle;
 #[allow(dead_code)] // This isolated verifier does not use the transport receipt.
 #[path = "../src/recovery_proof.rs"]
 mod recovery_proof;
+#[allow(dead_code)]
+#[path = "../src/script_contract.rs"]
+mod script_contract;
 use serde::Deserialize;
 use std::io::Read;
 #[derive(Deserialize)]

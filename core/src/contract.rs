@@ -7,6 +7,26 @@ pub enum Action {
     ModuleInstall {
         release: crate::module_bundle::SignedRelease,
     },
+    ModuleReplace {
+        release: crate::module_bundle::SignedRelease,
+        previous: crate::module_bundle::ReleasePin,
+        restore: bool,
+    },
+    ModuleRemove {
+        id: String,
+        previous: crate::module_bundle::ReleasePin,
+    },
+    ModuleStatus {
+        id: String,
+    },
+    ModuleInvoke {
+        release: crate::module_bundle::SignedRelease,
+        input: crate::module_bundle::InvokeInput,
+    },
+    ScriptRun {
+        script: crate::script_contract::SignedScript,
+        input: crate::script_contract::ScriptInput,
+    },
     DeviceLabel {
         label: String,
     },
@@ -109,6 +129,36 @@ impl Action {
     pub fn validate(&self) -> bool {
         match self {
             Self::ModuleInstall { release } => crate::module_bundle::valid_signed_shape(release),
+            Self::ModuleReplace {
+                release,
+                previous,
+                restore,
+            } => {
+                crate::module_bundle::valid_signed_shape(release)
+                    && previous.valid()
+                    && (previous.version != release.release.version
+                        || (*restore
+                            && previous
+                                == &crate::module_bundle::ReleasePin::from_release(
+                                    &release.release,
+                                )))
+            }
+            Self::ModuleRemove { id, previous } => {
+                crate::module_bundle::valid_id(id)
+                    && !matches!(id.as_str(), "os-release" | "os_release")
+                    && previous.valid()
+            }
+            Self::ModuleStatus { id } => {
+                crate::module_bundle::valid_id(id)
+                    && !matches!(id.as_str(), "os-release" | "os_release")
+            }
+            Self::ModuleInvoke { release, input } => {
+                crate::module_bundle::valid_signed_shape(release)
+                    && input.valid_for(&release.release)
+            }
+            Self::ScriptRun { script, input } => {
+                crate::script_contract::valid_shape(script) && input.valid_for(&script.script)
+            }
             Self::DeviceLabel { label } => {
                 !label.trim().is_empty()
                     && label.len() <= 80

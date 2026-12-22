@@ -311,10 +311,61 @@ impl From<serde_json::Error> for TaskError {
 
 fn validate_module_report(payload: &str, input: &Report) -> Result<(), TaskError> {
     if input.outcome == crate::contract::Outcome::Applied {
-        if let Action::ModuleInstall { release } = serde_json::from_str::<Action>(payload)? {
-            if !crate::module_bundle::valid_install_receipt(&release.release, &input.detail) {
-                return Err(TaskError::InvalidModuleReceipt);
+        match serde_json::from_str::<Action>(payload)? {
+            Action::ModuleInstall { release }
+                if !crate::module_bundle::valid_install_receipt(
+                    &release.release,
+                    &input.detail,
+                ) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
             }
+            Action::ModuleReplace {
+                release,
+                previous,
+                restore,
+            } if !crate::module_bundle::valid_replace_receipt(
+                &release.release,
+                &previous,
+                restore,
+                &input.detail,
+            ) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
+            }
+            Action::ModuleRemove { id, previous }
+                if !crate::module_bundle::valid_remove_receipt(&id, &previous, &input.detail) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
+            }
+            Action::ModuleStatus { id }
+                if !crate::module_bundle::valid_status_receipt(&id, &input.detail) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
+            }
+            Action::ModuleInvoke {
+                release,
+                input: module_input,
+            } if !crate::module_bundle::valid_invoke_receipt(
+                &release.release,
+                &module_input,
+                &input.detail,
+            ) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
+            }
+            Action::ScriptRun {
+                script,
+                input: script_input,
+            } if !crate::script_release::valid_receipt(
+                &script.script,
+                &script_input,
+                &input.detail,
+            ) =>
+            {
+                return Err(TaskError::InvalidModuleReceipt)
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -325,7 +376,12 @@ fn lease_seconds(action: &Action) -> i64 {
         | Action::PackageListInstallExact { .. }
         | Action::PackageUpdateExact { .. }
         | Action::PackageUpdateGroupExact { .. } => 1800,
-        Action::ModuleInstall { .. } => 150,
+        Action::ModuleInstall { .. }
+        | Action::ModuleReplace { .. }
+        | Action::ModuleRemove { .. }
+        | Action::ModuleStatus { .. }
+        | Action::ModuleInvoke { .. }
+        | Action::ScriptRun { .. } => 150,
         Action::PackageListCheck { .. } => 150,
         _ => 30,
     }
@@ -335,6 +391,8 @@ pub(super) fn claim_task(
     db: &mut Connection,
     agent: TaskAgent<'_>,
     module_install_capable: bool,
+    script_capable: bool,
+    lifecycle_capable: bool,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
@@ -376,7 +434,16 @@ pub(super) fn claim_task(
         return Ok(None);
     }
     let action: Action = serde_json::from_str(&payload)?;
-    if matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable {
+    if (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
+        || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
+        || (matches!(
+            &action,
+            Action::ModuleReplace { .. }
+                | Action::ModuleRemove { .. }
+                | Action::ModuleStatus { .. }
+                | Action::ModuleInvoke { .. }
+        ) && !lifecycle_capable)
+    {
         tx.commit()?;
         return Ok(None);
     }

@@ -15,9 +15,13 @@ mod migration;
 mod migration_command;
 mod module_bundle;
 mod module_catalog;
+mod module_runtime;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
 mod recovery_proof;
+mod script_catalog;
+mod script_contract;
+mod script_release;
 mod snapshot_preflight;
 mod transport;
 
@@ -64,6 +68,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 command.as_deref() == Some("agent-reissue"),
             )?;
         }
+        Some("script-check") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            let [id, version] = args.as_slice() else {return Err("expected script ID and version".into())};
+            println!("{}",serde_json::to_string(&script_release::check(id,version)?)?);
+        }
         Some("module-check") => {
             let args: Vec<_> = env::args().skip(2).collect();
             let [id] = args.as_slice() else {return Err("expected one module ID".into())};
@@ -107,7 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

@@ -66,12 +66,14 @@ pub(in crate::api) async fn claim_task(
     db: &mut Client,
     agent: TaskAgent<'_>,
 ) -> Result<Option<Assignment>, TaskError> {
-    claim_task_capable(db, agent, false).await
+    claim_task_capable(db, agent, false, false, false).await
 }
 pub(in crate::api) async fn claim_task_capable(
     db: &mut Client,
     agent: TaskAgent<'_>,
     module_install_capable: bool,
+    script_capable: bool,
+    lifecycle_capable: bool,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = begin_task(db, &agent).await?;
     let now: i64 = tx.query_one(DB_TIME, &[]).await?.try_get(0)?;
@@ -103,7 +105,16 @@ pub(in crate::api) async fn claim_task_capable(
     }
 
     let action: Action = serde_json::from_str(row.try_get(3)?)?;
-    if matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable {
+    if (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
+        || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
+        || (matches!(
+            &action,
+            Action::ModuleReplace { .. }
+                | Action::ModuleRemove { .. }
+                | Action::ModuleStatus { .. }
+                | Action::ModuleInvoke { .. }
+        ) && !lifecycle_capable)
+    {
         tx.commit().await?;
         return Ok(None);
     }

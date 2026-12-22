@@ -364,3 +364,32 @@ stratumctl module-results classroom 42
 при неизменном релизе и roster. Агент без grant откажет; установленные
 файлы не исполняются автоматически. ID 42 здесь пример, подставьте
 выданный сервером.
+
+## Сценарии Bash и Lua
+
+Команды используют отдельный каталог, не `module-install`. Скопируйте точный SHA-256 из `stratumctl scripts` и укажите его в параметре `DIGEST`:
+
+```sh
+stratumctl scripts
+stratumctl script-run classroom probe-01 probe 1.0.0 "$DIGEST"
+stratumctl script-assess classroom assess-01 assess 1.0.0 "$DIGEST" bash 5.2.37-alt1
+stratumctl script-results classroom 42
+```
+
+Номер назначения берётся из реального ответа. Сценарий сверки RPM требует отдельного подписанного источника схемы `package_assess` и права `package.read`. Для локального подписанного ping-сценария существует `stratumctl script-check ID VERSION`. Исполнение предполагает отдельный безопасный профиль интерпретатора, разрешение `script.run`, список ID и pinned-key издателя. Релизы модулей и сценариев несовместимы.
+
+## Жизненный цикл модуля
+
+После получения SHA из каталога и подтверждения реального предыдущего состояния задайте `OLD_SHA` и `NEW_SHA`:
+
+```sh
+stratumctl module-status classroom status-01 package-assess
+stratumctl module-update classroom update-01 package-assess 1.0.0 "$OLD_SHA" 2.0.0 "$NEW_SHA"
+stratumctl module-update classroom rollback-01 package-assess 2.0.0 "$NEW_SHA" 1.0.0 "$OLD_SHA"
+stratumctl module-remove classroom remove-01 package-assess 1.0.0 "$OLD_SHA"
+stratumctl module-restore classroom restore-01 package-assess 1.0.0 "$OLD_SHA" 1.0.0 "$OLD_SHA"
+stratumctl module-assess classroom assess-02 package-assess 1.0.0 "$OLD_SHA" bash 5.2.37-alt1
+stratumctl module-results classroom 42
+```
+
+Используйте правильные ID назначения из ответа. `module-invoke` работает с `ping`, `module-assess` с `package_assess`. Вызов требует точной версии, доверия к модулю, отдельного `module.run`; чтение статуса требует `module.read`, замена/восстановление — `module.update`, удаление — `module.remove`. Установленный модуль не становится доверенным автоматически. Откат зависит от доступности подписанного предыдущего релиза в каталоге, не запускается самопроизвольно.

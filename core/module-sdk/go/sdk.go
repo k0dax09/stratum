@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -20,10 +21,49 @@ func readFrame(r io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > MessageLimit || !utf8.Valid(raw) || !json.Valid(raw) {
+	if len(raw) > MessageLimit || !utf8.Valid(raw) || !json.Valid(raw) || !validSurrogates(raw) {
 		return nil, invalid
 	}
 	return raw, nil
+}
+
+// encoding/json silently replaces lone UTF-16 surrogates. Reject those before
+// decoding to match Rust/Python and prevent loss of legacy OS metadata.
+func validSurrogates(raw []byte) bool {
+	inside := false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '"':
+			inside = !inside
+		case '\\':
+			if !inside {
+				continue
+			}
+			i++
+			if raw[i] != 'u' {
+				continue
+			}
+			code, err := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+			if err != nil {
+				return false
+			}
+			i += 4
+			if code >= 0xdc00 && code <= 0xdfff {
+				return false
+			}
+			if code >= 0xd800 && code <= 0xdbff {
+				if i+6 >= len(raw) || string(raw[i+1:i+3]) != "\\u" {
+					return false
+				}
+				low, err := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+				if err != nil || low < 0xdc00 || low > 0xdfff {
+					return false
+				}
+				i += 6
+			}
+		}
+	}
+	return true
 }
 
 func writeFrame(w io.Writer, v any) error {
@@ -45,6 +85,10 @@ func writeFrame(w io.Writer, v any) error {
 // object enforces exact spelling, required fields, and rejects duplicates.
 // encoding/json's default struct matching is case-insensitive and accepts repeats.
 func object(raw []byte, allowed ...string) (map[string]json.RawMessage, error) {
+	return objectNullable(raw, "", allowed...)
+}
+
+func objectNullable(raw []byte, nullable string, allowed ...string) (map[string]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return nil, invalid
@@ -67,7 +111,7 @@ func object(raw []byte, allowed ...string) (map[string]json.RawMessage, error) {
 			return nil, invalid
 		}
 		var value json.RawMessage
-		if err := d.Decode(&value); err != nil || bytes.Equal(value, []byte("null")) {
+		if err := d.Decode(&value); err != nil || (name != nullable && bytes.Equal(value, []byte("null"))) {
 			return nil, invalid
 		}
 		result[name] = value
@@ -123,14 +167,14 @@ func ReadPing(r io.Reader, id string) (Envelope, error) {
 	var ping Envelope
 	if err != nil || fields(m, map[string]any{
 		"id": &ping.ID, "protocol": &ping.Protocol, "schema": &ping.Schema, "payload": &ping.Payload,
-	}) != nil || ping != NewPing(id) || !atom(id, "_-", 64, false) {
+	}) != nil || ping != NewPing(id) || !atom(id, "_-", 64, false) || id == "os_release" || id == "os-release" {
 		return Envelope{}, invalid
 	}
 	return ping, nil
 }
 
 func (e Envelope) Write(w io.Writer) error {
-	if !atom(e.ID, "_-", 64, false) || e.Protocol != PingProtocol ||
+	if !atom(e.ID, "_-", 64, false) || e.ID == "os_release" || e.ID == "os-release" || e.Protocol != PingProtocol ||
 		e.Schema != "ping" || (e.Payload != "ping" && e.Payload != "pong") {
 		return invalid
 	}
@@ -256,4 +300,33 @@ func (v Verdict) Write(w io.Writer) error {
 		return invalid
 	}
 	return writeFrame(w, v)
+}
+
+// OsRelease is legacy agent-supplied OS metadata; it is not a package observation.
+type OsRelease struct {
+	ID        string  `json:"id"`
+	VersionID *string `json:"version_id"`
+}
+
+func ReadOsRelease(r io.Reader) (OsRelease, error) {
+	raw, err := readFrame(r)
+	if err != nil {
+		return OsRelease{}, err
+	}
+	m, err := objectNullable(raw, "version_id", "id", "version_id")
+	var out OsRelease
+	if err != nil || fields(m, map[string]any{"id": &out.ID}) != nil {
+		return OsRelease{}, invalid
+	}
+	if version, ok := m["version_id"]; ok && json.Unmarshal(version, &out.VersionID) != nil {
+		return OsRelease{}, invalid
+	}
+	return out, nil
+}
+
+func (o OsRelease) Write(w io.Writer) error {
+	if !utf8.ValidString(o.ID) || (o.VersionID != nil && !utf8.ValidString(*o.VersionID)) {
+		return invalid
+	}
+	return writeFrame(w, o)
 }

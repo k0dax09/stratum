@@ -29,6 +29,22 @@ jobs:
         run: |
           cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           bash core/tests/cli-module-install.sh
+          bash core/tests/cli-module-lifecycle.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/module-sdk/go/go.mod
+          cache: false
+      - name: Verify SDK wire contracts, signed author manifests and automation sources
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y lua5.4 jq
+          cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
+          (cd core/module-sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
+          (cd core/module-sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol)
+          (cd core/module-sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
       - name: Verify CLI rollout read-only request contract
         run: bash core/tests/cli-rollout-views.sh
       - run: bash core/deploy/build.sh
