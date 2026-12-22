@@ -59,6 +59,7 @@ Use an isolated ALT p11 test system for installation. The archive includes serve
 - [Current status and limitations](docs/guide/status.md)
 - [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
 - [CLI and group reports](docs/guide/cli.md) · [Local panel](panel/README.md)
+- [Repository structure](docs/architecture/repository.md)
 - [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](sdk/README.md)
 - [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
 
