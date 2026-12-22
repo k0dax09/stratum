@@ -40,6 +40,8 @@ cargo test --locked --manifest-path core/Cargo.toml --workspace --features postg
 cargo build --locked --release --manifest-path core/Cargo.toml --features postgres-storage
 ```
 
+The canonical source directories are `core/`, `sdk/`, `modules/`, `cli/`, `deploy/`, and `tests/`. Historical paths under `core/` remain compatibility links. The root Cargo workspace preserves the `core/target/` build output.
+
 The [test layout](tests/README.md) groups CLI and ALT p11 laboratory suites by responsibility.
 
 For an offline build, populate the Cargo cache first and add `--offline` to Cargo build, test and Clippy commands.
@@ -47,7 +49,7 @@ For an offline build, populate the Cargo cache first and add `--offline` to Carg
 Build the native deployment archive:
 
 ```sh
-bash core/deploy/build.sh
+bash deploy/build.sh
 ```
 
 Use an isolated ALT p11 test system for installation. The archive includes server and agent service files and configuration templates. A fresh PostgreSQL server requires explicit database bootstrap; do not overwrite a working SQLite server configuration.
@@ -55,9 +57,9 @@ Use an isolated ALT p11 test system for installation. The archive includes serve
 ## Documentation
 
 - [Current status and limitations](docs/guide/status.md)
-- [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](core/deploy/rpm/README.md)
+- [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
 - [CLI and group reports](docs/guide/cli.md) · [Local panel](panel/README.md)
-- [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](core/module-sdk/README.md)
+- [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](sdk/README.md)
 - [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
 
 The API and the SDKs are not declared stable yet. Public module publishing, managed publisher key rotation, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
@@ -65,7 +67,7 @@ The API and the SDKs are not declared stable yet. Public module publishing, mana
 ## License
 
 - Core, agent, CLI and panel: [AGPL-3.0-only](LICENSE).
-- Module SDK, protocol and examples: [Apache-2.0](core/module-sdk/LICENSE).
+- Module SDK, protocol and examples: [Apache-2.0](sdk/LICENSE).
 - Documentation: [CC BY-SA 4.0](docs/LICENSE).
 - [Original branding assets and usage policy](branding/README.md).
 

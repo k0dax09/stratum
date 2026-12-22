@@ -7,8 +7,8 @@ if (( $# < 1 || $# > 2 )); then
   printf 'Usage: %s ALT_RELEASE_ARCHIVE [altN]\n' "$0" >&2
   exit 2
 fi
-here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-target=$(realpath -e "$here/../../target")
+here=$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")" && pwd -P)
+target=$(realpath -e "$here/../../core/target")
 archive=$(realpath -e -- "$1")
 release=${2:-alt1}
 if [[ $EUID == 0 || $(uname -m) != x86_64 ||
