@@ -48,7 +48,8 @@ stratum_reply() {
     fi
     # Every scalar leaf and container close identifies a field occurrence.
     # Detect duplicate JSON object fields before jq's ordinary parser can collapse them.
-    duplicate=$(printf '%s' "$frame" | jq -s --stream -e '
+    # jq 1.6 requires a trailing newline for slurped streaming events.
+    duplicate=$(printf '%s\n' "$frame" | jq -s --stream -e '
       [ .[] | if length == 2 then .[0] else .[0][:-1] end | select(length > 0) ]
       | group_by(.) | any(length > 1)' 2>/dev/null) || [[ $duplicate == false ]] || return 1
     [[ $duplicate == false ]] || return 1
