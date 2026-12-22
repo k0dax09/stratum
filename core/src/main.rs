@@ -47,6 +47,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Ok::<_, Box<dyn Error>>(())
                 })?;
         }
+        Some("catalog-import") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let (path, apply) = match args.as_slice() {
+                [path] => (path,false),
+                [flag,path] if flag == "--apply" => (path,true),
+                _ => return Err("usage: stratum-core catalog-import [--apply] /absolute/staging/ID/VERSION".into()),
+            };
+            let result = modules::admission::configured(std::path::Path::new(path), apply)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
         Some("migrate-sqlite") => {
             #[cfg(feature = "postgres-storage")]
             {
@@ -118,7 +128,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|catalog-import [--apply] RELEASE|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

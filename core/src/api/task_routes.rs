@@ -1,5 +1,5 @@
 //! Typed task assignment and lease/report HTTP routes.
-use super::{module_install, script_run, storage, valid_id, Actor, ApiError, App, GroupQuery};
+use super::{script_run, storage, valid_id, Actor, ApiError, App, GroupQuery};
 use crate::contract::{Action, Report};
 use axum::{
     extract::{Path, Query, State},
@@ -18,7 +18,7 @@ pub(super) async fn dispatch(
     actor.operator_group(&input.group, true)?;
     if let Action::ModuleInstall { release } = &input.action {
         actor.admin()?;
-        let catalog = app.0.modules.as_ref().ok_or(module_install::UNAVAILABLE)?;
+        let catalog = app.module_catalog()?;
         if catalog.get(&release.release.id, &release.release.version) != Some(release) {
             return Err(ApiError::conflict(
                 "module release is not in trusted catalog",
@@ -48,7 +48,7 @@ pub(super) async fn dispatch(
         if let Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } =
             &input.action
         {
-            let catalog = app.0.modules.as_ref().ok_or(module_install::UNAVAILABLE)?;
+            let catalog = app.module_catalog()?;
             if catalog.get(&release.release.id, &release.release.version) != Some(release) {
                 return Err(ApiError::conflict(
                     "module release is not in trusted catalog",
