@@ -163,6 +163,69 @@ pub(in crate::api) async fn dispatch(
     Ok((created, DispatchResult { batch_id, task_ids }))
 }
 
+pub(in crate::api) async fn cancel_batch(
+    db: &mut Client,
+    actor: DispatchActor<'_>,
+    group: &str,
+    id: i64,
+) -> Result<DispatchResult, DispatchError> {
+    use crate::api::storage::{
+        cancel_state, CancelState, CancelTask, CANCELLED_DETAIL, CANCEL_CONFLICT,
+    };
+    let tx = db.transaction().await?;
+    tx.query_one(WRITER_GATE, &[]).await?;
+    let audit_actor = actor
+        .authorize(&tx, group)
+        .await?
+        .ok_or(DispatchError::Forbidden)?;
+    if tx
+        .query_opt(
+            "SELECT id FROM batches WHERE id=$1 AND group_id=$2",
+            &[&id, &group],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(DispatchError::Missing);
+    }
+    let rows = tx
+        .query(
+            "SELECT id,status,attempt,lease_until,detail FROM tasks WHERE batch_id=$1 ORDER BY id",
+            &[&id],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(CancelTask {
+                id: row.try_get(0)?,
+                status: row.try_get(1)?,
+                attempt: row.try_get(2)?,
+                lease_until: row.try_get(3)?,
+                detail: row.try_get(4)?,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    match cancel_state(&rows) {
+        CancelState::Ready => {
+            tx.execute(
+                "UPDATE tasks SET status='failed',detail=$1 WHERE batch_id=$2",
+                &[&CANCELLED_DETAIL, &id],
+            )
+            .await?;
+            tx.execute("INSERT INTO events(group_id,actor,event,object) VALUES ($1,$2,'batch.cancelled',$3)",
+                &[&group,&audit_actor,&id.to_string()]).await?;
+        }
+        CancelState::AlreadyCancelled => {}
+        CancelState::Conflict => return Err(DispatchError::Conflict(CANCEL_CONFLICT)),
+    }
+    let task_ids = rows.into_iter().map(|row| row.id).collect();
+    tx.commit().await?;
+    Ok(DispatchResult {
+        batch_id: id,
+        task_ids,
+    })
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -343,6 +406,65 @@ pub(super) mod tests {
         };
         let assignment = claim_task(db, agent).await.unwrap().unwrap();
         assert_eq!(assignment.action, check("bash"));
-        println!("PASS: PG18 dispatch, grouped catalog, expected roster, ordered fanout, replay, scoped role, rollback and real claim");
+        // Only the untouched second batch may be cancelled; the first now has
+        // an issued lease. Writer gate and audit share the cancellation transaction.
+        let first_id: i64 = db
+            .query_one("SELECT id FROM batches WHERE request_key='first'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let grouped_id: i64 = db
+            .query_one("SELECT id FROM batches WHERE request_key='grouped'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(matches!(
+            cancel_batch(db, op(), lab, first_id).await,
+            Err(DispatchError::Conflict(_))
+        ));
+        assert!(matches!(
+            cancel_batch(db, operator("dispatch-view", &[0x12]), lab, grouped_id).await,
+            Err(DispatchError::Forbidden)
+        ));
+        assert!(matches!(
+            cancel_batch(db, DispatchActor::Admin, "A-other", grouped_id).await,
+            Err(DispatchError::Missing)
+        ));
+        db.batch_execute("ALTER TABLE events ADD CONSTRAINT test_cancel_rollback CHECK(event <> 'batch.cancelled');").await.unwrap();
+        assert!(matches!(
+            cancel_batch(db, op(), lab, grouped_id).await,
+            Err(DispatchError::Database(_))
+        ));
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM tasks WHERE batch_id=$1 AND status='queued' AND attempt=0",
+                &[&grouped_id]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+            2
+        );
+        db.batch_execute("ALTER TABLE events DROP CONSTRAINT test_cancel_rollback;")
+            .await
+            .unwrap();
+        let cancelled = cancel_batch(db, op(), lab, grouped_id).await.unwrap();
+        assert_eq!(cancelled.task_ids.len(), 2);
+        assert_eq!(
+            cancel_batch(db, op(), lab, grouped_id).await.unwrap(),
+            cancelled
+        );
+        assert_eq!(db.query_one("SELECT count(*) FROM tasks WHERE batch_id=$1 AND status='failed' AND attempt=0 AND detail='cancelled before first claim'", &[&grouped_id]).await.unwrap().get::<_,i64>(0),2);
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM events WHERE group_id=$1 AND event='batch.cancelled'",
+                &[&lab]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+            1
+        );
+        println!("PASS: PG18 dispatch and atomic pre-claim cancellation, role boundaries, rollback and idempotency");
     }
 }

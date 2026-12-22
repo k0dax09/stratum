@@ -13,6 +13,7 @@ Stratum. Управление группами компьютеров
   devices ГРУППА                   Показать устройства и время последней связи
   device ГРУППА УСТРОЙСТВО         Открыть карточку и пять последних заданий
   tasks ГРУППА [ПОСЛЕ_ID]          Показать задания группы
+  batch-cancel ГРУППА ID_НАЗНАЧЕНИЯ     Отменить все задания назначения до первой выдачи
   os-release ГРУППА ID_ЗАПРОСА     Запросить дистрибутив и версию
   inventory ГРУППА ID_ЗАПРОСА     Собрать сведения об ОС и оборудовании
   package-check ГРУППА ID_ЗАПРОСА ПАКЕТ  Проверить наличие и версию пакета
@@ -49,7 +50,7 @@ Stratum. Управление группами компьютеров
 Используйте прежний ID запроса при повторе того же назначения.
 Для нового назначения выберите новый ID.
 Статусы задач: queued — ждёт, leased — выдано, applied — выполнено,
-failed — ошибка. Даты указаны в UTC. Последняя связь не показывает,
+failed — ошибка или отмена до выдачи (attempt=0). Даты указаны в UTC. Последняя связь не показывает,
 включён ли компьютер сейчас.
 EOF
 }
@@ -81,6 +82,9 @@ case "$action" in
     ;;
   group-create|devices|packages)
     [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите ID группы'
+    ;;
+  batch-cancel)
+    [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail "укажите группу и числовой ID назначения"
     ;;
   tasks|package-results)
     [[ $# -ge 2 && $# -le 3 && $group =~ $id_pattern && ${3:-0} =~ ^[0-9]+$ ]] ||
@@ -243,6 +247,9 @@ case "$action" in
   tasks)
     request "$url/v1/tasks?group=$group&after=${3:-0}" | render_tasks
     ;;
+  batch-cancel)
+    request "$url/v1/batches/$3/cancel?group=$group" --request POST | jq -e .
+    ;;
   package-results)
     request "$url/v1/tasks?group=$group&after=${3:-0}" |
       table '
@@ -312,6 +319,6 @@ case "$action" in
         ;;
     esac
     post tasks "$payload" --header "Idempotency-Key: $3" |
-      jq -r '"Batch \(.batch_id) queued. Tasks: \(.task_ids | join(", "))"'
+      jq -r '"Batch \(.batch_id) accepted. Tasks: \(.task_ids | join(", "))"'
     ;;
 esac

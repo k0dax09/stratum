@@ -1442,3 +1442,181 @@ async fn group_update_binds_each_snapshot_and_dispatches_all_or_none() {
     assert_eq!(rows[0]["action"]["update"]["snapshot_id"], a);
     assert_eq!(rows[1]["action"]["update"]["snapshot_id"], b);
 }
+
+#[tokio::test]
+async fn cancel_batch_is_atomic_before_first_claim_and_never_requeues() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("cancel.sqlite");
+    let app = App::open(db_path.to_str().unwrap(), ADMIN).unwrap();
+    fixture(&app).await;
+    let extra = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/devices",
+            ADMIN,
+            json!({"id":"pc-other","group":"class-a","token":extra}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let body = action("class-a", "cancel-me");
+    let (status, receipt) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OPERATOR,
+        body.clone(),
+        Some("cancel-test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let batch = receipt["batch_id"].as_i64().unwrap();
+    let path = format!("/v1/batches/{batch}/cancel?group=class-a");
+    for token in [VIEWER, DEVICE_A] {
+        assert_eq!(
+            request(&app, "POST", &path, token, Value::Null, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/v1/batches/{batch}/cancel?group=class-b"),
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    app.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER deny_cancel BEFORE INSERT ON events WHEN NEW.event='batch.cancelled'
+        BEGIN SELECT RAISE(ABORT, 'test audit refusal'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        request(&app, "POST", &path, OPERATOR, Value::Null, None)
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        app.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM tasks WHERE batch_id=?1 AND status='queued' AND attempt=0",
+                [batch],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    app.db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_cancel;")
+        .unwrap();
+    assert_eq!(
+        request(&app, "POST", &path, OPERATOR, Value::Null, None).await,
+        (StatusCode::OK, receipt.clone())
+    );
+    drop(app);
+    let app = App::open(db_path.to_str().unwrap(), ADMIN).unwrap();
+
+    assert_eq!(
+        request(&app, "POST", &path, OPERATOR, Value::Null, None).await,
+        (StatusCode::OK, receipt.clone())
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            body,
+            Some("cancel-test")
+        )
+        .await,
+        (StatusCode::OK, receipt)
+    );
+    for token in [DEVICE_A, extra] {
+        assert_eq!(
+            request(&app, "POST", "/v1/agent/claim", token, Value::Null, None)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let (_, rows) = request(
+        &app,
+        "GET",
+        "/v1/tasks?group=class-a",
+        OPERATOR,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    for row in rows.as_array().unwrap() {
+        assert_eq!(row["status"], "failed");
+        assert_eq!(row["attempt"], 0);
+        assert_eq!(row["detail"], "cancelled before first claim");
+    }
+    let (_, events) = request(
+        &app,
+        "GET",
+        "/v1/events?group=class-a",
+        OPERATOR,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["event"] == "batch.cancelled")
+            .count(),
+        1
+    );
+    let (status, second) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OPERATOR,
+        action("class-a", "in-flight"),
+        Some("cancel-late"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let late = format!(
+        "/v1/batches/{}/cancel?group=class-a",
+        second["batch_id"].as_i64().unwrap()
+    );
+    assert_eq!(
+        request(&app, "POST", &late, OPERATOR, Value::Null, None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (status, assignment) =
+        request(&app, "POST", "/v1/agent/claim", extra, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assignment["id"], second["task_ids"][1]);
+}
