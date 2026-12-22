@@ -10,14 +10,37 @@ use std::{
 };
 use stratum_module_sdk::{Envelope, SCHEMA};
 
-struct Scratch(PathBuf);
+struct Scratch {
+    path: PathBuf,
+    _lock: fs::File,
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 fn scratch(root: &Path) -> Result<Scratch, &'static str> {
-    module_bundle::private_root(root)?;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = module_bundle::private_root(root)?;
+    // Lock the private directory itself, so there is no persistent lock file.
+    // Only the current runner may collect abandoned, precisely named runs.
+    let lock = fs::File::open(root).map_err(|_| "cannot open script scratch directory")?;
+    lock.try_lock()
+        .map_err(|_| "script scratch directory busy")?;
+    for entry in fs::read_dir(root).map_err(|_| "cannot inspect script scratch")? {
+        let entry = entry.map_err(|_| "cannot inspect script scratch")?;
+        let name = entry.file_name();
+        let valid = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("run-"))
+            .is_some_and(|s| module_bundle::decode_hex::<16>(s).is_some());
+        let meta = fs::symlink_metadata(entry.path())
+            .map_err(|_| "cannot inspect abandoned script scratch")?;
+        if !valid || !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+            return Err("unexpected entry in private script scratch");
+        }
+        fs::remove_dir_all(entry.path()).map_err(|_| "cannot collect abandoned script scratch")?;
+    }
     let mut random = [0u8; 16];
     SystemRandom::new()
         .fill(&mut random)
@@ -28,7 +51,7 @@ fn scratch(root: &Path) -> Result<Scratch, &'static str> {
         .mode(0o700)
         .create(&path)
         .map_err(|_| "cannot create script scratch")?;
-    Ok(Scratch(path))
+    Ok(Scratch { path, _lock: lock })
 }
 fn authorize(signed: &SignedScript) -> Result<(String, [u8; 32], RuntimeKind), &'static str> {
     if env::var("STRATUM_CORE_SCRIPT_RUN_GRANT").as_deref() != Ok("script.run") {
@@ -41,12 +64,8 @@ fn authorize(signed: &SignedScript) -> Result<(String, [u8; 32], RuntimeKind), &
     {
         return Err("script ID is not allowed");
     }
-    let publisher =
-        env::var("STRATUM_SCRIPT_PUBLISHER").map_err(|_| "script publisher not configured")?;
-    let key = env::var("STRATUM_SCRIPT_PUBLISHER_KEY")
-        .ok()
-        .and_then(|k| module_bundle::decode_hex::<32>(&k))
-        .ok_or("script key not configured")?;
+    let (publisher, key) =
+        crate::publisher_trust::script_agent(&signed.script.id, &signed.script.publisher)?;
     verify_metadata(signed, &publisher, &key)?;
     let runtime = kind(&signed.script.engine).ok_or("invalid script engine")?;
     crate::module_runtime::resolve(runtime)?;
@@ -62,7 +81,7 @@ fn execute(signed: &SignedScript, data: &[u8], input: &[u8]) -> Result<Vec<u8>, 
         .map(PathBuf::from)
         .ok_or("script scratch directory not configured")?;
     let stage = scratch(&root)?;
-    let file = stage.0.join("script");
+    let file = stage.path.join("script");
     module_bundle::write_private(&file, data, 0o400)?;
     crate::external_module::run_sandbox_kind(&file, runtime, input)
 }
@@ -158,6 +177,24 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     fn hex(data: &[u8]) -> String {
         data.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn scratch_collects_abandoned_runs_and_locks_active_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let stale = tmp.path().join(format!("run-{}", "11".repeat(16)));
+        fs::DirBuilder::new().mode(0o700).create(&stale).unwrap();
+        fs::write(stale.join("script"), b"abandoned").unwrap();
+        let stage = scratch(tmp.path()).unwrap();
+        assert!(!stale.exists());
+        assert!(scratch(tmp.path()).is_err());
+        assert!(stage.path.exists());
+        drop(stage);
+        assert!(fs::read_dir(tmp.path()).unwrap().next().is_none());
+        fs::write(tmp.path().join("unrelated"), b"do not delete").unwrap();
+        assert!(scratch(tmp.path()).is_err());
+        assert!(tmp.path().join("unrelated").exists());
     }
     #[test]
     fn signatures_use_separate_domains_and_verify_exact_source() {

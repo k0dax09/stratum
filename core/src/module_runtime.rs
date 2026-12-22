@@ -156,6 +156,11 @@ pub(crate) fn resolve(kind: RuntimeKind) -> Result<Option<Profile>, &'static str
     {
         return Err("unsafe module runtime root");
     }
+    for parent in root.ancestors().skip(1) {
+        if !safe_meta(parent, 0)?.is_dir() {
+            return Err("unsafe module runtime ancestor");
+        }
+    }
     validate(&root.join(kind.profile()), kind, 0).map(Some)
 }
 pub(crate) fn available() -> Vec<&'static str> {

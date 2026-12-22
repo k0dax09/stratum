@@ -5,6 +5,10 @@ mod module_bundle;
 #[cfg(test)]
 #[path = "../src/module_catalog.rs"]
 mod module_catalog;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../src/publisher_trust.rs"]
+mod publisher_trust;
 
 use module_bundle::{verify_bundle, SignedRelease};
 use serde::Deserialize;
@@ -107,6 +111,43 @@ mod tests {
     fn sign(release: Release, key: &Ed25519KeyPair) -> SignedRelease {
         let signature = hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
         SignedRelease { release, signature }
+    }
+    #[test]
+    fn curated_catalog_handles_distinct_publishers_and_rejects_cross_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let a = signer();
+        let b = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+        let policy = serde_json::json!({"publishers":[{"id":"stratum-lab","public_key":hex(a.public_key().as_ref()),"ids":["package-assess"]},{"id":"other-lab","public_key":hex(b.public_key().as_ref()),"ids":["probe"]}]});
+        let trust = crate::publisher_trust::TrustStore::parse(
+            serde_json::to_vec(&policy).unwrap().as_slice(),
+        )
+        .unwrap();
+        let payload = elf();
+        let old = sign(release(&payload), &a);
+        let mut second = release(&payload);
+        second.id = "probe".into();
+        second.publisher = "other-lab".into();
+        second.schema = "ping".into();
+        let probe = sign(second.clone(), &b);
+        for r in [&old, &probe] {
+            let dir = root.join(&r.release.id).join(&r.release.version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("release.json"), serde_json::to_vec(r).unwrap()).unwrap();
+            std::fs::write(dir.join("module"), &payload).unwrap();
+        }
+        let catalog = crate::module_catalog::Catalog::open_with_trust(root, trust.clone()).unwrap();
+        assert_eq!(catalog.list().len(), 2);
+        assert_eq!(catalog.artifact(&old).unwrap(), payload);
+        assert_eq!(catalog.artifact(&probe).unwrap(), payload);
+        second.publisher = "stratum-lab".into();
+        let impostor = sign(second, &a);
+        std::fs::write(
+            root.join("probe/1.0.0/release.json"),
+            serde_json::to_vec(&impostor).unwrap(),
+        )
+        .unwrap();
+        assert!(crate::module_catalog::Catalog::open_with_trust(root, trust).is_err());
     }
     #[test]
     fn update_requires_exact_previous_identity_and_is_atomic_replay_safe() {

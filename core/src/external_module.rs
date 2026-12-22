@@ -80,12 +80,7 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<TrustedExecutable>
             .any(|entry| entry == id)
     {
         let root = managed_root.ok_or("managed module root not configured")?;
-        let publisher =
-            env::var("STRATUM_MODULE_PUBLISHER").map_err(|_| "module publisher not configured")?;
-        let key = env::var("STRATUM_MODULE_PUBLISHER_KEY")
-            .ok()
-            .and_then(|key| crate::module_bundle::decode_hex::<32>(&key))
-            .ok_or("module publisher key not configured")?;
+        let (publisher, key) = crate::publisher_trust::module_agent(id, None)?;
         let verified =
             crate::module_bundle::verify_installed_release(&root, id, schema, &publisher, &key)?;
         let kind = crate::module_bundle::RuntimeKind::from_platform(&verified.release.platform)
