@@ -3,7 +3,7 @@
 #[path = "../src/contract.rs"]
 mod contract;
 #[allow(dead_code)]
-#[path = "../src/module_bundle.rs"]
+#[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;
 #[path = "../src/recovery_health.rs"]
 mod recovery_health;
@@ -11,7 +11,7 @@ mod recovery_health;
 #[path = "../src/recovery_proof.rs"]
 mod recovery_proof;
 #[allow(dead_code)]
-#[path = "../src/script_contract.rs"]
+#[path = "../src/scripts/contract.rs"]
 mod script_contract;
 
 #[derive(serde::Deserialize)]

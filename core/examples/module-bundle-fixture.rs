@@ -1,13 +1,13 @@
 //! Isolated signed artifact contract fixture; not an installation endpoint.
 #[allow(dead_code)] // Offline fixture does not expose server receipt handling.
-#[path = "../src/module_bundle.rs"]
+#[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;
 #[cfg(test)]
-#[path = "../src/module_catalog.rs"]
+#[path = "../src/modules/catalog.rs"]
 mod module_catalog;
 #[cfg(test)]
 #[allow(dead_code)]
-#[path = "../src/publisher_trust.rs"]
+#[path = "../src/runtime/publisher_trust.rs"]
 mod publisher_trust;
 
 use module_bundle::{verify_bundle, SignedRelease};
@@ -111,6 +111,45 @@ mod tests {
     fn sign(release: Release, key: &Ed25519KeyPair) -> SignedRelease {
         let signature = hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
         SignedRelease { release, signature }
+    }
+    #[test]
+    fn receipt_checks_bind_exact_identity_and_state_without_accessing_store() {
+        let release = release(&elf());
+        let mut install = serde_json::json!({
+            "module": release.id, "version": release.version, "sha256": release.sha256,
+            "installed": true, "result": "installed",
+        });
+        assert!(module_bundle::valid_install_receipt(
+            &release,
+            &install.to_string()
+        ));
+        install["sha256"] = serde_json::json!("11".repeat(32));
+        assert!(!module_bundle::valid_install_receipt(
+            &release,
+            &install.to_string()
+        ));
+        let signed = sign(release.clone(), &signer());
+        let installed =
+            serde_json::json!({"module":release.id,"state":"installed","release":signed});
+        assert!(module_bundle::valid_status_receipt(
+            &release.id,
+            &installed.to_string()
+        ));
+        let missing_with_release =
+            serde_json::json!({"module":release.id,"state":"missing","release":signed});
+        assert!(!module_bundle::valid_status_receipt(
+            &release.id,
+            &missing_with_release.to_string()
+        ));
+        let missing = serde_json::json!({"module":release.id,"state":"missing","release":null});
+        assert!(module_bundle::valid_status_receipt(
+            &release.id,
+            &missing.to_string()
+        ));
+        assert!(!module_bundle::valid_status_receipt(
+            "other",
+            &missing.to_string()
+        ));
     }
     #[test]
     fn curated_catalog_handles_distinct_publishers_and_rejects_cross_owner() {
