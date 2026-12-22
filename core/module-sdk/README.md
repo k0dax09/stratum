@@ -1,6 +1,6 @@
 # Stratum Module SDK
 
-Локальная библиотека Rust для первого протокола модулей. В версии 0.1 доступны тип `os_release::Observation`, чтение запроса из stdin и запись ответа в stdout. Проверьте лимит сообщения и формат в [контракте модуля](../../docs/architecture/modules.md#os-release-contract).
+Локальная библиотека Rust для протокола модулей 1: прежний `os_release::Observation`, диагностический `Envelope` (ping) и типизированный `package_assess`. Форматы независимы и выбираются манифестом, без согласования версий. См. [правила совместимости](../../docs/architecture/modules.md#local-protocol-v1). Общие векторы ping/assessment проверяются Rust, [Python](python/README.md) и [Go](go/README.md).
 
 Добавьте `stratum-module-sdk` как зависимость с `path` до этого каталога в вашей копии Stratum. Пример программы находится в [modules/os-release](../modules/os-release/src/main.rs):
 
