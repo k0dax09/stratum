@@ -1146,3 +1146,62 @@ async fn queued_module_invocation_cannot_be_delivered_without_current_trust() {
     let assignment: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(assignment["action"]["type"], "inventory");
 }
+
+#[tokio::test]
+async fn module_policy_history_is_global_admin_only_and_explicitly_unavailable_without_file() {
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules/trust-history",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules/trust-history",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    use crate::publisher_trust::policy_document::PolicyDocument;
+    let plain = json!({"publishers":[{"id":"lab","public_key":"1a".repeat(32),"ids":["probe"]}]});
+    let document = PolicyDocument::parse(&serde_json::to_vec(&plain).unwrap()).unwrap();
+    let mut candidate = plain;
+    candidate["revoked_module_ids"] = json!(["probe"]);
+    let candidate = PolicyDocument::parse(&serde_json::to_vec(&candidate).unwrap()).unwrap();
+    let managed = document
+        .updated(&candidate, "approved test revoke", 123)
+        .unwrap();
+    let inner = Arc::get_mut(&mut app.0).unwrap();
+    inner.module_policy_history = Some(crate::modules::trust_apply::PolicyHistory::from_document(
+        &managed,
+    ));
+    let (status, history) = request(
+        &app,
+        "GET",
+        "/v1/modules/trust-history",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["revision"], 1);
+    assert_eq!(history["items"][0]["reason"], "approved test revoke");
+    assert_eq!(history["items"][0]["to_sha256"], candidate.policy_sha256());
+    assert!(!history.to_string().contains(&"1a".repeat(32)));
+}

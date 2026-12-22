@@ -9,6 +9,9 @@ pub(crate) struct TrustPlan {
     status: &'static str,
     checked: usize,
     affected: usize,
+    current_policy_sha256: Option<String>,
+    current_file_sha256: Option<String>,
+    candidate_policy_sha256: Option<String>,
     items: Vec<Impact>,
 }
 
@@ -77,6 +80,9 @@ pub(crate) fn plan(
         },
         checked: items.len(),
         affected,
+        current_policy_sha256: None,
+        current_file_sha256: None,
+        candidate_policy_sha256: None,
         items,
     })
 }
@@ -84,12 +90,37 @@ pub(crate) fn plan(
 pub(crate) fn configured(candidate_path: &Path) -> Result<TrustPlan, &'static str> {
     let root = env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR")
         .ok_or("explicit global catalog directory required")?;
-    let current = TrustStore::configured(
-        "STRATUM_CORE_MODULE_TRUST_FILE",
-        "STRATUM_CORE_MODULE_PUBLISHER",
-        "STRATUM_CORE_MODULE_PUBLISHER_KEY",
-    )?
-    .ok_or("explicit current module publisher trust required")?;
-    let candidate = TrustStore::open(candidate_path)?;
-    plan(Path::new(&root), current, candidate)
+    use crate::publisher_trust::policy_document::PolicyDocument;
+    let candidate = PolicyDocument::read(candidate_path)?;
+    if !candidate.history().is_empty() {
+        return Err("candidate must be a plain policy, not imported history");
+    }
+    let file = env::var_os("STRATUM_CORE_MODULE_TRUST_FILE");
+    let current_document = if let Some(path) = file {
+        if env::var_os("STRATUM_CORE_MODULE_PUBLISHER").is_some()
+            || env::var_os("STRATUM_CORE_MODULE_PUBLISHER_KEY").is_some()
+        {
+            return Err("configure either a publisher policy file or one publisher and key");
+        }
+        Some(PolicyDocument::read(Path::new(&path))?)
+    } else {
+        None
+    };
+    let current = if let Some(document) = &current_document {
+        document.trust()?
+    } else {
+        TrustStore::configured(
+            "STRATUM_CORE_MODULE_TRUST_FILE",
+            "STRATUM_CORE_MODULE_PUBLISHER",
+            "STRATUM_CORE_MODULE_PUBLISHER_KEY",
+        )?
+        .ok_or("explicit current module publisher trust required")?
+    };
+    let mut result = plan(Path::new(&root), current, candidate.trust()?)?;
+    if let Some(document) = current_document {
+        result.current_policy_sha256 = Some(document.policy_sha256());
+        result.current_file_sha256 = Some(document.file_sha256().into());
+    }
+    result.candidate_policy_sha256 = Some(candidate.policy_sha256());
+    Ok(result)
 }

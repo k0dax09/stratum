@@ -55,6 +55,8 @@ struct Inner {
     admin_tag: hmac::Tag,
     modules: Option<CatalogState>,
     module_import_enabled: bool,
+    _module_policy_lock: Option<std::fs::File>,
+    module_policy_history: Option<crate::modules::trust_apply::PolicyHistory>,
     scripts: Option<crate::script_catalog::Catalog>,
 }
 
@@ -166,6 +168,8 @@ impl App {
             admin_tag,
             modules: None,
             module_import_enabled: false,
+            _module_policy_lock: None,
+            module_policy_history: None,
             scripts: None,
         })))
     }
@@ -220,11 +224,33 @@ impl App {
             _ => Err("STRATUM_CORE_BACKEND must be sqlite or postgres".into()),
         }?;
         let root = std::env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR");
-        let trust = crate::publisher_trust::TrustStore::configured(
-            "STRATUM_CORE_MODULE_TRUST_FILE",
-            "STRATUM_CORE_MODULE_PUBLISHER",
-            "STRATUM_CORE_MODULE_PUBLISHER_KEY",
-        )?;
+        let trust = if let Some(policy_path) = std::env::var_os("STRATUM_CORE_MODULE_TRUST_FILE") {
+            if std::env::var_os("STRATUM_CORE_MODULE_PUBLISHER").is_some()
+                || std::env::var_os("STRATUM_CORE_MODULE_PUBLISHER_KEY").is_some()
+            {
+                return Err(
+                    "configure either a publisher policy file or one publisher and key".into(),
+                );
+            }
+            use crate::publisher_trust::policy_document::{self, PolicyDocument};
+            let path = std::path::Path::new(&policy_path);
+            let lock = policy_document::lock_directory(path, false)?;
+            let document = PolicyDocument::read(path)?;
+            let trust = document.trust()?;
+            let inner = Arc::get_mut(&mut app.0)
+                .ok_or("module policy must be configured before serving")?;
+            inner.module_policy_history = Some(
+                crate::modules::trust_apply::PolicyHistory::from_document(&document),
+            );
+            inner._module_policy_lock = Some(lock);
+            Some(trust)
+        } else {
+            crate::publisher_trust::TrustStore::configured(
+                "STRATUM_CORE_MODULE_TRUST_FILE",
+                "STRATUM_CORE_MODULE_PUBLISHER",
+                "STRATUM_CORE_MODULE_PUBLISHER_KEY",
+            )?
+        };
         match (root, trust) {
             (None, None) => {}
             (Some(root), Some(trust)) if tls => {
@@ -366,6 +392,10 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/modules", get(module_install::list))
         .route("/v1/modules/revoked", get(module_install::revoked))
+        .route(
+            "/v1/modules/trust-history",
+            get(module_install::trust_history),
+        )
         .route("/v1/modules/admissions", get(module_install::admissions))
         .route(
             "/v1/modules/import",
