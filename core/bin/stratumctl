@@ -6,6 +6,10 @@ usage() {
   cat <<'EOF'
 Stratum. Управление группами компьютеров
 
+  rollouts [BEFORE_AT BEFORE_ID]  Список планов обновления и курсор (admin, JSON)
+  rollout ID                       Просмотр плана обновления (admin, JSON)
+  rollout-recovery ID              Состояние остановленных заданий (admin, JSON)
+  rollout-proof ID TASK_ID         Проверенное доказательство восстановления (admin, JSON)
   groups                           Показать доступные группы
   group-create ГРУППА              Создать группу (администратор)
   invite ГРУППА УСТРОЙСТВО [СЕК]    Выдать приглашение (администратор)
@@ -71,6 +75,17 @@ version_pattern='^[a-zA-Z0-9:._+~^-]{1,128}$'
 action=$1
 group=${2:-}
 case "$action" in
+  rollouts)
+    [[ $# == 1 || ( $# == 3 && $group =~ ^[0-9]{1,19}$ && $3 =~ $id_pattern ) ]] ||
+      fail 'укажите оба поля курсора before_at и before_id или ничего'
+    ;;
+  rollout|rollout-recovery)
+    [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите ID плана'
+    ;;
+  rollout-proof)
+    [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] ||
+      fail 'укажите ID плана и положительный числовой ID задания'
+    ;;
   module-package-assess)
     [[ $# == 4 && $group =~ $id_pattern && $3 =~ $package_pattern ]] || fail "укажите ID модуля, пакет и точную версию"
     ;;
@@ -185,6 +200,20 @@ render_tasks() {
 }
 
 case "$action" in
+  rollouts)
+    endpoint=rollouts
+    if [[ $# == 3 ]]; then endpoint+="?before_at=$group&before_id=$3"; fi
+    request "$url/v1/$endpoint" | jq -ae .
+    ;;
+  rollout)
+    request "$url/v1/rollouts/$group" | jq -ae .
+    ;;
+  rollout-recovery)
+    request "$url/v1/rollouts/$group/recovery" | jq -ae .
+    ;;
+  rollout-proof)
+    request "$url/v1/rollouts/$group/recovery/proofs/$3" | jq -ae .
+    ;;
   groups)
     request "$url/v1/groups" | table '(["GROUP"], (.[] | [.])) | @tsv'
     ;;

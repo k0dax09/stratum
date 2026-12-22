@@ -2433,6 +2433,38 @@ async fn exercise_server_owned_stage(challenge: bool) {
         assert_eq!(accepted["nonce"], second["nonce"]);
         assert_eq!(accepted["task_id"], second["task_id"]);
         assert_eq!(accepted["fence_cleared"], false);
+        let proof_view_url = format!(
+            "/v1/rollouts/stage-1/recovery/proofs/{}",
+            second["task_id"].as_i64().unwrap()
+        );
+        assert_eq!(
+            request(&app, "GET", &proof_view_url, VIEWER, Value::Null, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, view) = request(&app, "GET", &proof_view_url, ADMIN, Value::Null, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["receipt"], accepted);
+        assert_eq!(view["device"], "pc-a");
+        assert_eq!(view["restored_version"], "1.0-alt1");
+        assert_eq!(view["disposition"], "uncertain_fenced");
+        assert_eq!(view["snapshot_id"], second["snapshot_id"]);
+        assert!(view.get("signature").is_none());
+        app.db()
+            .unwrap()
+            .execute(
+                "UPDATE recovery_proofs SET proof='{}' WHERE nonce=?1",
+                [second["nonce"].as_str().unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            request(&app, "GET", &proof_view_url, ADMIN, Value::Null, None)
+                .await
+                .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+
         assert_eq!(
             request(&app, "POST", proof_url, DEVICE_A, good, None)
                 .await
@@ -2996,6 +3028,93 @@ async fn recovery_key_is_admin_only_pinned_to_active_device_and_audited() {
             .unwrap(),
         1
     );
+    assert_eq!(
+        app.db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn rollout_list_is_admin_only_bounded_and_cursor_stable() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    assert_eq!(
+        request(&app, "GET", "/v1/rollouts", ADMIN, Value::Null, None)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    fixture(&app).await;
+    app.db()
+        .unwrap()
+        .execute_batch(include_str!("../../deploy/rollout-schema-sqlite.sql"))
+        .unwrap();
+    assert_eq!(
+        request(&app, "GET", "/v1/rollouts", OPERATOR, Value::Null, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/rollouts?before_at=10",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let plan = json!({"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1",
+        "test":{"group":"class-a","targets":[{"device_id":"pc-a","snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},
+        "pilot":{"group":"class-b","targets":[{"device_id":"pc-b","snapshot_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},
+        "production":{"group":"prod","targets":[{"device_id":"pc-c","snapshot_id":"cccccccccccccccccccccccccccccccc"}]}});
+    {
+        let db = app.db().unwrap();
+        for i in (0..53).rev() {
+            db.execute(
+                "INSERT INTO rollout_plans(id,plan,created_at) VALUES(?1,?2,10)",
+                params![format!("plan-{i:02}"), plan.to_string()],
+            )
+            .unwrap();
+        }
+        db.execute("UPDATE rollout_plans SET phase='stopped',reason='fixture',stopped_at=11 WHERE id='plan-00'",[]).unwrap();
+    }
+    let (status, first) = request(&app, "GET", "/v1/rollouts", ADMIN, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = first["items"].as_array().unwrap();
+    assert_eq!(items.len(), 50);
+    assert_eq!(items[0]["id"], "plan-00");
+    assert_eq!(items[0]["phase"], "stopped");
+    assert_eq!(items[0]["reason"], "fixture");
+    assert_eq!(items[0]["package"], "fixture");
+    assert!(items[0].get("plan").is_none());
+    assert_eq!(items[49]["id"], "plan-49");
+    assert_eq!(first["next"], json!({"before_at":10,"before_id":"plan-49"}));
+    let (_, second) = request(
+        &app,
+        "GET",
+        "/v1/rollouts?before_at=10&before_id=plan-49",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(
+        second["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["plan-50", "plan-51", "plan-52"]
+    );
+    assert!(second["next"].is_null());
     assert_eq!(
         app.db()
             .unwrap()

@@ -1,4 +1,4 @@
-use std::{error::Error, fs, path::Path, time::Duration};
+use std::{error::Error, fs, io::Read, path::Path, time::Duration};
 
 use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, StatusCode, Url};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -47,6 +47,68 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_secs(3));
     }
+}
+
+// Explicit one-shot transport only: no signing key, polling, or local state
+// mutation. Provider signs separately; the server is the verifier.
+fn parse_recovery_proof(input: impl Read) -> Result<crate::recovery_proof::Proof, Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    input.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 16 * 1024 {
+        return Err("oversized recovery proof".into());
+    }
+    let proof: crate::recovery_proof::Proof = serde_json::from_slice(&bytes)?;
+    if !proof.challenge.valid_at(proof.challenge.issued_at) {
+        return Err("invalid recovery challenge shape".into());
+    }
+    Ok(proof)
+}
+
+fn parse_recovery_receipt(
+    input: impl Read,
+    challenge: &crate::recovery_proof::Challenge,
+) -> Result<crate::recovery_proof::ProofReceipt, Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    input.take(4097).read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err("oversized recovery proof receipt".into());
+    }
+    let receipt: crate::recovery_proof::ProofReceipt = serde_json::from_slice(&bytes)?;
+    if receipt.nonce != challenge.nonce
+        || receipt.task_id != challenge.task_id
+        || receipt.attempt != challenge.attempt
+        || receipt.fence_cleared
+        || !challenge.valid_at(receipt.accepted_at)
+    {
+        return Err("invalid or fence-changing recovery proof receipt".into());
+    }
+    Ok(receipt)
+}
+
+pub(crate) fn submit_recovery_proof(
+    base: &str,
+    token: &str,
+    ca_cert: Option<&Path>,
+    input: impl Read,
+) -> Result<crate::recovery_proof::ProofReceipt, Box<dyn Error>> {
+    if !valid_token(token) {
+        return Err("agent token must contain 64 hexadecimal characters".into());
+    }
+    if Url::parse(base)?.scheme() != "https" || ca_cert.is_none() {
+        return Err("recovery proof transport requires HTTPS and configured CA".into());
+    }
+    let proof = parse_recovery_proof(input)?;
+    let (base, client) = server_client(base, ca_cert)?;
+    let response = client
+        .post(base.join("v1/agent/recovery-proofs")?)
+        .bearer_auth(token)
+        .json(&proof)
+        .send()?
+        .error_for_status()?;
+    if response.status() != StatusCode::CREATED {
+        return Err("unexpected recovery proof response".into());
+    }
+    parse_recovery_receipt(response, &proof.challenge)
 }
 
 fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), Box<dyn Error>> {
@@ -359,6 +421,44 @@ fn apply(path: &str, assignment: &Assignment) -> Result<String, Box<dyn Error>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_transport_is_bounded_and_requires_an_exact_nonclearing_receipt() {
+        let challenge =
+            serde_json::from_value::<crate::recovery_proof::Challenge>(serde_json::json!({
+                "rollout_id":"r1","task_id":42,"attempt":1,"device":"pc-1","package":"fixture",
+                "from_version":"1.0-alt1","target_version":"2.0-alt1","snapshot_id":"22".repeat(16),
+                "nonce":"aa".repeat(32),"issued_at":1000,"expires_at":1300
+            }))
+            .unwrap();
+        let proof = crate::recovery_proof::test_signed_proof(challenge.clone(), 7, false);
+        let bytes = serde_json::to_vec(&proof).unwrap();
+        assert!(parse_recovery_proof(&bytes[..]).is_ok());
+        assert!(parse_recovery_proof(&vec![b' '; 16 * 1024 + 1][..]).is_err());
+        assert!(parse_recovery_proof(&b"{}"[..]).is_err());
+        let good = serde_json::json!({"nonce":challenge.nonce,"task_id":42,"attempt":1,"accepted_at":1200,"fence_cleared":false});
+        assert!(
+            parse_recovery_receipt(&serde_json::to_vec(&good).unwrap()[..], &challenge).is_ok()
+        );
+        for (field, bad) in [
+            ("fence_cleared", serde_json::json!(true)),
+            ("task_id", serde_json::json!(43)),
+            ("attempt", serde_json::json!(2)),
+            ("accepted_at", serde_json::json!(1301)),
+            ("nonce", serde_json::json!("bb".repeat(32))),
+        ] {
+            let mut wrong = good.clone();
+            wrong[field] = bad;
+            assert!(
+                parse_recovery_receipt(&serde_json::to_vec(&wrong).unwrap()[..], &challenge)
+                    .is_err()
+            );
+        }
+        assert!(parse_recovery_receipt(&vec![b' '; 4097][..], &challenge).is_err());
+        assert!(
+            submit_recovery_proof("http://127.0.0.1:1", &"a".repeat(64), None, &bytes[..]).is_err()
+        );
+    }
 
     #[test]
     fn replay_does_not_restore_stale_local_state() {

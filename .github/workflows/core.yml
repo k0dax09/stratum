@@ -23,6 +23,10 @@ jobs:
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
+      - name: Test offline recovery health verification
+        run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
+      - name: Verify CLI rollout read-only request contract
+        run: bash core/tests/cli-rollout-views.sh
       - run: bash core/deploy/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable

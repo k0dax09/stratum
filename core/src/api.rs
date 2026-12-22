@@ -245,11 +245,17 @@ pub fn router(app: App) -> Router {
         .route("/v1/batches/{id}/cancel", post(cancel_batch))
         .route(
             "/v1/rollouts",
-            post(rollout_plan::create).layer(DefaultBodyLimit::max(128 * 1024)),
+            get(rollout_plan::list)
+                .post(rollout_plan::create)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route("/v1/rollouts/{id}", get(rollout_plan::get))
         .route("/v1/rollouts/{id}/stop", post(rollout_plan::stop))
         .route("/v1/rollouts/{id}/recovery", get(rollout_plan::recovery))
+        .route(
+            "/v1/rollouts/{id}/recovery/proofs/{task_id}",
+            get(recovery::inspect_proof),
+        )
         .route(
             "/v1/rollouts/{id}/recovery/challenges",
             post(recovery::issue_challenge),

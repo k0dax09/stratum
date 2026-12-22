@@ -20,6 +20,9 @@ now=$(date +%s)
 jq -nc --arg sid "$sid" --arg nonce "$(openssl rand -hex 32)" --argjson now "$now" '{rollout_id:"fixture",task_id:42,attempt:1,device:"vm-test",package:"stratum-rollout-fixture",from_version:"1.0-alt1",target_version:"2.0-alt1",snapshot_id:$sid,nonce:$nonce,issued_at:$now,expires_at:($now+300)}' > "$top/recovery-fixture-challenge.json"
 install -m 0755 /opt/proof-case "$top/restored-root/opt/fleet-case"
 install -m 0755 /opt/proof-verifier "$top/restored-root/opt/proof-verifier"
+if [[ -x /opt/health-verifier ]];then
+    install -m 0755 /opt/health-verifier "$top/restored-root/opt/health-verifier"
+fi
 install -m 0755 /opt/issuer "$top/restored-root/opt/btrfs-receipt-fixture"
 sync
 echo 'PASS: fixture key and exact expiring challenge prepared outside restored root'

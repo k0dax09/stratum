@@ -93,6 +93,111 @@ pub(super) struct RolloutView {
     pub(super) stopped_at: Option<i64>,
 }
 
+#[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
+pub(super) struct RolloutCursor {
+    pub(super) before_at: i64,
+    pub(super) before_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RolloutListQuery {
+    before_at: Option<i64>,
+    before_id: Option<String>,
+}
+impl RolloutListQuery {
+    fn cursor(self) -> Result<Option<RolloutCursor>, ApiError> {
+        match (self.before_at, self.before_id) {
+            (None, None) => Ok(None),
+            (Some(before_at), Some(before_id))
+                if before_at >= 0 && crate::api::valid_id(&before_id) =>
+            {
+                Ok(Some(RolloutCursor {
+                    before_at,
+                    before_id,
+                }))
+            }
+            _ => Err(ApiError::bad("expected both valid rollout cursor fields")),
+        }
+    }
+}
+#[derive(Serialize)]
+pub(super) struct RolloutSummary {
+    pub(super) id: String,
+    pub(super) package: String,
+    pub(super) from_version: String,
+    pub(super) target_version: String,
+    pub(super) phase: String,
+    pub(super) reason: Option<String>,
+    pub(super) created_at: i64,
+    pub(super) stopped_at: Option<i64>,
+}
+#[derive(Serialize)]
+pub(super) struct RolloutPage {
+    pub(super) items: Vec<RolloutSummary>,
+    pub(super) next: Option<RolloutCursor>,
+}
+pub(super) fn page_from_views(mut views: Vec<RolloutView>) -> RolloutPage {
+    let more = views.len() > 50;
+    views.truncate(50);
+    let next = more.then(|| {
+        let last = views.last().expect("nonempty next page");
+        RolloutCursor {
+            before_at: last.created_at,
+            before_id: last.id.clone(),
+        }
+    });
+    let items = views
+        .into_iter()
+        .map(|view| RolloutSummary {
+            id: view.id,
+            package: view.plan.name,
+            from_version: view.plan.from_version,
+            target_version: view.plan.version,
+            phase: view.phase,
+            reason: view.reason,
+            created_at: view.created_at,
+            stopped_at: view.stopped_at,
+        })
+        .collect();
+    RolloutPage { items, next }
+}
+pub(super) async fn list(
+    actor: Actor,
+    State(app): State<App>,
+    axum::extract::Query(query): axum::extract::Query<RolloutListQuery>,
+) -> Result<Json<RolloutPage>, ApiError> {
+    actor.admin()?;
+    let cursor = query.cursor()?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return Ok(Json(
+            super::storage::postgres::list_rollouts(&db, cursor.as_ref()).await?,
+        ));
+    }
+    let db = app.db()?;
+    require_v2(&db)?;
+    let before_at = cursor.as_ref().map(|c| c.before_at);
+    let before_id = cursor.as_ref().map(|c| c.before_id.as_str());
+    let mut stmt=db.prepare("SELECT id,plan,phase,reason,created_at,stopped_at FROM rollout_plans WHERE (?1 IS NULL OR created_at<?1 OR (created_at=?1 AND id COLLATE BINARY>?2)) ORDER BY created_at DESC,id COLLATE BINARY LIMIT 51")?;
+    let views = stmt
+        .query_map(params![before_at, before_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?
+        .map(|row| {
+            let (id, plan, phase, reason, created, stopped) = row?;
+            RolloutView::decode(id, plan, phase, reason, created, stopped)
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(Json(page_from_views(views)))
+}
+
 pub(super) const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "rollout registry requires explicit schema v2 upgrade",

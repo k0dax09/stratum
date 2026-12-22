@@ -142,8 +142,8 @@ pub(in crate::api) async fn issue_recovery_challenge(
     Ok((true, challenge))
 }
 
-use crate::api::recovery::{validate_proof, ProofReceipt};
-use crate::recovery_proof::Proof;
+use crate::api::recovery::validate_proof;
+use crate::recovery_proof::{Proof, ProofReceipt};
 
 pub(in crate::api) async fn accept_recovery_proof(
     db: &mut Client,
@@ -220,4 +220,54 @@ pub(in crate::api) async fn accept_recovery_proof(
     tx.execute("INSERT INTO events(group_id,actor,event,object,attempt) VALUES($1,$2,'recovery.proof_verified',$3,$4)",&[&agent.group,&agent.audit_actor,&task_id.to_string(),&attempt]).await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+use crate::api::recovery::{verified_view, VerifiedProofView};
+pub(in crate::api) async fn inspect_recovery_proof(
+    db: &mut Client,
+    rollout: &str,
+    task_id: i64,
+) -> Result<VerifiedProofView, ApiError> {
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    if tx
+        .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
+        .await?
+        .try_get::<_, Option<i32>>(0)?
+        != Some(5)
+    {
+        return Err(UNAVAILABLE);
+    }
+    let now: i64 = tx
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint",
+            &[],
+        )
+        .await?
+        .try_get(0)?;
+    let task = super::rollout::recovery_view_pg(&tx, rollout, now)
+        .await?
+        .tasks
+        .into_iter()
+        .find(|t| t.task_id == task_id)
+        .ok_or_else(ApiError::missing)?;
+    let r=tx.query_opt("SELECT p.proof,p.accepted_at,c.nonce,c.device_id,c.rollout_id,c.payload,c.issued_at,c.expires_at,k.public_key FROM recovery_proofs p JOIN recovery_challenges c ON c.nonce=p.nonce AND c.task_id=p.task_id AND c.attempt=p.attempt JOIN recovery_provider_keys k ON k.device_id=c.device_id WHERE p.task_id=$1 AND p.attempt=$2",&[&task.task_id,&task.attempt]).await?.ok_or_else(ApiError::missing)?;
+    let proof: String = r.try_get(0)?;
+    let accepted: i64 = r.try_get(1)?;
+    let row = LiveChallenge {
+        nonce: r.try_get(2)?,
+        device: r.try_get(3)?,
+        rollout: r.try_get(4)?,
+        payload: r.try_get(5)?,
+        issued_at: r.try_get(6)?,
+        expires_at: r.try_get(7)?,
+    };
+    let key: String = r.try_get(8)?;
+    let view = verified_view(&proof, row, &task, rollout, &key, accepted)?;
+    tx.commit().await?;
+    Ok(view)
 }

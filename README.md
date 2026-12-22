@@ -14,7 +14,7 @@ The project is in active development. **ALT Linux p11 is the first tested platfo
 - PostgreSQL for new server deployments on ALT p11; existing SQLite servers remain supported with explicit migration. Agents retain local SQLite.
 - Device and software inventory, read-only package checks, and group assessments of exact RPM versions with a locally trusted module.
 - CLI and a local Svelte administration panel; external module contracts and Rust, Python and Go SDKs. Modules are separate executable programs.
-- Signed offline ALT RPM delivery tested in QEMU. Exact package installation/update and snapshot recovery have been demonstrated using disposable packages and guests. The privileged helper and automatic VM recovery are **experimental**, not a production rollback service.
+- Signed offline ALT RPM delivery tested in QEMU. Exact package installation/update and snapshot recovery have been demonstrated using disposable packages and guests. A connected ALT p11 Btrfs QEMU test also verified real snapshot-bound update, restored root and a signed recovery proof through the stock agent; the device fence remains closed. The privileged helper and VM recovery are **experimental**, not a production rollback service.
 
 ### Resource measurements (ALT p11)
 

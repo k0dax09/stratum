@@ -22,7 +22,7 @@ pub(crate) struct Challenge {
 pub(crate) struct Observation {
     provider: String,
     package: String,
-    version: String,
+    pub(crate) version: String,
     rpm_verified: bool,
     fsid: String,
     source_uuid: String,
@@ -31,17 +31,27 @@ pub(crate) struct Observation {
     snapshot_change_transaction: u64,
     snapshot_creation_transaction: u64,
     snapshot_readonly: bool,
-    restored_uuid: String,
+    pub(crate) restored_uuid: String,
     restored_parent_uuid: String,
-    boot_id: String,
+    pub(crate) boot_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Proof {
     pub(crate) challenge: Challenge,
-    observation: Observation,
+    pub(crate) observation: Observation,
     signature: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProofReceipt {
+    pub(crate) nonce: String,
+    pub(crate) task_id: i64,
+    pub(crate) attempt: i64,
+    pub(crate) accepted_at: i64,
+    pub(crate) fence_cleared: bool,
 }
 
 fn signing_bytes(challenge: &Challenge, observation: &Observation) -> Vec<u8> {
