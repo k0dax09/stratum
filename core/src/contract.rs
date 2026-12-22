@@ -4,14 +4,30 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    DeviceLabel { label: String },
+    DeviceLabel {
+        label: String,
+    },
     OsRelease {},
     Inventory {},
-    PackageCheck { package: String },
-    PackageListCheck { packages: Vec<String> },
-    PackageListInstall { packages: Vec<String> },
-    PackageListInstallExact { packages: Vec<PackagePin> },
-    PackageUpdateExact { update: PackageUpdatePin },
+    PackageCheck {
+        package: String,
+    },
+    PackageAssess {
+        package: String,
+        desired_version: String,
+    },
+    PackageListCheck {
+        packages: Vec<String>,
+    },
+    PackageListInstall {
+        packages: Vec<String>,
+    },
+    PackageListInstallExact {
+        packages: Vec<PackagePin>,
+    },
+    PackageUpdateExact {
+        update: PackageUpdatePin,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -53,6 +69,13 @@ impl Action {
             }
             Self::OsRelease {} | Self::Inventory {} => true,
             Self::PackageCheck { package } => valid_package(package),
+            Self::PackageAssess {
+                package,
+                desired_version,
+            } => {
+                use stratum_module_sdk::package_assess::{Observation, Request};
+                Request::new(package, desired_version, Observation::Missing).is_ok()
+            }
             Self::PackageUpdateExact { update } => valid_update_pin(update),
             Self::PackageListInstallExact { packages } => {
                 !packages.is_empty()

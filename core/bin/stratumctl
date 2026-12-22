@@ -16,6 +16,7 @@ Stratum. Управление группами компьютеров
   os-release ГРУППА ID_ЗАПРОСА     Запросить дистрибутив и версию
   inventory ГРУППА ID_ЗАПРОСА     Собрать сведения об ОС и оборудовании
   package-check ГРУППА ID_ЗАПРОСА ПАКЕТ  Проверить наличие и версию пакета
+  package-assess ГРУППА ID_ЗАПРОСА ПАКЕТ ВЕРСИЯ  Сверить точную версию (доверенный модуль)
   packages ГРУППА                  Показать список нужных пакетов
   packages-set ГРУППА [ПАКЕТ...]   Задать список группы (до 8 пакетов)
   packages-check ГРУППА ID_ЗАПРОСА  Проверить пакеты из списка группы
@@ -65,6 +66,7 @@ fi
 
 package_pattern='^[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,127}$'
 id_pattern='^[a-zA-Z0-9_-]{1,64}$'
+version_pattern='^[a-zA-Z0-9:._+~^-]{1,128}$'
 action=$1
 group=${2:-}
 case "$action" in
@@ -97,6 +99,10 @@ case "$action" in
     [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern &&
       $4 =~ $package_pattern ]] ||
       fail 'укажите группу, ID запроса и имя пакета'
+    ;;
+  package-assess)
+    [[ $# == 5 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $package_pattern && $5 =~ $version_pattern ]] ||
+      fail 'укажите группу, ID запроса, имя пакета и точную версию'
     ;;
   packages-set)
     [[ $# -ge 2 && $# -le 10 && $group =~ $id_pattern ]] ||
@@ -249,11 +255,17 @@ case "$action" in
              | map(select(type == "object" and (.package|type == "string")))) as $reports
           | if ($reports|length) > 0 then
               $reports[] | $prefix + [ .package,
-                (if .error then "ошибка"
+                (if $task.action.type == "package_assess" then
+                  (if .verdict == "match" then "совпадает"
+                   elif .verdict == "mismatch" then "не совпадает"
+                   elif .verdict == "missing" then "не установлен"
+                   elif .verdict == "query_error" then "ошибка RPM"
+                   else "нет данных" end)
+                 elif .error then "ошибка"
                  elif .installed == true then "установлен"
                  elif .installed == false then "не установлен"
                  else "нет данных" end),
-                (.error // .version // "-") ]
+                (if $task.action.type == "package_assess" then ("цель: " + (.desired_version // "-")) else (.error // .version // "-") end) ]
             else
               $prefix + ["-",
                 (if $task.status == "failed" then "ошибка"
@@ -261,10 +273,10 @@ case "$action" in
                  else "нет данных" end),
                 ($task.detail // "-")]
             end;
-        map(select(.action.type == "package_check" or .action.type == "package_list_check"
+        map(select(.action.type == "package_check" or .action.type == "package_assess" or .action.type == "package_list_check"
           or .action.type == "package_list_install" or .action.type == "package_list_install_exact" or .action.type == "package_update_exact"))
         | if length == 0 then ["Нет пакетных заданий"]
-          else (["ЗАДАНИЕ","УСТРОЙСТВО","ДЕЙСТВИЕ","СТАТУС","ПАКЕТ","НАЛИЧИЕ","ВЕРСИЯ / ОШИБКА"],
+          else (["ЗАДАНИЕ","УСТРОЙСТВО","ДЕЙСТВИЕ","СТАТУС","ПАКЕТ","НАЛИЧИЕ","ВЕРСИЯ / ЦЕЛЬ / ОШИБКА"],
                 (.[] | result_rows))
           end | @tsv'
     ;;
@@ -276,13 +288,16 @@ case "$action" in
     request "$url/v1/packages?group=$group" --request PUT --header 'Content-Type: application/json'       --data "$payload" >/dev/null
     printf 'Список пакетов группы %s сохранён.\n' "$group"
     ;;
-  os-release|label|inventory|package-check|packages-check|packages-install)
+  os-release|label|inventory|package-check|package-assess|packages-check|packages-install)
     case "$action" in
       label)
         payload=$(jq -nc --arg group "$group" --arg label "$4" '{group:$group,action:{type:"device_label",label:$label}}')
         ;;
       package-check)
         payload=$(jq -nc --arg group "$group" --arg package "$4" '{group:$group,action:{type:"package_check",package:$package}}')
+        ;;
+      package-assess)
+        payload=$(jq -nc --arg group "$group" --arg package "$4" --arg version "$5" '{group:$group,action:{type:"package_assess",package:$package,desired_version:$version}}')
         ;;
       packages-check|packages-install)
         catalog=$(request "$url/v1/packages?group=$group")

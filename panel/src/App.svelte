@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { ApiError, createApi, errorText, packageFact, taskLabel, validPackage, validToken } from './api.ts';
+  import { ApiError, createApi, errorText, packageFact, assessmentFact, taskLabel, validPackage, validToken } from './api.ts';
   import type { Device, DeviceDetail, Task } from './api.ts';
 
   type Phase = 'idle' | 'loading' | 'ready' | 'error';
@@ -269,7 +269,7 @@
                     <td class="muted">#{task.id}</td><td class="mono">{task.device}</td>
                     <td>{taskLabel(task.action.type)}{#if task.action.package} <span class="mono muted package-caption">{task.action.package}</span>{/if}</td>
                     <td><span class="badge {task.status}">{statuses[task.status] ?? 'Неизвестно'}</span></td>
-                    <td class="muted result">{task.status === 'failed' ? (task.detail || 'Агент не вернул причину') : task.action.type === 'package_check' ? (packageFact(task.detail) || '—') : task.detail ? 'Отчёт получен' : '—'}</td>
+                    <td class="muted result">{task.action.type === 'package_assess' && assessmentFact(task.detail) ? assessmentFact(task.detail) : task.status === 'failed' ? (task.detail || 'Агент не вернул причину') : task.action.type === 'package_check' ? (packageFact(task.detail) || '—') : task.detail ? 'Отчёт получен' : '—'}</td>
                   </tr>
                 {/each}
               </tbody>

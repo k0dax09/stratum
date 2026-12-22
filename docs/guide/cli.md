@@ -258,3 +258,23 @@ python3 core/rollout.py --state rollout-state.json invalidate --reason "восс
 overlay сохраняется, исходная база неизменна. Healthy оставляет 2.0
 без создания restore-overlay. Это автоматизация стенда, не управление
 снимками реальных машин или автоматический откат в серверном rollout.
+
+### Групповая сверка точной версии (read-only)
+
+На агенте администратор вручную размещает статический модуль и исходный
+манифест `package-assess` в доверенном абсолютном каталоге. В конфигурации
+агента задаёт `STRATUM_MODULE_DIR`, `STRATUM_TRUSTED_MODULES=package-assess`
+и `STRATUM_CORE_PACKAGE_GRANT=package.read`, затем запускает службу.
+Локальные настройки других агентов не меняются автоматически.
+
+```sh
+stratumctl package-assess classroom assess-01 bash 5.2.15-alt1
+stratumctl package-results classroom
+```
+
+В отчёте появится совпадение, несовпадение, отсутствие, ошибка RPM или
+отказ в локальном доверии; это проверка, не установка. Панель показывает
+полученный verdict, отправку задания выполняет CLI. Стенд
+`core/tests/alt-p11-b2-group-qemu.sh` подтвердил два разных результата
+на агентах одной группы, обе базы RPM не изменились, все три ВМ завершились
+с кодом 0 (`core/target/alt-p11-b2-group.KoxtGN`).

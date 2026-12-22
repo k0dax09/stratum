@@ -65,7 +65,7 @@ export function createApi(token: string, fetcher: Fetcher = fetch) {
 
 export function taskLabel(type: string) {
   return ({
-    package_check: 'Проверка пакета', package_list_check: 'Проверка списка пакетов',
+    package_check: 'Проверка пакета', package_assess: 'Сверка точной версии', package_list_check: 'Проверка списка пакетов',
     package_list_install: 'Установка пакетов', package_list_install_exact: 'Установка точной версии', package_update_exact: 'Обновление точной версии',
     inventory: 'Инвентаризация', os_release: 'Версия ОС', device_label: 'Метка устройства',
   } as Record<string, string>)[type] ?? 'Другое действие';
@@ -77,5 +77,19 @@ export function packageFact(detail: string | null): string | null {
     if (!r || typeof r !== 'object' || typeof r.installed !== 'boolean') return null;
     if (!r.installed) return 'Не установлен';
     return typeof r.version === 'string' ? `Установлен · ${r.version}` : 'Установлен';
+  } catch { return null; }
+}
+
+export function assessmentFact(detail: string | null): string | null {
+  if (!detail) return null;
+  try {
+    const r = JSON.parse(detail);
+    if (!r || typeof r !== 'object' || typeof r.package !== 'string' || !validPackage(r.package)
+      || typeof r.desired_version !== 'string' || !/^[A-Za-z0-9:._+~^-]{1,128}$/.test(r.desired_version)) return null;
+    const labels: Record<string, string> = {
+      match: 'Совпадает', mismatch: 'Не совпадает', missing: 'Не установлен', query_error: 'Ошибка RPM',
+    };
+    if (typeof r.verdict !== 'string' || !Object.hasOwn(labels, r.verdict)) return null;
+    return `${labels[r.verdict]} · ожидается ${r.desired_version}`;
   } catch { return null; }
 }
