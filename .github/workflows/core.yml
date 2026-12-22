@@ -62,6 +62,8 @@ jobs:
             sha256sum -c "$archive.tar.gz.sha256"
             tar -xzf "$archive.tar.gz" -C "$work"
           )
+          cmp core/module-sdk/LICENSE "$work/$archive/LICENSE-SDK-APACHE-2.0"
+          cmp docs/LICENSE "$work/$archive/LICENSE-DOCS-CC-BY-SA-4.0"
           grep -Fx 'STRATUM_CORE_BACKEND=postgres' "$work/$archive/server.env.example"
           grep -Fx 'STRATUM_CORE_BACKEND=sqlite' "$work/$archive/server.sqlite.env.example"
           export DESTDIR="$work/root"
