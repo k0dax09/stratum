@@ -103,11 +103,11 @@ HTTP 202 `{"state":"awaiting_fresh_checks","probes":[...]}` означает,
 probes и не принимает их запоздалый результат; это не доказательство
 остановки выданной операции обновления.
 
-[Включение v2/v3/v4](/guide/core#rollout-registry-v2).
+[Включение v2–v5](/guide/core#rollout-registry-v2).
 
 ### Состояние восстановления остановленного rollout
 
-`GET /v1/rollouts/{id}/recovery` (администратор, схема v3/v4) читает
+`GET /v1/rollouts/{id}/recovery` (администратор, схема v3–v5) читает
 состояние остановленного плана. Возвращает `id`, `phase` и `tasks`:
 точные package/from_version/version, device, group, stage,
 snapshot_id, task_id, status, attempt, lease_until и `disposition`.
@@ -122,6 +122,19 @@ snapshot_id, task_id, status, attempt, lease_until и `disposition`.
   доказательство восстановления.
 
 Новое назначение/снятие fence из этого API невозможно.
+
+### Открытый ключ провайдера восстановления
+
+`PUT /v1/devices/{id}/recovery-key` только для администратора и явной v5.
+Тело: `{"public_key":"<64 строчных hex-символа Ed25519>" }`
+(32 байта, не нулевой ключ). В ответе `device`, `public_key`,
+`registered_at` (Unix seconds). Первая привязка 201; идентичный повтор
+200 с исходным timestamp. Замена ключа или его повторное использование
+на другом устройстве 409, отсутствующее устройство 404, без действующего
+агентского ключа 409, оператор/агент 403, до v5 503. Запись и audit
+`recovery.key_registered` выполняются одной транзакцией; secret key
+не передаётся. Отдельные challenge, проверка подписи и снятие fence
+пока не доступны. Это экспериментальная привязка, не production provider.
 
 ## Черновик контракта для панели
 

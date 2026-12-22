@@ -797,6 +797,11 @@ pub(super) mod tests {
             Err(ApiError(axum::http::StatusCode::CONFLICT, _))
         ));
         println!("PASS: PG18 fresh gates, historical success insufficient, wrong version refused, expiry refresh, two predecessor probes, stop");
+        let provider_key = "ab".repeat(32);
+        assert!(matches!(
+            register_recovery_key(db, "f-a", &provider_key).await,
+            Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, _))
+        ));
         db.batch_execute(include_str!(
             "../../../../deploy/postgres/0005_recovery_body.sql"
         ))
@@ -841,5 +846,61 @@ pub(super) mod tests {
         let recovery = recovery_view(db, "stage").await.unwrap();
         assert_eq!(recovery.tasks[0].disposition, "uncertain_fenced");
         println!("PASS: PG18 v5 preserves fresh probes, stop and existing uncertain fence");
+        assert!(matches!(
+            register_recovery_key(db, "missing", &provider_key).await,
+            Err(ApiError(axum::http::StatusCode::NOT_FOUND, _))
+        ));
+        db.batch_execute("ALTER TABLE events ADD CONSTRAINT deny_provider_audit CHECK(event <> 'recovery.key_registered')").await.unwrap();
+        assert!(register_recovery_key(db, "f-a", &provider_key)
+            .await
+            .is_err());
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM recovery_provider_keys", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        db.batch_execute("ALTER TABLE events DROP CONSTRAINT deny_provider_audit")
+            .await
+            .unwrap();
+        let (created, view) = register_recovery_key(db, "f-a", &provider_key)
+            .await
+            .unwrap();
+        assert!(created);
+        assert_eq!(
+            register_recovery_key(db, "f-a", &provider_key)
+                .await
+                .unwrap(),
+            (false, view)
+        );
+        assert!(matches!(
+            register_recovery_key(db, "f-a", &"cd".repeat(32)).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        assert!(matches!(
+            register_recovery_key(db, "f-b", &provider_key).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        db.batch_execute("INSERT INTO revoked_agent_keys SELECT digest FROM identities WHERE id='f-b' AND role='agent'").await.unwrap();
+        assert!(matches!(
+            register_recovery_key(db, "f-b", &"cd".repeat(32)).await,
+            Err(ApiError(axum::http::StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM events WHERE event='recovery.key_registered'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+            1
+        );
+        assert_eq!(
+            recovery_view(db, "stage").await.unwrap().tasks[0].disposition,
+            "uncertain_fenced"
+        );
+        println!("PASS: PG18 admin provider key pinning, reuse/rotation/revocation denial, atomic audit, fence unchanged");
     }
 }

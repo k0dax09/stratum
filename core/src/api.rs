@@ -24,6 +24,7 @@ mod catalog;
 mod enrollment;
 #[cfg(feature = "postgres-storage")]
 mod postgres_runtime;
+mod recovery;
 mod rollout_plan;
 mod storage;
 
@@ -233,6 +234,10 @@ pub fn router(app: App) -> Router {
         .route("/v1/devices/{id}", get(device))
         .route("/v1/devices/{id}/key", delete(enrollment::revoke))
         .route("/v1/devices/{id}/key/reissue", post(enrollment::reissue))
+        .route(
+            "/v1/devices/{id}/recovery-key",
+            axum::routing::put(recovery::register_key),
+        )
         .route("/v1/invitations", post(enrollment::create_invitation))
         .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(register_operator))
