@@ -8,6 +8,8 @@ grep -Eq '^ALT_BRANCH_ID="?p11"?$' /etc/os-release
 trap 'printf "D3_UPDATE_FAIL=line-%s\n" "$LINENO" >&2' ERR
 mode=$(sed -n 's/.*stratum_d3_update_mode=\([^ ]*\).*/\1/p' /proc/cmdline)
 [[ $mode == apply || $mode == restore ]]
+postcheck=$(sed -n 's/.*stratum_d3_postcheck=\([^ ]*\).*/\1/p' /proc/cmdline)
+[[ -z $postcheck || $postcheck == healthy || $postcheck == fault ]]
 name=stratum-rollout-fixture
 root=/var/lib/stratum-package-helper-experiment
 [[ $(rpm -q "$name") == "$name-1.0-alt1.noarch" ]]
@@ -57,3 +59,19 @@ grep -Fxq STRATUM_D3_FIXTURE_V2 /usr/share/stratum-rollout-fixture/marker
 [[ $(rpm -q "$name" | wc -l) == 1 ]]
 echo 'PASS: signed exact update 1.0 to 2.0 with provider receipt, nonroot client, idempotent retry'
 systemctl stop stratum-package-helper-experiment.socket
+
+# Corrupt only the disposable synthetic marker, after a successful exact update.
+# A known failed health check exits 42; other failures do not authorize restore.
+if [[ -n $postcheck ]]; then
+  marker=/usr/share/stratum-rollout-fixture/marker
+  if [[ $postcheck == fault ]]; then printf '%s\n' STRATUM_D3_INJECTED_FAULT > "$marker"; fi
+  if rpm -V "$name" && grep -Fxq STRATUM_D3_FIXTURE_V2 "$marker"; then
+    [[ $postcheck == healthy ]]
+    echo 'D3_POSTCHECK=healthy'
+  else
+    [[ $postcheck == fault && $(rpm -q "$name") == "$name-2.0-alt1.noarch" ]]
+    grep -Fxq STRATUM_D3_INJECTED_FAULT "$marker"
+    echo 'D3_POSTCHECK=failed'
+    exit 42
+  fi
+fi
