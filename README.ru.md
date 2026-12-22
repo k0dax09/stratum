@@ -45,19 +45,21 @@ cargo build --locked --release --manifest-path core/Cargo.toml --features postgr
 Сборка нативного архива для развёртывания:
 
 ```sh
-bash core/deploy/build.sh
+bash deploy/build.sh
 ```
 
 Устанавливайте сначала на изолированной тестовой ALT p11. Архив содержит службы сервера и агента и шаблоны конфигурации. Новому PostgreSQL-серверу необходим явный bootstrap базы; не перезаписывайте конфигурацию работающего SQLite-сервера.
+
+Канонические каталоги исходников: `core/`, `sdk/`, `modules/`, `cli/`, `deploy/` и `tests/`. Прежние пути в `core/` сохранены как совместимые ссылки. Корневой Cargo workspace сохраняет выход сборки `core/target/`.
 
 [Структура тестов](tests/README.md) группирует CLI и лабораторные сценарии ALT p11 по назначению.
 
 ## Документация
 
 - [Текущее состояние и ограничения](docs/guide/status.md)
-- [Установка и миграция](docs/guide/installation.md) · [Поставка ALT RPM](core/deploy/rpm/README.md)
+- [Установка и миграция](docs/guide/installation.md) · [Поставка ALT RPM](deploy/rpm/README.md)
 - [CLI и групповые отчёты](docs/guide/cli.md) · [Локальная панель](panel/README.md)
-- [Архитектура ядра](docs/architecture/core.md) · [Контракты модулей](docs/architecture/modules.md) · [SDK](core/module-sdk/README.md)
+- [Архитектура ядра](docs/architecture/core.md) · [Контракты модулей](docs/architecture/modules.md) · [SDK](sdk/README.md)
 - [Черновик HTTP API](docs/api/index.md) · [Дорожная карта](docs/roadmap.md) · [Исторический протокол испытаний](docs/prototype.md)
 
 API и SDK пока не объявлены стабильными. Каталог модулей, production-провайдер снимков, внедрение в реальном парке и поддержка следующих дистрибутивов остаются в плане.
@@ -65,7 +67,7 @@ API и SDK пока не объявлены стабильными. Катало
 ## Лицензия
 
 - Ядро, агент, CLI и панель: [AGPL-3.0-only](LICENSE).
-- SDK модулей, протокол и примеры: [Apache-2.0](core/module-sdk/LICENSE).
+- SDK модулей, протокол и примеры: [Apache-2.0](sdk/LICENSE).
 - Документация: [CC BY-SA 4.0](docs/LICENSE).
 - [Оригинальный брендинг и правила использования](branding/README.md).
 

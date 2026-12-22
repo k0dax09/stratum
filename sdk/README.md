@@ -26,7 +26,7 @@ SDK — набор локальных библиотек и инструмент
 - [Python](python/README.md): стандартная библиотека, скрипт с включённым SDK.
 
 
-Примеры сборки из каталога `core/module-sdk`:
+Примеры сборки из каталога `sdk`:
 
 ```sh
 RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --offline \
@@ -80,7 +80,7 @@ python3 build_script.py --language lua54 --source examples/scripts/probe.lua --o
 umask 077
 openssl genpkey -algorithm Ed25519 -out /absolute/private/publisher.pem
 
-# Из core/module-sdk, новый staging-каталог, не живой каталог сервера:
+# Из sdk, новый staging-каталог, не живой каталог сервера:
 python3 pack_release.py --manifest examples/manifests/probe.toml \
   --artifact probe-go --key /absolute/private/publisher.pem \
   --output /absolute/staging/catalog
@@ -143,4 +143,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_pack_release test_script_s
 
 ## Лицензия SDK
 
-SDK, его протоколы, проверочные векторы, вспомогательные сборщики и примеры в этой директории лицензированы под [Apache-2.0](LICENSE). Сторонние авторы могут выбирать лицензию собственных независимых модулей. Ядро и официальные встроенные модули Stratum сохраняют AGPL-3.0-only; точные границы — в [LICENSES.md](../../LICENSES.md).
+SDK, его протоколы, проверочные векторы, вспомогательные сборщики и примеры в этой директории лицензированы под [Apache-2.0](LICENSE). Сторонние авторы могут выбирать лицензию собственных независимых модулей. Ядро и официальные встроенные модули Stratum сохраняют AGPL-3.0-only; точные границы — в [LICENSES.md](../LICENSES.md).

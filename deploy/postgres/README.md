@@ -111,7 +111,7 @@ are refused; server settings, live databases and backup/restore are excluded.
 Neither mode changes the server or agent defaults.
 
 For credential cutover, also mount the normal feature-enabled
-`stratum-core` at `/opt/stratum-core` and the stock `core/bin/stratumctl` at
+`stratum-core` at `/opt/stratum-core` and the stock `cli/stratumctl` at
 `/opt/stratumctl`, and use `--sqlite-import-credentials` instead. The runner
 creates a disposable SCRAM-authenticated PostgreSQL Unix-socket cluster and
 a source SQLite database with synthetic active and revoked credential
@@ -201,7 +201,7 @@ To reproduce the same normal HTTPS server + stock CLI/agent on both databases:
 in the prepared offline ALT p11 Rust fixture, run
 `cargo build --locked --offline --features postgres-storage --bin stratum-core`.
 Use the existing offline PostgreSQL 18 runner, with that binary at
-`/opt/agent`, unmodified `core/bin/stratumctl` at `/opt/stratumctl`, the existing
+`/opt/agent`, unmodified `cli/stratumctl` at `/opt/stratumctl`, the existing
 `run-alt.sh`, `http-smoke.sh`, v1 schema mounts and private writable `/work`.
 Run `bash /opt/run-alt.sh /opt/agent --core-parity /opt/agent`. This runs the
 same server command for both databases and compares the stock CLI/agent
