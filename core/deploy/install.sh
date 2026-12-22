@@ -23,7 +23,24 @@ if [[ -n $root ]]; then
     printf 'DESTDIR must be an existing absolute staging directory outside /\n' >&2
     exit 2
   fi
-else
+fi
+
+config="$root/etc/stratum/$role.env"
+if [[ $role == server && ! -e $config && ! -L $config ]]; then
+  for prior in "$root/etc/systemd/system/stratum-server.service" "$root/usr/lib/systemd/system/stratum-server.service"; do
+    if [[ -e $prior || -L $prior ]]; then
+      printf 'Existing Stratum service has no configuration; supply its previous configuration explicitly.\n' >&2
+      exit 1
+    fi
+  done
+  state="$root/var/lib/stratum-server"
+  if [[ -L $state ]] || { [[ -d $state ]] && [[ -n $(find "$state" -mindepth 1 -maxdepth 1 -print -quit) ]]; }; then
+    printf 'Existing Stratum server state has no configuration; restore the previous configuration or migrate explicitly.\n' >&2
+    exit 1
+  fi
+fi
+
+if [[ -z $root ]]; then
   if (( EUID != 0 )); then
     printf 'System installation requires root\n' >&2
     exit 1
@@ -34,7 +51,8 @@ else
     groupadd --system "$unit_user"
   fi
   if ! id -u "$unit_user" >/dev/null 2>&1; then
-    useradd --system --gid "$unit_user" --no-create-home --home-dir "/var/lib/$unit_user" +      --shell "$(command -v nologin)" "$unit_user"
+    useradd --system --gid "$unit_user" --no-create-home --home-dir "/var/lib/$unit_user" \
+      --shell "$(command -v nologin)" "$unit_user"
   fi
   install -d -m 0700 -o "$unit_user" -g "$unit_user" "/var/lib/$unit_user"
 fi
@@ -46,8 +64,10 @@ trap 'rm -f -- "$temporary_binary"' EXIT
 install -m 0755 "$binary" "$temporary_binary"
 mv -Tf -- "$temporary_binary" "$bin_dir/stratum-core"
 install -m 0644 "$deploy/stratum-$role.service" "$root/etc/systemd/system/"
+if [[ -x $deploy/stratumctl ]]; then
+  install -m 0755 "$deploy/stratumctl" "$bin_dir/stratumctl"
+fi
 
-config="$root/etc/stratum/$role.env"
 if [[ ! -e $config && ! -L $config ]]; then
   (umask 077; set -o noclobber; cat "$deploy/$role.env.example" > "$config")
 fi

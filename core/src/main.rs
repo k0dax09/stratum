@@ -1,4 +1,5 @@
 mod agent;
+mod exact_helper;
 #[path = "../modules/alt-packages/mod.rs"]
 mod alt_packages;
 mod api;
@@ -7,6 +8,13 @@ mod enrollment;
 mod external_module;
 mod host;
 mod inventory;
+#[cfg(feature = "postgres-storage")]
+mod migration;
+#[cfg(feature = "postgres-storage")]
+#[path = "migration/command.rs"]
+mod migration_command;
+#[cfg(feature = "postgres-storage")]
+mod postgres_local;
 mod transport;
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf};
@@ -19,14 +27,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|_| "127.0.0.1:8092".into())
                 .parse()?;
             let tls = transport::server_tls(addr)?;
-            let db = env::var("STRATUM_CORE_DB")?;
             let admin = env::var("STRATUM_CORE_ADMIN_TOKEN")?;
-            let app = api::App::open(&db, &admin)?;
-
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?
-                .block_on(transport::serve(addr, api::router(app), tls))?;
+                .block_on(async {
+                    let app = api::App::configured(&admin, addr.ip(), tls.is_some()).await?;
+                    transport::serve(addr, api::router(app), tls).await?;
+                    Ok::<_, Box<dyn Error>>(())
+                })?;
+        }
+        Some("migrate-sqlite") => {
+            #[cfg(feature = "postgres-storage")]
+            {
+                let args: Vec<_> = env::args_os().skip(2).collect();
+                let (path, apply) = match args.as_slice() {
+                    [path] => (path,false),
+                    [flag,path] if flag == "--apply" => (path,true),
+                    _ => return Err("usage: stratum-core migrate-sqlite [--apply] /absolute/private/snapshot.sqlite".into()),
+                };
+                migration_command::run(std::path::Path::new(path), apply)?;
+            }
+            #[cfg(not(feature = "postgres-storage"))]
+            return Err("migration requires the postgres-storage build feature".into());
         }
         Some("agent-enroll" | "agent-reissue") => {
             enrollment::enroll(
@@ -36,6 +59,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                 std::io::stdin().lock(),
                 command.as_deref() == Some("agent-reissue"),
             )?;
+        }
+        Some("module-check") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            let [id] = args.as_slice() else {return Err("expected one module ID".into())};
+            println!("{}",serde_json::to_string(&external_module::check(id)?)?);
+        }
+        Some("module-package-assess") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            let [id, package, version] = args.as_slice() else { return Err("expected module ID, package and exact version".into()); };
+            println!("{}", serde_json::to_string(&external_module::package_assess(id, package, version)?)?);
         }
         Some("os-release-check") => {
             println!("{}", external_module::read_os_release()?);
@@ -59,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check}"
+                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

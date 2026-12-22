@@ -18,23 +18,30 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBeha
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::contract::{Action, Assignment, Report, Role};
+use crate::contract::{Action, Report, Role};
 
 mod catalog;
 mod enrollment;
+#[cfg(feature = "postgres-storage")]
+mod postgres_runtime;
+mod storage;
 
 #[derive(Clone, Copy)]
 pub struct SecureTransport;
-
-const LEASE_SECONDS: i64 = 30;
 
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
 
 struct Inner {
-    db: Mutex<Connection>,
+    db: Backend,
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
+}
+
+enum Backend {
+    Sqlite(Mutex<Connection>),
+    #[cfg(feature = "postgres-storage")]
+    Postgres(tokio::sync::Mutex<tokio_postgres::Client>),
 }
 
 impl App {
@@ -45,15 +52,13 @@ impl App {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(include_str!("schema.sql"))?;
-        let already_registered: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM identities WHERE digest = ?1
-                           UNION ALL SELECT 1 FROM invitations WHERE digest = ?1)",
-            [fingerprint(admin_token).as_ref()],
-            |row| row.get(0),
-        )?;
-        if already_registered {
+        if storage::credential_reserved(&db, fingerprint(admin_token).as_ref())? {
             return Err("admin token is already assigned to an identity".into());
         }
+        Self::with_backend(Backend::Sqlite(Mutex::new(db)), admin_token)
+    }
+
+    fn with_backend(db: Backend, admin_token: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut secret = [0; 32];
         SystemRandom::new()
             .fill(&mut secret)
@@ -61,17 +66,74 @@ impl App {
         let auth_key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
         let admin_tag = hmac::sign(&auth_key, admin_token.as_bytes());
         Ok(Self(Arc::new(Inner {
-            db: Mutex::new(db),
+            db,
             auth_key,
             admin_tag,
         })))
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
-        self.0
-            .db
-            .lock()
-            .map_err(|_| ApiError::internal("database mutex"))
+        match &self.0.db {
+            Backend::Sqlite(db) => db.lock().map_err(|_| ApiError::internal("database mutex")),
+            #[cfg(feature = "postgres-storage")]
+            Backend::Postgres(_) => Err(ApiError::postgres()),
+        }
+    }
+
+    pub async fn configured(
+        admin_token: &str,
+        bind: std::net::IpAddr,
+        tls: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        match std::env::var("STRATUM_CORE_BACKEND") {
+            Err(std::env::VarError::NotPresent) => {
+                Self::open(&std::env::var("STRATUM_CORE_DB")?, admin_token)
+            }
+            Ok(mode) if mode == "sqlite" => {
+                Self::open(&std::env::var("STRATUM_CORE_DB")?, admin_token)
+            }
+            Ok(mode) if mode == "postgres" => {
+                let private_opt_in =
+                    std::env::var("STRATUM_CORE_PG_ALLOW_PRIVATE_HTTPS").as_deref() == Ok("1");
+                if !postgres_listener_allowed(bind, tls, private_opt_in) {
+                    return Err("PostgreSQL requires HTTPS on loopback or an explicit private IPv4 listener".into());
+                }
+                #[cfg(feature = "postgres-storage")]
+                {
+                    Self::open_postgres(admin_token).await
+                }
+                #[cfg(not(feature = "postgres-storage"))]
+                {
+                    Err("PostgreSQL opt-in requires the postgres-storage build feature".into())
+                }
+            }
+            _ => Err("STRATUM_CORE_BACKEND must be sqlite or postgres".into()),
+        }
+    }
+
+    async fn read_card(
+        &self,
+        id: &str,
+        group: &str,
+    ) -> Result<Option<storage::DeviceCard>, ApiError> {
+        #[cfg(feature = "postgres-storage")]
+        if let Some(db) = self.pg().await? {
+            return Ok(storage::postgres::device_card(&db, id, group).await?);
+        }
+        let db = self.db()?;
+        Ok(storage::device_card(&db, id, group)?)
+    }
+
+    async fn scoped_identity(
+        &self,
+        credential: &digest::Digest,
+    ) -> Result<Option<storage::ScopedIdentity>, ApiError> {
+        #[cfg(feature = "postgres-storage")]
+        if let Some(db) = self.pg().await? {
+            return Ok(storage::postgres::active_identity(&db, credential.as_ref()).await?);
+        }
+        let db = self.db()?;
+        Ok(storage::active_identity(&db, credential.as_ref())?)
     }
 
     fn is_admin(&self, token: &str) -> bool {
@@ -81,6 +143,27 @@ impl App {
             self.0.admin_tag.as_ref(),
         )
         .is_ok()
+    }
+}
+
+fn postgres_listener_allowed(bind: std::net::IpAddr, tls: bool, private_opt_in: bool) -> bool {
+    tls && (bind.is_loopback()
+        || private_opt_in && matches!(bind,std::net::IpAddr::V4(ip) if ip.is_private()))
+}
+
+#[cfg(test)]
+#[test]
+fn postgres_network_requires_tls_and_explicit_concrete_private_ipv4() {
+    fn allowed(address: &str, tls: bool, opt: bool) -> bool {
+        postgres_listener_allowed(address.parse().unwrap(), tls, opt)
+    }
+    assert!(allowed("127.0.0.1", true, false));
+    assert!(allowed("::1", true, false));
+    assert!(!allowed("192.168.231.1", true, false));
+    assert!(!allowed("192.168.231.1", false, true));
+    assert!(allowed("192.168.231.1", true, true));
+    for ip in ["0.0.0.0", "::", "169.254.1.5", "192.0.2.10", "fd00::1"] {
+        assert!(!allowed(ip, true, true));
     }
 }
 
@@ -103,7 +186,7 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -235,22 +318,16 @@ impl FromRequestParts<App> for Actor {
             return Ok(Self::Admin);
         }
         let credential = fingerprint(token);
-        app.db()?
-            .query_row(
-                "SELECT id, role, group_id FROM identities WHERE digest = ?1
-                 AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys WHERE digest = ?1)",
-                [credential.as_ref()],
-                |row| {
-                    Ok(Self::Scoped {
-                        id: row.get(0)?,
-                        role: row.get(1)?,
-                        group: row.get(2)?,
-                        credential,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or_else(ApiError::unauthorized)
+        let identity = app
+            .scoped_identity(&credential)
+            .await?
+            .ok_or_else(ApiError::unauthorized)?;
+        Ok(Self::Scoped {
+            id: identity.id,
+            role: identity.role,
+            group: identity.group,
+            credential,
+        })
     }
 }
 
@@ -271,10 +348,7 @@ fn event(
     object: &str,
     attempt: Option<i64>,
 ) -> Result<(), ApiError> {
-    db.execute(
-        "INSERT INTO events (group_id, actor, event, object, attempt) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![group, actor.audit_id(), kind, object, attempt],
-    )?;
+    storage::write_event(db, group, &actor.audit_id(), kind, object, attempt)?;
     Ok(())
 }
 
@@ -293,6 +367,11 @@ async fn create_group(
     if !valid_id(&input.id) {
         return Err(ApiError::bad("invalid group identifier"));
     }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        storage::postgres::create_group(&mut db, input).await?;
+        return Ok(StatusCode::CREATED);
+    }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("INSERT INTO groups (id) VALUES (?1)", [&input.id])
@@ -305,10 +384,12 @@ async fn create_group(
 async fn groups(actor: Actor, State(app): State<App>) -> Result<Json<Vec<String>>, ApiError> {
     let ids = match actor {
         Actor::Admin => {
+            #[cfg(feature = "postgres-storage")]
+            if let Some(db) = app.pg().await? {
+                return Ok(Json(storage::postgres::list_groups(&db).await?));
+            }
             let db = app.db()?;
-            let mut query = db.prepare("SELECT id FROM groups ORDER BY id")?;
-            let rows = query.query_map([], |row| row.get(0))?;
-            rows.collect::<Result<_, _>>()?
+            storage::list_groups(&db)?
         }
         Actor::Scoped { group, role, .. } if role != "agent" => vec![group],
         _ => return Err(ApiError::forbidden()),
@@ -338,6 +419,12 @@ async fn register_device(
     State(app): State<App>,
     Json(input): Json<DeviceInput>,
 ) -> Result<StatusCode, ApiError> {
+    actor.admin()?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        storage::postgres::register_device(&mut db, input, |token| app.is_admin(token)).await?;
+        return Ok(StatusCode::CREATED);
+    }
     register(app, actor, input.id, input.group, input.token, "agent")
 }
 
@@ -346,6 +433,12 @@ async fn register_operator(
     State(app): State<App>,
     Json(input): Json<OperatorInput>,
 ) -> Result<StatusCode, ApiError> {
+    actor.admin()?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        storage::postgres::register_operator(&mut db, input, |token| app.is_admin(token)).await?;
+        return Ok(StatusCode::CREATED);
+    }
     register(
         app,
         actor,
@@ -397,8 +490,8 @@ fn register(
 }
 
 fn require_group(db: &Connection, group: &str) -> Result<(), ApiError> {
-    db.query_row("SELECT id FROM groups WHERE id = ?1", [group], |_| Ok(()))
-        .optional()?
+    storage::group_exists(db, group)?
+        .then_some(())
         .ok_or_else(ApiError::missing)
 }
 
@@ -413,16 +506,19 @@ async fn devices(
     actor: Actor,
     State(app): State<App>,
     Query(scope): Query<GroupQuery>,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<Vec<storage::DeviceSummary>>, ApiError> {
     actor.operator_group(&scope.group, false)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return storage::postgres::list_devices(&db, &scope.group)
+            .await?
+            .map(Json)
+            .ok_or_else(ApiError::missing);
+    }
     let db = app.db()?;
-    require_group(&db, &scope.group)?;
-    let mut query =
-        db.prepare("SELECT id, last_seen_at FROM devices WHERE group_id = ?1 ORDER BY id")?;
-    let rows = query.query_map([scope.group], |row| {
-        Ok(json!({ "id": row.get::<_, String>(0)?, "last_seen_at": row.get::<_, Option<i64>>(1)? }))
-    })?;
-    Ok(Json(rows.collect::<Result<_, _>>()?))
+    storage::list_devices(&db, &scope.group)?
+        .map(Json)
+        .ok_or_else(ApiError::missing)
 }
 
 async fn device(
@@ -435,76 +531,51 @@ async fn device(
     if !valid_id(&id) {
         return Err(ApiError::bad("invalid device identifier"));
     }
-    let db = app.db()?;
-    let last_seen_at: Option<i64> = db
-        .query_row(
-            "SELECT last_seen_at FROM devices WHERE id = ?1 AND group_id = ?2",
-            params![id, scope.group],
-            |row| row.get(0),
-        )
-        .optional()?
+    let card = app
+        .read_card(&id, &scope.group)
+        .await?
         .ok_or_else(ApiError::missing)?;
-    let latest_observation = |action| -> Result<Option<String>, ApiError> {
-        Ok(db
-            .query_row(
-                "SELECT detail FROM tasks JOIN batches ON batches.id = tasks.batch_id
-                 WHERE device_id = ?1 AND group_id = ?2 AND status = 'applied'
-                 AND json_extract(action, '$.type') = ?3
-                 ORDER BY tasks.id DESC LIMIT 1",
-                params![id, scope.group, action],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten())
-    };
-    let last_known_os = latest_observation("os_release")?;
-    let last_inventory = latest_observation("inventory")?
+    let last_inventory = card
+        .inventory_detail
         .and_then(|detail| serde_json::from_str::<Value>(&detail).ok());
     Ok(Json(json!({
         "id": id,
         "group": scope.group,
-        "last_seen_at": last_seen_at,
-        "last_known_os": last_known_os,
+        "last_seen_at": card.last_seen_at,
+        "last_known_os": card.last_known_os,
         "last_inventory": last_inventory,
     })))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DispatchInput {
-    group: String,
-    action: Action,
-    expected_devices: Option<Vec<String>>,
 }
 
 async fn dispatch(
     actor: Actor,
     State(app): State<App>,
     headers: HeaderMap,
-    Json(input): Json<DispatchInput>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+    Json(input): Json<storage::DispatchInput>,
+) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.operator_group(&input.group, true)?;
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .filter(|key| valid_id(key))
         .ok_or_else(|| ApiError::bad("invalid or missing idempotency key"))?;
-    if !valid_id(&input.group) || !input.action.validate() {
-        return Err(ApiError::bad("invalid group identifier or action payload"));
+    let request = storage::DispatchRequest::new(input)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        let (created, batch) =
+            storage::postgres::dispatch(&mut db, actor.pg_writer()?, key, &request).await?;
+        return Ok((
+            if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(batch),
+        ));
     }
-    let expected = if let Some(mut ids) = input.expected_devices {
-        ids.sort_unstable();
-        if ids.is_empty()
-            || ids.iter().any(|id| !valid_id(id))
-            || ids.windows(2).any(|pair| pair[0] == pair[1])
-        {
-            return Err(ApiError::bad("invalid expected device set"));
-        }
-        Some(ids)
-    } else {
-        None
-    };
-    let action = serde_json::to_string(&input.action).map_err(ApiError::internal)?;
+    let action = request.canonical_action;
+    let input = request.input;
+    let expected = input.expected_devices.as_ref();
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_group(&tx, &input.group)?;
@@ -527,7 +598,7 @@ async fn dispatch(
                 "idempotency key was used with a different request",
             ));
         }
-        if let Some(expected) = &expected {
+        if let Some(expected) = expected {
             let mut query =
                 tx.prepare("SELECT device_id FROM tasks WHERE batch_id = ?1 ORDER BY device_id")?;
             let rows = query.query_map([id], |row| row.get::<_, String>(0))?;
@@ -539,17 +610,15 @@ async fn dispatch(
         }
         (StatusCode::OK, id)
     } else {
-        if let Some(expected) = &expected {
+        if let Some(expected) = expected {
             let mut query = tx.prepare("SELECT id FROM devices WHERE group_id = ?1 ORDER BY id")?;
             let rows = query.query_map([&input.group], |row| row.get::<_, String>(0))?;
             if &rows.collect::<Result<Vec<_>, _>>()? != expected {
                 return Err(ApiError::conflict("group differs from expected devices"));
             }
         }
-        if let Action::PackageListCheck { packages } | Action::PackageListInstall { packages } =
-            &input.action
-        {
-            if catalog::read(&tx, &input.group)? != *packages {
+        if let Some(packages) = input.action.catalog_packages() {
+            if catalog::read(&tx, &input.group)? != packages {
                 return Err(ApiError::conflict(
                     "group package list changed; refresh it before assigning",
                 ));
@@ -584,10 +653,7 @@ async fn dispatch(
         rows.collect::<Result<Vec<_>, _>>()?
     };
     tx.commit()?;
-    Ok((
-        status,
-        Json(json!({ "batch_id": batch_id, "task_ids": task_ids })),
-    ))
+    Ok((status, Json(storage::DispatchResult { batch_id, task_ids })))
 }
 
 #[derive(Deserialize)]
@@ -604,10 +670,14 @@ async fn tasks(
     actor: Actor,
     State(app): State<App>,
     Query(scope): Query<TaskQuery>,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<Vec<storage::TaskSummary>>, ApiError> {
     actor.operator_group(&scope.group, false)?;
     if scope.device.as_deref().is_some_and(|id| !valid_id(id)) {
         return Err(ApiError::bad("invalid device identifier"));
+    }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return Ok(Json(storage::postgres::list_tasks(&db, scope).await?));
     }
     let db = app.db()?;
     require_group(&db, &scope.group)?;
@@ -638,10 +708,16 @@ async fn tasks(
     for row in rows {
         let (id, batch_id, device, stored_action, status, attempt, lease_until, detail) = row?;
         let action: Action = serde_json::from_str(&stored_action).map_err(ApiError::internal)?;
-        results.push(json!({
-            "id": id, "batch_id": batch_id, "device": device, "action": action,
-            "status": status, "attempt": attempt, "lease_until": lease_until, "detail": detail,
-        }));
+        results.push(storage::TaskSummary {
+            id,
+            batch_id,
+            device,
+            action,
+            status,
+            attempt,
+            lease_until,
+            detail,
+        });
     }
     Ok(Json(results))
 }
@@ -650,8 +726,12 @@ async fn events(
     actor: Actor,
     State(app): State<App>,
     Query(scope): Query<GroupQuery>,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<Vec<storage::AuditRecord>>, ApiError> {
     actor.operator_group(&scope.group, false)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return Ok(Json(storage::postgres::list_events(&db, scope).await?));
+    }
     let db = app.db()?;
     require_group(&db, &scope.group)?;
     let mut query = db.prepare(
@@ -659,80 +739,56 @@ async fn events(
          WHERE group_id = ?1 AND id > ?2 ORDER BY id LIMIT 200",
     )?;
     let rows = query.query_map(params![scope.group, scope.after], |row| {
-        Ok(json!({
-            "id": row.get::<_, i64>(0)?, "actor": row.get::<_, String>(1)?,
-            "event": row.get::<_, String>(2)?, "object": row.get::<_, String>(3)?,
-            "attempt": row.get::<_, Option<i64>>(4)?, "at": row.get::<_, i64>(5)?,
-        }))
+        Ok(storage::AuditRecord {
+            id: row.get(0)?,
+            actor: row.get(1)?,
+            event: row.get(2)?,
+            object: row.get(3)?,
+            attempt: row.get(4)?,
+            at: row.get(5)?,
+        })
     })?;
     Ok(Json(rows.collect::<Result<_, _>>()?))
 }
 
+impl From<storage::TaskError> for ApiError {
+    fn from(error: storage::TaskError) -> Self {
+        match error {
+            storage::TaskError::Sql(error) => error.into(),
+            #[cfg(feature = "postgres-storage")]
+            storage::TaskError::Pg(error) => Self::postgres_sql(&error),
+            storage::TaskError::InvalidAction(error) => Self::internal(error),
+            storage::TaskError::AttemptOverflow => Self::internal("attempt overflow"),
+            storage::TaskError::InactiveKey => Self::unauthorized(),
+            storage::TaskError::Missing => Self::missing(),
+            storage::TaskError::LeaseConflict => {
+                Self::conflict("report does not match the current lease")
+            }
+        }
+    }
+}
+
 async fn claim(actor: Actor, State(app): State<App>) -> Result<Response, ApiError> {
     let (device, group, credential) = actor.agent()?;
-    let mut db = app.db()?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    enrollment::require_active_key(&tx, credential)?;
-    let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-    tx.execute(
-        "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
-        params![now, device],
-    )?;
-    let next = tx
-        .query_row(
-            "SELECT tasks.id, attempt, lease_until, action
-         FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE device_id = ?1 AND status IN ('queued', 'leased') ORDER BY tasks.id LIMIT 1",
-            [device],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((id, previous_attempt, previous_lease, payload)) = next else {
-        tx.commit()?;
-        return Ok(StatusCode::NO_CONTENT.into_response());
-    };
-    if previous_lease.is_some_and(|until| until > now) {
-        tx.commit()?;
-        return Ok(StatusCode::NO_CONTENT.into_response());
-    }
-
-    let action: Action = serde_json::from_str(&payload).map_err(ApiError::internal)?;
-    let attempt = previous_attempt
-        .checked_add(1)
-        .ok_or_else(|| ApiError::internal("attempt overflow"))?;
-    let lease_until = now
-        + match action {
-            Action::PackageListInstall { .. } => 1800,
-            Action::PackageListCheck { .. } => 150,
-            _ => LEASE_SECONDS,
-        };
-    tx.execute(
-        "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
-        params![attempt, lease_until, id],
-    )?;
-    event(
-        &tx,
+    let audit_actor = actor.audit_id();
+    let agent = storage::TaskAgent {
+        device,
         group,
-        &actor,
-        "task.leased",
-        &id.to_string(),
-        Some(attempt),
-    )?;
-    tx.commit()?;
-    Ok(Json(Assignment {
-        id,
-        attempt,
-        lease_until,
-        action,
+        credential: credential.as_ref(),
+        audit_actor: &audit_actor,
+    };
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        return Ok(match storage::postgres::claim_task(&mut db, agent).await? {
+            Some(assignment) => Json(assignment).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        });
+    }
+    let mut db = app.db()?;
+    Ok(match storage::claim_task(&mut db, agent)? {
+        Some(assignment) => Json(assignment).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
     })
-    .into_response())
 }
 
 async fn report(
@@ -745,39 +801,20 @@ async fn report(
     if input.attempt <= 0 || input.detail.len() > 4096 {
         return Err(ApiError::bad("invalid report fields"));
     }
-    let mut db = app.db()?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    enrollment::require_active_key(&tx, credential)?;
-    let row = tx.query_row(
-        "SELECT status, attempt, detail, lease_until > unixepoch() FROM tasks WHERE id = ?1 AND device_id = ?2",
-        params![id, device],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?)),
-    ).optional()?.ok_or_else(ApiError::missing)?;
-    let (status, attempt, detail, lease_live) = row;
-    let outcome = input.outcome.as_str();
-    if attempt == input.attempt && status == outcome && detail.as_deref() == Some(&input.detail) {
+    let audit_actor = actor.audit_id();
+    let agent = storage::TaskAgent {
+        device,
+        group,
+        credential: credential.as_ref(),
+        audit_actor: &audit_actor,
+    };
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        storage::postgres::report_task(&mut db, agent, id, input).await?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    if status != "leased" || attempt != input.attempt || lease_live != Some(true) {
-        return Err(ApiError::conflict(
-            "report does not match the current lease",
-        ));
-    }
-    tx.execute(
-        "UPDATE tasks SET status = ?1, detail = ?2, lease_until = NULL WHERE id = ?3",
-        params![outcome, input.detail, id],
-    )?;
-    tx.execute(
-        "UPDATE devices SET last_seen_at = unixepoch() WHERE id = ?1",
-        [device],
-    )?;
-    let kind = if outcome == "applied" {
-        "task.applied"
-    } else {
-        "task.failed"
-    };
-    event(&tx, group, &actor, kind, &id.to_string(), Some(attempt))?;
-    tx.commit()?;
+    let mut db = app.db()?;
+    storage::report_task(&mut db, agent, id, input)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

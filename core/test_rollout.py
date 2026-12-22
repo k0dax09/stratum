@@ -51,6 +51,14 @@ class RolloutTest(unittest.TestCase):
             self.assertEqual(self.step(stage), "verified")
         self.assertEqual(len(self.posts), 3)
 
+    def test_exact_protocol_sends_version_before_operation(self):
+        self.data["exact_install"] = True
+        self.step("test", True)
+        self.assertEqual(self.posts[-1]["body"]["action"], {
+            "type": "package_list_install_exact",
+            "packages": [{"name": "demo", "version": "1.0"}],
+        })
+
     def test_offline_stops_before_submit(self):
         self.offline = True
         with self.assertRaisesRegex(ValueError, "offline"):

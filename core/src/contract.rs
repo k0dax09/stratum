@@ -10,9 +10,25 @@ pub enum Action {
     PackageCheck { package: String },
     PackageListCheck { packages: Vec<String> },
     PackageListInstall { packages: Vec<String> },
+    PackageListInstallExact { packages: Vec<PackagePin> },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackagePin {
+    pub name: String,
+    pub version: String,
 }
 
 impl Action {
+    pub fn catalog_packages(&self) -> Option<Vec<String>> {
+        match self {
+            Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => Some(packages.clone()),
+            Self::PackageListInstallExact { packages } => Some(packages.iter().map(|pin| pin.name.clone()).collect()),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> bool {
         match self {
             Self::DeviceLabel { label } => {
@@ -22,6 +38,11 @@ impl Action {
             }
             Self::OsRelease {} | Self::Inventory {} => true,
             Self::PackageCheck { package } => valid_package(package),
+            Self::PackageListInstallExact { packages } => {
+                !packages.is_empty() && packages.len() <= MAX_PACKAGES
+                    && packages.iter().all(|pin| valid_pin(pin))
+                    && packages.iter().enumerate().all(|(i,pin)| !packages[..i].iter().any(|p|p.name==pin.name))
+            }
             Self::PackageListCheck { packages } | Self::PackageListInstall { packages } => {
                 !packages.is_empty()
                     && packages.len() <= MAX_PACKAGES
@@ -33,6 +54,18 @@ impl Action {
             }
         }
     }
+}
+
+pub fn valid_pin(pin: &PackagePin) -> bool {
+    let name = pin.name.as_bytes();
+    let version = pin.version.as_bytes();
+    name.len() <= 128
+        && name.first().is_some_and(u8::is_ascii_alphanumeric)
+        && name.last().is_some_and(u8::is_ascii_alphanumeric)
+        && name.iter().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
+        && version.len() <= 128
+        && version.first().is_some_and(u8::is_ascii_alphanumeric)
+        && version.iter().all(|b| b.is_ascii_alphanumeric() || b"._+-:~".contains(b))
 }
 
 pub const MAX_PACKAGES: usize = 8;
@@ -93,5 +126,21 @@ impl Role {
             Self::Viewer => "viewer",
             Self::Operator => "operator",
         }
+    }
+}
+
+#[cfg(test)]
+mod exact_install_contract_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_install_accepts_only_literal_unique_pins() {
+        let action: Action = serde_json::from_value(json!({"type":"package_list_install_exact","packages":[{"name":"fixture","version":"1:1.0-alt1"}]})).unwrap();
+        assert!(action.validate());
+        for pins in [json!([{"name":"foo+","version":"1"}]),json!([{"name":"foo","version":"--force"}]),json!([{"name":"foo","version":"1 x"}]),json!([{"name":"foo","version":"1"},{"name":"foo","version":"2"}]),json!([])] {
+            let action: Action = serde_json::from_value(json!({"type":"package_list_install_exact","packages":pins})).unwrap();
+            assert!(!action.validate());
+        }
+        assert!(serde_json::from_value::<Action>(json!({"type":"package_list_install_exact","packages":[{"name":"foo","version":"1","path":"/tmp/foo"}]})).is_err());
     }
 }

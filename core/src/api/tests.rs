@@ -1021,3 +1021,22 @@ async fn guarded_dispatch_rejects_mismatched_group_and_replay_targets() {
         StatusCode::CONFLICT
     );
 }
+
+#[path = "admin_openapi_tests.rs"]
+mod admin_openapi;
+
+#[tokio::test]
+async fn exact_install_preserves_version_and_catalog_scope() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    assert_eq!(request(&app,"PUT","/v1/packages?group=class-a",OPERATOR,json!({"packages":["fixture"]}),None).await.0,StatusCode::OK);
+    let action = |name: &str, version: &str| json!({"group":"class-a","expected_devices":["pc-a"],"action":{"type":"package_list_install_exact","packages":[{"name":name,"version":version}]}});
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,action("other","1.0-alt1"),Some("mismatch-pin")).await.0,StatusCode::CONFLICT);
+    let (status, receipt)=request(&app,"POST","/v1/tasks",OPERATOR,action("fixture","1.0-alt1"),Some("exact-pin")).await;
+    assert_eq!(status,StatusCode::CREATED);
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,action("fixture","1.0-alt2"),Some("exact-pin")).await.0,StatusCode::CONFLICT);
+    let (status, assignment)=request(&app,"POST","/v1/agent/claim",DEVICE_A,Value::Null,None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(assignment["id"],receipt["task_ids"][0]);
+    assert_eq!(assignment["action"],action("fixture","1.0-alt1")["action"]);
+}

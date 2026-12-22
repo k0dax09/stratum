@@ -13,6 +13,10 @@ use stratum_module_sdk::os_release::{
     read_observation, write_observation, Observation, MESSAGE_LIMIT, MODULE_ID, PERMISSION,
     PROTOCOL_VERSION,
 };
+use stratum_module_sdk::package_assess::{
+    self, Observation as PackageObservation, Request as PackageRequest, Verdict,
+};
+use stratum_module_sdk::{Envelope, SCHEMA, VERSION};
 
 const INPUT_LIMIT: u64 = 16_384;
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -27,6 +31,124 @@ struct Manifest {
     permissions: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalManifest {
+    id: String,
+    protocol: u32,
+    schema: String,
+    permissions: Vec<String>,
+}
+
+fn regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn trusted_executable(id: &str, schema: &str) -> ModuleResult<PathBuf> {
+    if !(1..=64).contains(&id.len())
+        || id == MODULE_ID
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("invalid or reserved module ID");
+    }
+    if !env::var("STRATUM_TRUSTED_MODULES")
+        .unwrap_or_default()
+        .split(',')
+        .any(|entry| entry == id)
+    {
+        return Err("module is not trusted");
+    }
+    let root = env::var_os("STRATUM_MODULE_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("expected absolute module root")?;
+    let dir = root.join(id);
+    let path = dir.join("manifest.json");
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) || !regular_file(&path) {
+        return Err("invalid local module directory or manifest");
+    }
+    let manifest = read_regular(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LocalManifest>(&bytes).ok())
+        .ok_or("invalid module manifest")?;
+    if manifest.id != id
+        || manifest.protocol != VERSION
+        || manifest.schema != schema
+        || !manifest.permissions.is_empty()
+    {
+        return Err("unsupported module manifest");
+    }
+    let executable = dir.join("module");
+    if !regular_file(&executable) {
+        return Err("expected regular module executable");
+    }
+    // Linux procfs reports real, effective, saved and filesystem UIDs.
+    let status =
+        fs::read_to_string("/proc/self/status").map_err(|_| "cannot verify module caller")?;
+    let uids = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .unwrap_or_default();
+    if uids.split_whitespace().count() != 4
+        || !uids
+            .split_whitespace()
+            .all(|uid| uid.parse::<u32>().is_ok_and(|n| n > 0))
+    {
+        return Err("refusing privileged module execution");
+    }
+    Ok(executable)
+}
+
+pub fn check(id: &str) -> ModuleResult<Envelope> {
+    let executable = trusted_executable(id, SCHEMA)?;
+    let request = Envelope::ping(id);
+    let mut input = Vec::new();
+    request
+        .write(&mut input)
+        .map_err(|_| "invalid module input")?;
+    let output = run_sandbox(&executable, &input)?;
+    let reply = Envelope::read(output.as_slice()).map_err(|_| "invalid module output")?;
+    if reply != request.pong() {
+        return Err("unexpected module response");
+    }
+    Ok(reply)
+}
+
+pub fn package_assess(id: &str, package: &str, desired: &str) -> ModuleResult<Verdict> {
+    if env::var("STRATUM_CORE_PACKAGE_GRANT").as_deref() != Ok("package.read") {
+        return Err("package.read is not granted");
+    }
+    let executable = trusted_executable(id, package_assess::SCHEMA)?;
+    PackageRequest::new(package, desired, PackageObservation::Missing)
+        .map_err(|_| "invalid package assessment fields")?;
+    let observation = match crate::alt_packages::package_check_alt(package)? {
+        Ok(report) => match report.version {
+            Some(version) => PackageObservation::Installed(version),
+            None => PackageObservation::Missing,
+        },
+        Err(_) => PackageObservation::QueryError,
+    };
+    // A multi-version or otherwise unrepresentable RPM result is not absence.
+    let request = PackageRequest::new(package, desired, observation)
+        .or_else(|_| PackageRequest::new(package, desired, PackageObservation::QueryError))
+        .map_err(|_| "invalid package assessment fields")?;
+    let mut input = Vec::new();
+    request
+        .write(&mut input)
+        .map_err(|_| "invalid module input")?;
+    let output = run_sandbox(&executable, &input)?;
+    checked_package_reply(&request, &output)
+}
+
+fn checked_package_reply(request: &PackageRequest, output: &[u8]) -> ModuleResult<Verdict> {
+    let reply = Verdict::read(output).map_err(|_| "invalid module output")?;
+    if reply != request.verdict() {
+        return Err("unexpected package assessment");
+    }
+    Ok(reply)
+}
 pub fn read_os_release() -> ModuleResult<String> {
     if env::var("STRATUM_CORE_OS_RELEASE_GRANT").as_deref() != Ok(PERMISSION) {
         return Err("os_release.read is not granted");
@@ -46,7 +168,7 @@ pub fn read_os_release() -> ModuleResult<String> {
         return Err("unsupported os_release manifest or permission request");
     }
     let executable = directory.join("module");
-    if !fs::symlink_metadata(&executable).is_ok_and(|metadata| metadata.is_file()) {
+    if !regular_file(&executable) {
         return Err("os_release module executable must be a regular file");
     }
 
@@ -193,6 +315,34 @@ fn run_sandbox(executable: &Path, input: &[u8]) -> ModuleResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_reply_cannot_replace_host_observation() {
+        for (observation, good, bad) in [
+            (
+                PackageObservation::Missing,
+                b"\"missing\"".as_slice(),
+                b"\"match\"".as_slice(),
+            ),
+            (
+                PackageObservation::QueryError,
+                b"\"query_error\"".as_slice(),
+                b"\"missing\"".as_slice(),
+            ),
+            (
+                PackageObservation::Installed("2-alt1".into()),
+                b"\"mismatch\"".as_slice(),
+                b"\"match\"".as_slice(),
+            ),
+        ] {
+            let request = PackageRequest::new("sample", "1-alt1", observation).unwrap();
+            assert!(checked_package_reply(&request, good).is_ok());
+            assert_eq!(
+                checked_package_reply(&request, bad),
+                Err("unexpected package assessment")
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

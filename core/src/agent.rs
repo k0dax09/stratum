@@ -137,6 +137,22 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
                 package_detail(package, alt_packages::package_install)
             })
         }
+        Action::PackageListInstallExact { packages } => {
+            if std::env::var("STRATUM_CORE_PACKAGE_INSTALL_GRANT").as_deref() != Ok("package.install") {
+                return Err("package.install is not granted");
+            }
+            let allowlist=std::env::var("STRATUM_CORE_PACKAGE_INSTALL_ALLOWLIST").map_err(|_|"package install allowlist is not configured")?;
+            if !packages.iter().all(|pin|allowlist.split(',').any(|name|name==pin.name)) {return Err("package is outside the local install allowlist");}
+            let names:Vec<_>=packages.iter().map(|pin|pin.name.clone()).collect();
+            package_report(&names, |name| {
+                let pin=packages.iter().find(|pin|pin.name==name).ok_or("missing package pin")?;
+                crate::exact_helper::install(pin)?;
+                // A successful helper reply alone is not proof of the actual RPM state.
+                let report=alt_packages::package_check_alt(name)??;
+                if report.version.as_deref()!=Some(pin.version.as_str()) {return Err("installed exact version not confirmed");}
+                Ok(serde_json::json!({"package":name,"installed":true,"version":pin.version}).to_string())
+            })
+        }
         Action::DeviceLabel { .. } => Err("expected a separate assignment"),
     }
 }
@@ -160,7 +176,7 @@ fn package_detail(
 
 fn package_report(
     packages: &[String],
-    operation: fn(&str) -> Result<String, &'static str>,
+    operation: impl Fn(&str) -> Result<String, &'static str>,
 ) -> Result<(Outcome, String), &'static str> {
     let mut results = Vec::with_capacity(packages.len());
     let mut failed = false;

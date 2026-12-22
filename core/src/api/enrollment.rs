@@ -7,15 +7,15 @@ const MAX_INVITATION_TTL: i64 = 24 * 60 * 60;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct InvitationInput {
-    device: String,
-    group: String,
-    ttl_seconds: i64,
+    pub(super) device: String,
+    pub(super) group: String,
+    pub(super) ttl_seconds: i64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReissueInput {
-    ttl_seconds: i64,
+    pub(super) ttl_seconds: i64,
 }
 
 pub(super) async fn create_invitation(
@@ -24,10 +24,20 @@ pub(super) async fn create_invitation(
     Json(input): Json<InvitationInput>,
 ) -> Result<Response, ApiError> {
     actor.admin()?;
-    if !valid_id(&input.device) || !valid_id(&input.group) {
-        return Err(ApiError::bad("invalid device or group identifier"));
+    validate_invitation(&input)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        use super::storage::postgres::{issue_invitation, CredentialError};
+        let token = issue_invitation(&mut db, input, |token| app.is_admin(token))
+            .await
+            .map_err(|error| match error {
+                CredentialError::AlreadyRegistered => {
+                    ApiError::conflict("device is already registered")
+                }
+                _ => error.into(),
+            })?;
+        return Ok(invitation_response(token));
     }
-    validate_ttl(input.ttl_seconds)?;
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_group(&tx, &input.group)?;
@@ -63,6 +73,13 @@ pub(super) async fn reissue(
         return Err(ApiError::bad("invalid device identifier"));
     }
     validate_ttl(input.ttl_seconds)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        let token =
+            super::storage::postgres::reissue(&mut db, &device, input, |token| app.is_admin(token))
+                .await?;
+        return Ok(invitation_response(token));
+    }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let group = require_revoked_device(&tx, &device)?;
@@ -90,13 +107,28 @@ pub(super) async fn reissue(
     Ok(invitation_response(token))
 }
 
-fn validate_ttl(ttl_seconds: i64) -> Result<(), ApiError> {
+pub(super) fn validate_invitation(input: &InvitationInput) -> Result<(), ApiError> {
+    if !valid_id(&input.device) || !valid_id(&input.group) {
+        return Err(ApiError::bad("invalid device or group identifier"));
+    }
+    validate_ttl(input.ttl_seconds)
+}
+
+pub(super) fn validate_ttl(ttl_seconds: i64) -> Result<(), ApiError> {
     if !(1..=MAX_INVITATION_TTL).contains(&ttl_seconds) {
         return Err(ApiError::bad(
             "invitation TTL must be between 1 and 86400 seconds",
         ));
     }
     Ok(())
+}
+
+pub(super) fn generate_invitation_token() -> Result<String, ApiError> {
+    let mut random = [0; 32];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| ApiError::internal("failed to generate an invitation"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn issue_invitation(
@@ -106,11 +138,7 @@ fn issue_invitation(
     group: &str,
     ttl_seconds: i64,
 ) -> Result<String, ApiError> {
-    let mut random = [0; 32];
-    SystemRandom::new()
-        .fill(&mut random)
-        .map_err(|_| ApiError::internal("failed to generate an invitation"))?;
-    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = generate_invitation_token()?;
     let credential = fingerprint(&token);
     let key_exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM identities WHERE digest = ?1
@@ -141,7 +169,7 @@ fn invitation_response(token: String) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EnrollInput {
-    token: String,
+    pub(super) token: String,
 }
 
 pub(super) async fn enroll(
@@ -156,6 +184,18 @@ pub(super) async fn enroll(
     let invitation = fingerprint(bearer_token(&headers)?);
     if !valid_token(&input.token) {
         return Err(ApiError::bad("invalid device credential format"));
+    }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        let created = super::storage::postgres::enroll(&mut db, &invitation, input, |token| {
+            app.is_admin(token)
+        })
+        .await?;
+        return Ok(if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        });
     }
     let credential = fingerprint(&input.token);
     let mut db = app.db()?;
@@ -259,6 +299,11 @@ pub(super) async fn revoke(
     if !valid_id(&device) {
         return Err(ApiError::bad("invalid device identifier"));
     }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        super::storage::postgres::revoke(&mut db, &device).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let group: String = tx
@@ -302,12 +347,7 @@ pub(super) fn require_active_key(
     credential: &digest::Digest,
 ) -> Result<(), ApiError> {
     // Check inside the same write transaction as the agent operation.
-    let active: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM identities WHERE role = 'agent' AND digest = ?1)
-           AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys WHERE digest = ?1)",
-        [credential.as_ref()],
-        |row| row.get(0),
-    )?;
+    let active = super::storage::agent_key_active(db, credential.as_ref())?;
     if !active {
         return Err(ApiError::unauthorized());
     }
