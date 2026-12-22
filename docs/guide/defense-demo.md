@@ -47,7 +47,7 @@ python3 tools/measure-agent/measure_agent.py PID --seconds 30
 ## Проверка читабельного CLI
 
 ```bash
-bash core/tests/cli-package-results.sh
+bash tests/cli/cli-package-results.sh
 (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v)
 ```
 

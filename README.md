@@ -40,6 +40,8 @@ cargo test --locked --manifest-path core/Cargo.toml --workspace --features postg
 cargo build --locked --release --manifest-path core/Cargo.toml --features postgres-storage
 ```
 
+The [test layout](tests/README.md) groups CLI and ALT p11 laboratory suites by responsibility.
+
 For an offline build, populate the Cargo cache first and add `--offline` to Cargo build, test and Clippy commands.
 
 Build the native deployment archive:
