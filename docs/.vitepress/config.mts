@@ -47,17 +47,22 @@ export default defineConfig({
         { text: 'Командная строка', link: '/guide/cli' },
       ] },
       { text: 'Архитектура', items: [
+        { text: 'Структура репозитория', link: '/architecture/repository' },
         { text: 'Ядро и агенты', link: '/architecture/core' },
         { text: 'Модули и изоляция', link: '/architecture/modules' },
         { text: 'Границы доверия пилота', link: '/architecture/pilot-trust' },
-        { text: 'Модули и каталог', link: '/modules/catalog' },
-        { text: 'API', link: '/api/' },
       ] },
-      { text: 'Проект', items: [
+      { text: 'Расширения и API', items: [
+        { text: 'Модули и каталог', link: '/modules/catalog' },
+        { text: 'HTTP API (черновик)', link: '/api/' },
+      ] },
+      { text: 'Проект и планы', items: [
         { text: 'Описание проекта', link: '/project' },
         { text: 'Видение', link: '/vision' },
         { text: 'Дорожная карта', link: '/roadmap' },
         { text: 'План внедрения', link: '/rollout' },
+      ] },
+      { text: 'История и испытания', items: [
         { text: 'Протокол испытаний', link: '/prototype' },
         { text: 'Методика эксперимента', link: '/experiment' },
       ] },
