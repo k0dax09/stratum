@@ -19,6 +19,9 @@ pub(crate) struct PolicyHistory {
     items: Vec<PolicyEvent>,
 }
 impl PolicyHistory {
+    pub(crate) fn digest(&self) -> &str {
+        &self.policy_sha256
+    }
     pub(crate) fn from_document(doc: &PolicyDocument) -> Self {
         Self {
             revision: doc.history().len(),

@@ -72,6 +72,50 @@ pub(super) fn list_devices(db: &Connection, group: &str) -> Result<Option<Vec<De
     rows.collect::<Result<Vec<_>>>().map(Some)
 }
 
+pub(super) struct PolicyObservationRow {
+    pub(super) id: String,
+    pub(super) last_seen_at: Option<i64>,
+    pub(super) received_at: Option<i64>,
+    pub(super) detail: Option<String>,
+}
+
+pub(super) fn policy_observations(
+    db: &Connection,
+    group: &str,
+) -> Result<Option<Vec<PolicyObservationRow>>> {
+    // Match the transactional receipt, not the agent's wall clock or task ID.
+    // Missing groups and empty groups are distinct in the same snapshot.
+    let mut query = db.prepare(
+        "SELECT d.id,d.last_seen_at,e.at,t.detail
+         FROM groups g LEFT JOIN devices d ON d.group_id=g.id
+         LEFT JOIN events e ON e.id=(
+           SELECT ev.id FROM tasks tt JOIN batches b ON b.id=tt.batch_id
+           JOIN events ev ON ev.group_id=b.group_id AND ev.event='task.applied'
+               AND ev.actor='agent/' || tt.device_id AND ev.object=CAST(tt.id AS TEXT)
+               AND ev.attempt=tt.attempt
+           WHERE tt.device_id=d.id AND b.group_id=g.id AND tt.status='applied'
+             AND json_extract(b.action,'$.type')='inventory'
+           ORDER BY ev.id DESC LIMIT 1)
+         LEFT JOIN tasks t ON t.device_id=d.id AND CAST(t.id AS TEXT)=e.object
+         WHERE g.id=?1 ORDER BY d.id",
+    )?;
+    let mut rows = query.query([group])?;
+    let mut result = Vec::new();
+    let mut exists = false;
+    while let Some(row) = rows.next()? {
+        exists = true;
+        if let Some(id) = row.get(0)? {
+            result.push(PolicyObservationRow {
+                id,
+                last_seen_at: row.get(1)?,
+                received_at: row.get(2)?,
+                detail: row.get(3)?,
+            });
+        }
+    }
+    Ok(exists.then_some(result))
+}
+
 pub(super) struct DeviceCard {
     pub(super) last_seen_at: Option<i64>,
     pub(super) last_known_os: Option<String>,

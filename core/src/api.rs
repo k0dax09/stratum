@@ -27,6 +27,7 @@ mod catalog;
 mod enrollment;
 mod error;
 mod module_install;
+mod policy_status;
 #[cfg(feature = "postgres-storage")]
 mod postgres_runtime;
 mod recovery;
@@ -396,6 +397,7 @@ pub fn router(app: App) -> Router {
             "/v1/modules/trust-history",
             get(module_install::trust_history),
         )
+        .route("/v1/modules/trust-status", get(policy_status::status))
         .route("/v1/modules/admissions", get(module_install::admissions))
         .route(
             "/v1/modules/import",

@@ -19,6 +19,14 @@ while (($#)); do case "$1" in
   --header) case "$2" in @*) auth=${2#@};; esac; shift;;
   --data-binary) data=$2; shift;;
 esac; shift; done
+if [[ $url == 'https://localhost:8443/v1/modules/trust-status?group=lab' ]]; then
+  [[ $auth == - && -z $data ]]
+  read -r header
+  [[ $header == 'Authorization: Bearer '* ]]
+  printf '%s\n' "$url" >> "$REQUESTS"
+  printf '%s\n' '{"group":"lab","items":[{"id":"pc","status":"not_reported"}]}'
+  exit 0
+fi
 if [[ $url == https://localhost:8443/v1/modules/trust-history ]]; then
   [[ $auth == - && -z $data ]]
   read -r header
@@ -64,4 +72,9 @@ cli module-revoked | jq -e '.items[0].id=="archived-probe"' >/dev/null
 [[ $(wc -l < "$REQUESTS") == 3 ]]
 cli module-trust-history | jq -e '.revision==1 and .items[0].reason=="approved change"' >/dev/null
 [[ $(wc -l < "$REQUESTS") == 4 ]]
-printf '%s\n' 'PASS: HTTPS global CLI import, receipt, revocation and trust-history listings, refuses HTTP and modified artifacts'
+cli module-trust-status lab | jq -e '.group=="lab" and .items[0].status=="not_reported"' >/dev/null
+[[ $(wc -l < "$REQUESTS") == 5 ]]
+if cli module-trust-status 'lab&group=other' >/dev/null 2>&1; then exit 1; fi
+if cli module-trust-status >/dev/null 2>&1; then exit 1; fi
+[[ $(wc -l < "$REQUESTS") == 5 ]]
+printf '%s\n' 'PASS: HTTPS CLI import, receipts, revocation, trust history and scoped policy status; rejects invalid arguments'
