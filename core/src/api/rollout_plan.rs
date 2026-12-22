@@ -679,9 +679,13 @@ fn sqlite_probe(
         // a late response cannot unlock a newer stage.
         tx.execute("UPDATE tasks SET status='failed',detail='rollout read-only probe expired',lease_until=NULL WHERE batch_id=?1 AND status IN('queued','leased')",[batch_id])?;
     }
-    let (status, receipt) =
-        super::dispatch_locked(tx, actor, &stage_key()?, dispatch_for(plan, prior, true)?)?;
-    if status != StatusCode::CREATED {
+    let (created, receipt) = super::storage::sqlite_tasks::dispatch_locked(
+        tx,
+        actor,
+        &stage_key()?,
+        dispatch_for(plan, prior, true)?,
+    )?;
+    if !created {
         return Err(ApiError::conflict("rollout probe key collision"));
     }
     tx.execute("INSERT INTO rollout_probes(rollout_id,target_stage,prior_stage,batch_id,created_at) VALUES (?1,?2,?3,?4,?5)",params![id,stage,prior,receipt.batch_id,now])?;
@@ -782,13 +786,13 @@ pub(super) async fn submit_stage(
         ));
     }
     check_current(&tx, &view.plan, &stage)?;
-    let (status, receipt) = super::dispatch_locked(
+    let (created, receipt) = super::storage::sqlite_tasks::dispatch_locked(
         &tx,
         &actor,
         &stage_key()?,
         dispatch_for(&view.plan, &stage, false)?,
     )?;
-    if status != StatusCode::CREATED {
+    if !created {
         return Err(ApiError::conflict("rollout batch key collision"));
     }
     tx.execute(

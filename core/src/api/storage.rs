@@ -3,6 +3,7 @@
 pub(super) mod compatibility;
 #[cfg(feature = "postgres-storage")]
 pub(super) mod postgres;
+pub(super) mod sqlite_tasks;
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
 use serde::Serialize;
 

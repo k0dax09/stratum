@@ -23,7 +23,7 @@ alt_package_scenario() {
   local device id1 id2
   "$ctl" packages-set classroom "$present" "$absent"
   first=$("$ctl" packages-check classroom a1-alt-p11)
-  [[ $first =~ ^Batch\ [0-9]+\ queued[.]\ Tasks:\ ([0-9]+),\ ([0-9]+)$ ]]
+  [[ $first =~ ^Batch\ [0-9]+\ accepted[.]\ Tasks:\ ([0-9]+),\ ([0-9]+)$ ]]
   id1=${BASH_REMATCH[1]}
   id2=${BASH_REMATCH[2]}
   [[ $id1 != "$id2" ]]
