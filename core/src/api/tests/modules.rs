@@ -51,7 +51,7 @@ async fn signed_module_catalog_install_and_artifact_routes_are_scoped_and_lease_
     )
     .unwrap();
     std::fs::write(dir.join("module"), &binary).unwrap();
-    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(CatalogState::new(
         crate::module_catalog::Catalog::open(tmp.path(), "lab".into(), public).unwrap(),
     ));
     fixture(&app).await;
@@ -540,7 +540,7 @@ async fn read_report_requires_declared_capabilities_and_new_claim_header() {
     .unwrap();
     std::fs::write(dir.join("module"), bytes).unwrap();
     let mut app = App::open(":memory:", ADMIN).unwrap();
-    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(CatalogState::new(
         crate::module_catalog::Catalog::open(
             tmp.path(),
             "lab".into(),
@@ -792,7 +792,7 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
         release: release.clone(),
         signature: hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref()),
     };
-    Arc::get_mut(&mut app.0).unwrap().modules = Some(Mutex::new(
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(CatalogState::new(
         crate::module_catalog::Catalog::open(
             &root,
             "lab".into(),
@@ -829,6 +829,37 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
         .0,
         StatusCode::FORBIDDEN
     );
+    // A different importer holding the write gate must not block readers
+    // or overwrite the catalog. Use channels so no sleep/race is required.
+    let other = app.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let _gate = other.module_state().unwrap().import.lock().unwrap();
+        ready_tx.send(()).unwrap();
+        release_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let read = request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None).await;
+    let concurrent = request(
+        &app,
+        "POST",
+        "/v1/modules/import",
+        ADMIN,
+        input.clone(),
+        None,
+    )
+    .await;
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert_eq!(read, (StatusCode::OK, json!({"items":[]})));
+    assert_eq!(concurrent.0, StatusCode::CONFLICT);
+    assert!(!root.join("probe").exists());
+
     let mut tampered = input.clone();
     tampered["artifact_base64"] = json!("dGFtcGVyZWQ=");
     assert_eq!(
@@ -838,6 +869,8 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
         StatusCode::BAD_REQUEST
     );
     assert!(!root.join("probe").exists());
+    let previous_view = app.module_catalog().unwrap();
+    assert!(previous_view.list().is_empty());
     assert_eq!(
         request(
             &app,
@@ -857,6 +890,7 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
             .1,
         json!({"items":[release]})
     );
+    assert!(previous_view.list().is_empty());
     assert_eq!(
         request(&app, "POST", "/v1/modules/import", ADMIN, input, None)
             .await
@@ -894,7 +928,7 @@ async fn global_import_accepts_bounded_artifact_above_ordinary_route_limit() {
     let signature = hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
     let signed = SignedRelease { release, signature };
     let inner = Arc::get_mut(&mut app.0).unwrap();
-    inner.modules = Some(Mutex::new(
+    inner.modules = Some(CatalogState::new(
         crate::module_catalog::Catalog::open(
             &root,
             "lab".into(),
@@ -913,5 +947,37 @@ async fn global_import_accepts_bounded_artifact_above_ordinary_route_limit() {
     assert_eq!(
         std::fs::read(root.join("probe/2.0.0/module")).unwrap(),
         bytes
+    );
+}
+
+#[test]
+fn catalog_readers_can_hold_independent_verified_snapshots() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let key = Ed25519KeyPair::from_seed_unchecked(&[16; 32]).unwrap();
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(CatalogState::new(
+        crate::module_catalog::Catalog::open(
+            tmp.path(),
+            "lab".into(),
+            key.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap(),
+    ));
+    let other = app.clone();
+    let first = app.module_catalog().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        tx.send(other.module_catalog().unwrap().list().is_empty())
+            .unwrap()
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+    assert!(first.list().is_empty());
+    drop(first);
+    reader.join().unwrap();
+    assert_eq!(
+        result,
+        Ok(true),
+        "a second reader must not wait for the first snapshot"
     );
 }

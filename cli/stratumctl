@@ -11,7 +11,8 @@ Stratum. Управление группами компьютеров
   script-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ ВЕРСИЯ  Сверить RPM через сценарий
   script-results ГРУППА BATCH_ID   Результаты запуска сценария (JSON)
   script-check ID ВЕРСИЯ           Проверить подписанный локальный сценарий
-  modules                          Каталог подписанных модулей (admin, JSON)
+  modules                          Общий каталог подписанных модулей (admin, JSON)
+  module-import КАТАЛОГ            Подключить подписанный релиз к каталогу (admin, HTTPS)
   module-install ГРУППА ЗАПРОС ID ВЕРСИЯ [SHA256]   Установить точный модуль (admin, JSON)
   module-update ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA   Заменить точный релиз (admin)
   module-restore ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA  Восстановить удалённый релиз (admin)
@@ -96,6 +97,9 @@ case "$action" in
     ;;
   modules|scripts)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
+    ;;
+  module-import)
+    [[ $# == 2 && -n $group ]] || fail 'укажите каталог с release.json и module'
     ;;
   script-check)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ $module_version_pattern && $3 != *..* ]] || fail 'укажите ID сценария и версию'
@@ -238,6 +242,31 @@ request() {
       --fail-with-body --max-time 10 --header @- "${tls[@]}" "$@"
 }
 
+# Stream large inputs through stdin, keeping the bearer header in a separate
+# inherited file descriptor. Neither token nor artifact becomes argv data.
+import_module() {
+  local directory=$1 manifest artifact manifest_size artifact_size expected actual
+  [[ $url =~ $https_pattern ]] || fail 'импорт модуля требует HTTPS'
+  manifest="$directory/release.json"
+  artifact="$directory/module"
+  [[ -f $manifest && ! -L $manifest && -f $artifact && ! -L $artifact ]] ||
+    fail 'нужны обычные файлы release.json и module'
+  manifest_size=$(stat -c %s -- "$manifest")
+  artifact_size=$(stat -c %s -- "$artifact")
+  (( manifest_size > 0 && manifest_size <= 16384 && artifact_size > 0 && artifact_size <= 8388608 )) ||
+    fail 'недопустимый размер релиза или артефакта'
+  expected=$(jq -ers 'select(length == 1) | .[0].release.sha256 | select(type == "string" and test("^[0-9a-f]{64}$"))' -- "$manifest") ||
+    fail 'некорректный SHA256 подписанного релиза'
+  actual=$(sha256sum < "$artifact")
+  [[ ${actual%% *} == "$expected" ]] || fail 'SHA256 артефакта не совпадает с релизом'
+  base64 -w0 < "$artifact" |
+    jq -Rs --slurpfile manifest "$manifest" '{signed_release:$manifest[0], artifact_base64:.}' |
+    env -u STRATUM_CORE_TOKEN -u STRATUM_CORE_ADMIN_TOKEN -u STRATUM_CORE_AGENT_TOKEN curl -q --noproxy '*' --silent --show-error \
+      --fail-with-body --max-time 30 --header '@/dev/fd/3' "${tls[@]}" \
+      --header 'Content-Type: application/json' --data-binary @- "$url/v1/modules/import" \
+      3< <(printf 'Authorization: Bearer %s\n' "$token")
+}
+
 table() {
   local filter="def cell: if type == \"string\" then gsub(\"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]\"; \"�\") else . end; ${1% | @tsv} | map(cell) | @tsv"
   if command -v column >/dev/null 2>&1; then
@@ -283,6 +312,9 @@ case "$action" in
     ;;
   modules)
     request "$url/v1/modules" | jq -ae .
+    ;;
+  module-import)
+    import_module "$group" | jq -ae .
     ;;
   module-status)
     roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')

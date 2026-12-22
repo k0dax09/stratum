@@ -42,7 +42,6 @@ pub(super) async fn import(
     State(app): State<App>,
     Json(input): Json<ImportInput>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    use base64::Engine;
     actor.admin()?;
     if !app.0.module_import_enabled {
         return Err(ApiError(
@@ -50,6 +49,36 @@ pub(super) async fn import(
             "online catalog import not enabled",
         ));
     }
+
+    // Signature verification, catalog rescans, fsync and atomic publication
+    // can block on disk. Do not hold a reader lock or a Tokio worker.
+    let receipt = tokio::task::spawn_blocking(move || import_release(&app, input))
+        .await
+        .map_err(ApiError::internal)??;
+    let status = if receipt.status == "imported" {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!(receipt))))
+}
+
+fn import_release(
+    app: &App,
+    input: ImportInput,
+) -> Result<crate::modules::admission::Admission, ApiError> {
+    use base64::Engine;
+    use std::sync::TryLockError;
+    let state = app.module_state()?;
+    let _import = match state.import.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::WouldBlock) => {
+            return Err(ApiError::conflict("another catalog import is active"))
+        }
+        Err(TryLockError::Poisoned(_)) => {
+            return Err(ApiError::internal("module catalog import lock"))
+        }
+    };
     let limit = crate::module_bundle::MAX_ARTIFACT.div_ceil(3) * 4;
     if input.artifact_base64.len() > limit {
         return Err(ApiError::bad("artifact too large"));
@@ -60,7 +89,7 @@ pub(super) async fn import(
     if artifact.len() > crate::module_bundle::MAX_ARTIFACT {
         return Err(ApiError::bad("artifact too large"));
     }
-    let mut catalog = app.module_catalog()?;
+    let catalog = app.module_catalog()?;
     let root = catalog.root().to_path_buf();
     let trust = catalog.trust_store();
     let mut receipt = crate::modules::admission::admit_signed(
@@ -84,18 +113,16 @@ pub(super) async fn import(
     // The old verified catalog remains usable if the refresh fails.
     let refreshed = crate::module_catalog::Catalog::open_with_trust(&root, trust)
         .map_err(ApiError::internal)?;
-    *catalog = refreshed;
+    *state
+        .current
+        .write()
+        .map_err(|_| ApiError::internal("module catalog snapshot lock"))? = Arc::new(refreshed);
     receipt.restart_required = false;
     eprintln!(
         "module catalog import: {} {} {} by {}",
         receipt.status, receipt.id, receipt.version, receipt.publisher
     );
-    let status = if receipt.status == "imported" {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok((status, Json(json!(receipt))))
+    Ok(receipt)
 }
 
 #[derive(Deserialize)]
