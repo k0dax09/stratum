@@ -186,6 +186,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/rollouts/{id}", get(rollout_plan::get))
         .route("/v1/rollouts/{id}/stop", post(rollout_plan::stop))
+        .route("/v1/rollouts/{id}/recovery", get(rollout_plan::recovery))
         .route(
             "/v1/rollouts/{id}/stages/{stage}",
             get(rollout_plan::get_stage),

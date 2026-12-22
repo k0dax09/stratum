@@ -93,6 +93,9 @@ if [[ $role == server ]];then
     ready=0;for _ in {1..100};do if api /v1/groups >/dev/null 2>&1;then ready=1;break;fi;sleep .5;done;[[ $ready == 1 ]]
     api /v1/rollouts/server-stage/stages/test | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
     api /v1/rollouts/server-stage | jq -e '.phase=="stopped" and .reason=="end of lab"' >/dev/null
+    api /v1/rollouts/server-stage/recovery | jq -e --arg a "$test_sid" --arg b "$pilot_sid" '.phase=="stopped" and (.tasks|length)==2 and all(.tasks[];.stage=="test" and .disposition=="reported_applied" and .from_version=="1.0-alt1" and .version=="2.0-alt1") and any(.tasks[];.device=="multi-test" and .snapshot_id==$a) and any(.tasks[];.device=="multi-pilot" and .snapshot_id==$b)' >/dev/null
+    echo 'PASS: recovery view retains exact per-device receipt and reported disposition'
+
     for stage in test pilot production;do
       late=$(printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -H 'Content-Type: application/json' -d "{\"approve\":\"$stage\"}" -o "$tmp/late.json" -w '%{http_code}' "$STRATUM_CORE_URL/v1/rollouts/server-stage/stages/$stage/submit")
       [[ $late == 409 ]]

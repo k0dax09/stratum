@@ -2039,6 +2039,39 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(stopped["phase"], "stopped");
+    let (status, recovery) = request(
+        &app,
+        "GET",
+        "/v1/rollouts/stage-1/recovery",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recovery["phase"], "stopped");
+    let entries = recovery["tasks"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["disposition"], "issued_live");
+    assert_eq!(
+        entries[0]["snapshot_id"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(entries[1]["disposition"], "not_issued");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/rollouts/stage-1/recovery",
+            OPERATOR,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
     assert_eq!(
         request(&app, "POST", submit, ADMIN, approve, None).await.0,
         StatusCode::CONFLICT
@@ -2074,6 +2107,18 @@ async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
             .0,
         StatusCode::NO_CONTENT
     );
+    let (_, recovery) = request(
+        &app,
+        "GET",
+        "/v1/rollouts/stage-1/recovery",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(recovery["tasks"][0]["disposition"], "uncertain_fenced");
+    assert_eq!(recovery["tasks"][0]["from_version"], "1.0-alt1");
+    assert_eq!(recovery["tasks"][0]["version"], "2.0-alt1");
     let (status, _) = request(
         &app,
         "POST",

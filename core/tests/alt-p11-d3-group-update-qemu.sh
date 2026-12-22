@@ -63,5 +63,6 @@ for role in test pilot;do grep -aFq "PASS: separate $role guest updated" "$role.
 grep -aFq 'PASS: offline group cancelled atomically' server.serial.log;grep -aFq 'PASS: cancellation of an issued batch refused' server.serial.log;grep -aFq 'PASS: atomic group update verified each distinct snapshot receipt' server.serial.log;grep -aFq 'PASS: update control guest unchanged' control.serial.log
 if [[ ${STRATUM_ALT_D3_SERVER_STAGE:-0} == 1 ]];then
   grep -aFq 'PASS: server-owned stage receipt and terminal stop persisted' server.serial.log
+  grep -aFq 'PASS: recovery view retains exact per-device receipt' server.serial.log
 fi
 echo "PASS: four-guest group exact update, swapped receipts denied, immutable snapshots: $work"
