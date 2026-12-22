@@ -43,7 +43,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y lua5.4 jq
           cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           (cd core/module-sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
-          (cd core/module-sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol)
+          (cd core/module-sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           (cd core/module-sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
       - name: Verify CLI rollout read-only request contract
         run: bash core/tests/cli-rollout-views.sh
