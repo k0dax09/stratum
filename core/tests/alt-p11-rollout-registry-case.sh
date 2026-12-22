@@ -9,6 +9,7 @@ trap 'printf "ROLLOUT_REGISTRY_FAIL=line-%s\n" "$LINENO" >&2' ERR
 ip link set lo up
 ip addr add 192.168.231.1/32 dev lo
 install -m 0755 /opt/rollout-core /usr/local/bin/stratum-core
+install -m 0755 /opt/rollout-cli /usr/local/bin/stratumctl
 export STRATUM_CORE_URL=https://stratum-fleet.test:8092 STRATUM_CORE_CA_CERT=/etc/stratum/ca.pem
 admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env)
 export STRATUM_CORE_TOKEN="$admin"
@@ -19,6 +20,7 @@ ready(){ for _ in {1..100};do if api /v1/groups >/dev/null 2>&1;then return;fi;s
 pg(){ runuser -u postgres -- psql -X --host=/run/stratum-pg --port=5432 --username=postgres --dbname=stratum -v ON_ERROR_STOP=1 "$@"; }
 systemctl start stratum-server;ready
 [[ $(status /v1/rollouts/new-plan) == 503 ]]
+[[ $(status /v1/rollouts) == 503 ]]
 api /v1/groups > "$tmp/groups.before"
 [[ $(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 1 ]]
 # Active server blocks the explicit migration, with v1 unchanged.
@@ -57,6 +59,8 @@ for stage in test pilot production;do
   api "/v1/events?group=registry-$stage"|jq -e '[.[]|select(.event=="rollout.created" or .event=="rollout.stopped")]|length==2' >/dev/null
 done
 echo 'PASS: immutable rollout registration and permanent stop persisted across server restart; no tasks dispatched'
+api /v1/rollouts | jq -e '.items|length==1 and .[0].id=="registry-fixture" and .[0].phase=="stopped" and .[0].package=="fixture"' >/dev/null
+echo 'PASS: real server admin rollout list with stopped summary'
 systemctl stop stratum-server
 # Upgrade to v5 only with the server stopped; the current runtime role must
 # still read the existing stopped plan and all previous ordinary APIs.
@@ -156,4 +160,16 @@ systemctl restart stratum-server;ready
 api /v1/rollouts/challenge-fixture/recovery|jq -e '.tasks[0].disposition=="uncertain_fenced"' >/dev/null
 [[ $(agent_status /v1/agent/claim -X POST) == 204 ]]
 echo 'PASS: authenticated HTTPS recovery proof of synthetic observation signed by fixture key, wrong version and device denied, replay rejected after restart, fence remains'
+proof_view="/v1/rollouts/challenge-fixture/recovery/proofs/$task"
+api "$proof_view" | jq -e --argjson task "$task" '.receipt.task_id==$task and .receipt.fence_cleared==false and .device=="test-pc" and .restored_version=="1.0-alt1" and .disposition=="uncertain_fenced"' >/dev/null
+[[ $(agent_status "$proof_view") == 403 ]]
+echo 'PASS: admin read-only verified recovery proof view, agent denied'
+stratumctl rollouts | jq -e '[.items[]|select(.id=="challenge-fixture" and .phase=="stopped")]|length==1' >/dev/null
+stratumctl rollout challenge-fixture | jq -e '.phase=="stopped"' >/dev/null
+stratumctl rollout-recovery challenge-fixture | jq -e '.tasks[0].disposition=="uncertain_fenced"' >/dev/null
+stratumctl rollout-proof challenge-fixture "$task" | jq -e --argjson task "$task" '.receipt.task_id==$task and .receipt.fence_cleared==false and .restored_version=="1.0-alt1"' >/dev/null
+if STRATUM_CORE_TOKEN="$(<"$tmp/test.token")" stratumctl rollout-proof challenge-fixture "$task" >"$tmp/cli-denied" 2>&1;then exit 1;fi
+[[ $(pg -Atc 'SELECT count(*) FROM recovery_proofs') == 1 ]]
+[[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.proof_verified'") == 1 ]]
+echo 'PASS: stock stratumctl read-only rollout views over HTTPS, agent denied'
 systemctl stop stratum-server

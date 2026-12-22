@@ -79,7 +79,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("os-release-check") => {
             println!("{}", external_module::read_os_release()?);
         }
-        Some("agent-once" | "agent-run") => {
+        Some("agent-once" | "agent-run" | "agent-recovery-proof-submit") => {
+            if command.as_deref() == Some("agent-recovery-proof-submit") {
+                if env::args_os().count()!=2 {return Err("agent-recovery-proof-submit reads JSON from stdin only".into());}
+                if env::var("STRATUM_CORE_RECOVERY_PROOF_GRANT").as_deref()!=Ok("recovery.proof.submit"){return Err("recovery.proof.submit is not granted".into());}
+            }
             let base = env::var("STRATUM_CORE_URL")?;
             let db = env::var("STRATUM_CORE_AGENT_DB")?;
             let token = match env::var("STRATUM_CORE_AGENT_TOKEN") {
@@ -90,7 +94,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Err(error) => return Err(error.into()),
             };
             let ca = env::var_os("STRATUM_CORE_CA_CERT").map(PathBuf::from);
-            if command.as_deref() == Some("agent-once") {
+            if command.as_deref() == Some("agent-recovery-proof-submit") {
+                let receipt = agent::submit_recovery_proof(&base,&token,ca.as_deref(),std::io::stdin().lock())?;
+                println!("{}",serde_json::to_string(&receipt)?);
+            } else if command.as_deref() == Some("agent-once") {
                 agent::run_once(&base, &token, &db, ca.as_deref())?;
             } else {
                 agent::run(&base, &token, &db, ca.as_deref())?;
@@ -98,7 +105,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|os-release-check|snapshot-preflight|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

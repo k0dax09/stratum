@@ -34,6 +34,17 @@ async fn load(db: &impl GenericClient, id: &str) -> Result<Option<RolloutView>, 
     .transpose()
 }
 
+pub(in crate::api) async fn list_rollouts(
+    db: &Client,
+    cursor: Option<&crate::api::rollout_plan::RolloutCursor>,
+) -> Result<crate::api::rollout_plan::RolloutPage, ApiError> {
+    require_v2(db).await?;
+    let before_at = cursor.map(|c| c.before_at);
+    let before_id = cursor.map(|c| c.before_id.as_str());
+    let views=db.query("SELECT id,plan,phase,reason,created_at,stopped_at FROM rollout_plans WHERE ($1::bigint IS NULL OR created_at<$1 OR (created_at=$1 AND id COLLATE \"C\">$2)) ORDER BY created_at DESC,id COLLATE \"C\" LIMIT 51",&[&before_at,&before_id]).await?.into_iter().map(|row|RolloutView::decode(row.try_get(0)?,row.try_get(1)?,row.try_get(2)?,row.try_get(3)?,row.try_get(4)?,row.try_get(5)?)).collect::<Result<Vec<_>,ApiError>>()?;
+    Ok(crate::api::rollout_plan::page_from_views(views))
+}
+
 pub(in crate::api) async fn create_rollout(
     db: &mut Client,
     id: &str,
@@ -442,6 +453,10 @@ pub(super) mod tests {
             get_rollout(db, "missing").await,
             Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, _))
         ));
+        assert!(matches!(
+            list_rollouts(db, None).await,
+            Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, _))
+        ));
         let tx = db.transaction().await.unwrap();
         tx.batch_execute(include_str!(
             "../../../../deploy/postgres/0002_rollout_body.sql"
@@ -507,6 +522,30 @@ pub(super) mod tests {
         assert_eq!(db.query_one("SELECT count(*) FROM tasks t JOIN batches b ON t.batch_id=b.id WHERE b.group_id LIKE 'reg-%'",&[]).await.unwrap().get::<_,i64>(0),0);
         assert_eq!(db.query_one("SELECT count(*) FROM events WHERE event IN ('rollout.created','rollout.stopped') AND object='one'",&[]).await.unwrap().get::<_,i64>(0),6);
         println!("PASS: PG18 rollout registry opt-in, immutable plan, atomic audit rollback, persistent stop, no tasks");
+        db.batch_execute("INSERT INTO rollout_plans(id,plan,created_at) SELECT 'page-'||lpad(n::text,2,'0'),plan,10 FROM generate_series(0,52) n,rollout_plans WHERE id='one'").await.unwrap();
+        let page = list_rollouts(db, None).await.unwrap();
+        assert_eq!(page.items.len(), 50);
+        assert_eq!(page.items[0].id, "one");
+        assert_eq!(page.items[0].phase, "stopped");
+        assert_eq!(page.items[49].id, "page-48");
+        let next = page.next.unwrap();
+        assert_eq!(next.before_at, 10);
+        assert_eq!(next.before_id, "page-48");
+        let second = list_rollouts(db, Some(&next)).await.unwrap();
+        assert_eq!(
+            second
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["page-49", "page-50", "page-51", "page-52"]
+        );
+        assert!(second.next.is_none());
+        db.batch_execute("DELETE FROM rollout_plans WHERE id LIKE 'page-%'")
+            .await
+            .unwrap();
+        println!("PASS: PG18 bounded rollout list and stable two-part cursor no writes");
+
         assert!(matches!(
             get_stage(db, "one", "test").await,
             Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, _))
@@ -1015,6 +1054,25 @@ pub(super) mod tests {
         let accepted = accept_recovery_proof(db, agent_a(), &good).await.unwrap();
         assert_eq!(accepted.nonce, new.nonce);
         assert!(!accepted.fence_cleared);
+        let viewed = inspect_recovery_proof(db, "stage", a.id).await.unwrap();
+        assert_eq!(viewed.receipt, accepted);
+        assert_eq!(viewed.device, "reg-a");
+        assert_eq!(viewed.restored_version, "1.0-alt1");
+        assert_eq!(viewed.disposition, "uncertain_fenced");
+        db.execute(
+            "UPDATE recovery_proofs SET proof='{}' WHERE nonce=$1",
+            &[&new.nonce],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            inspect_recovery_proof(db, "stage", a.id).await,
+            Err(ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, _))
+        ));
+        println!(
+            "PASS: PG18 verified recovery receipt read-only view and persisted tamper rejection"
+        );
+
         assert!(matches!(
             accept_recovery_proof(db, agent_a(), &good).await,
             Err(ApiError(axum::http::StatusCode::CONFLICT, _))

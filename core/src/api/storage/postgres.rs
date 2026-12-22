@@ -105,11 +105,12 @@ mod dispatch;
 pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
 mod recovery;
 pub(in crate::api) use recovery::{
-    accept_recovery_proof, issue_recovery_challenge, register_recovery_key,
+    accept_recovery_proof, inspect_recovery_proof, issue_recovery_challenge, register_recovery_key,
 };
 mod rollout;
 pub(in crate::api) use rollout::{
-    create_rollout, get_rollout, get_stage, recovery_view, stop_rollout, submit_stage,
+    create_rollout, get_rollout, get_stage, list_rollouts, recovery_view, stop_rollout,
+    submit_stage,
 };
 mod tasks;
 pub(in crate::api) use tasks::{claim_task, report_task};

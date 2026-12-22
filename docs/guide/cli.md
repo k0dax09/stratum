@@ -322,3 +322,24 @@ stratumctl package-results classroom
 `stratum-core snapshot-preflight` — локальная read-only команда,
 не отдельный сервис. Она не меняет разделы или разрешения;
 кандидат Btrfs не означает готовый провайдер. [Границы проверки](/guide/core#snapshot-preflight).
+
+## Просмотр серверных rollout и восстановления (администратор)
+
+Администратор с явной схемой v2+ может прочитать страницу планов и один
+канонический план, с v3+ — состояние остановленных заданий, с v5 —
+сохранённое проверенное доказательство восстановления. Команды выводят
+машиночитаемый JSON, не меняют сервер и не делают назначений.
+
+```sh
+stratumctl rollouts
+stratumctl rollout school-bash
+stratumctl rollout-recovery school-bash
+stratumctl rollout-proof school-bash 42
+```
+
+Если у списка поле `next` не null, передайте оба поля
+`stratumctl rollouts BEFORE_AT BEFORE_ID` из ответа. При ошибке HTTPS,
+прав или схемы команда завершится ненулевым кодом.
+`receipt.fence_cleared:false` означает, что доказательство принято,
+но устройство ещё не разблокировано. Эти команды не снимают fence.
+См. [контракт API](/api/#чтение-сохранённого-доказательства).

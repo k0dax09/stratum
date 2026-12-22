@@ -314,16 +314,7 @@ pub(super) async fn issue_challenge(
     Ok((StatusCode::CREATED, Json(challenge)))
 }
 
-use crate::recovery_proof::{self, Proof};
-
-#[derive(Serialize)]
-pub(super) struct ProofReceipt {
-    pub(super) nonce: String,
-    pub(super) task_id: i64,
-    pub(super) attempt: i64,
-    pub(super) accepted_at: i64,
-    pub(super) fence_cleared: bool,
-}
+use crate::recovery_proof::{self, Proof, ProofReceipt};
 
 pub(super) fn valid_proof_nonce(proof: &Proof) -> bool {
     recovery_proof::decode_hex::<32>(&proof.challenge.nonce).is_some_and(|bytes| bytes != [0; 32])
@@ -437,4 +428,72 @@ pub(super) async fn accept_proof(
     )?;
     tx.commit()?;
     Ok((StatusCode::CREATED, Json(receipt)))
+}
+
+#[derive(Serialize)]
+pub(super) struct VerifiedProofView {
+    pub(super) receipt: ProofReceipt,
+    pub(super) device: String,
+    pub(super) package: String,
+    pub(super) snapshot_id: String,
+    pub(super) restored_version: String,
+    pub(super) restored_uuid: String,
+    pub(super) boot_id: String,
+    pub(super) disposition: &'static str,
+}
+
+pub(super) fn verified_view(
+    payload: &str,
+    row: LiveChallenge,
+    task: &RecoveryTask,
+    rollout: &str,
+    key: &str,
+    accepted: i64,
+) -> Result<VerifiedProofView, ApiError> {
+    let proof: Proof = serde_json::from_str(payload)
+        .map_err(|_| ApiError::internal("stored recovery proof malformed"))?;
+    let receipt = validate_proof(&proof, row, task, rollout, key, accepted)
+        .map_err(|_| ApiError::internal("stored recovery proof no longer verifies"))?;
+    Ok(VerifiedProofView {
+        receipt,
+        device: task.device.clone(),
+        package: task.package.clone(),
+        snapshot_id: task.snapshot_id.clone(),
+        restored_version: proof.observation.version,
+        restored_uuid: proof.observation.restored_uuid,
+        boot_id: proof.observation.boot_id,
+        disposition: task.disposition,
+    })
+}
+pub(super) async fn inspect_proof(
+    actor: Actor,
+    State(app): State<App>,
+    Path((rollout, task_id)): Path<(String, i64)>,
+) -> Result<Json<VerifiedProofView>, ApiError> {
+    actor.admin()?;
+    if !valid_id(&rollout) || task_id <= 0 {
+        return Err(ApiError::bad("invalid rollout or task ID"));
+    }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        return Ok(Json(
+            storage::postgres::inspect_recovery_proof(&mut db, &rollout, task_id).await?,
+        ));
+    }
+    let mut db = app.db()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 5 {
+        return Err(UNAVAILABLE);
+    }
+    let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let task = rollout_plan::recovery_view_sqlite(&tx, &rollout, now)?
+        .tasks
+        .into_iter()
+        .find(|t| t.task_id == task_id)
+        .ok_or_else(ApiError::missing)?;
+    let (proof,accepted,row,key)=tx.query_row("SELECT p.proof,p.accepted_at,c.nonce,c.device_id,c.rollout_id,c.payload,c.issued_at,c.expires_at,k.public_key FROM recovery_proofs p JOIN recovery_challenges c ON c.nonce=p.nonce AND c.task_id=p.task_id AND c.attempt=p.attempt JOIN recovery_provider_keys k ON k.device_id=c.device_id WHERE p.task_id=?1 AND p.attempt=?2",
+    params![task.task_id,task.attempt],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,LiveChallenge{nonce:r.get(2)?,device:r.get(3)?,rollout:r.get(4)?,payload:r.get(5)?,issued_at:r.get(6)?,expires_at:r.get(7)?},r.get::<_,String>(8)?))).optional()?.ok_or_else(ApiError::missing)?;
+    let view = verified_view(&proof, row, &task, &rollout, &key, accepted)?;
+    tx.commit()?;
+    Ok(Json(view))
 }

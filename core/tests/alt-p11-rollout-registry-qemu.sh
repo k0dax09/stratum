@@ -19,6 +19,7 @@ debugfs -w -R "write $repo/core/tests/alt-p11-rollout-registry-case.sh /opt/flee
 debugfs -w -R "write $work/poweroff /opt/fleet-poweroff" "$file"
 for path in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "set_inode_field $path mode 0100755" "$file";done
 debugfs -w -R "write $corebin /opt/rollout-core" "$file"
+debugfs -w -R "write $repo/core/bin/stratumctl /opt/rollout-cli" "$file"
 debugfs -w -R "mkdir /opt/registry-schema" "$file"
 for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql rollout-stage-schema-apply.sql 0003_rollout_stages_body.sql rollout-probe-schema-apply.sql 0004_rollout_probes_body.sql recovery-schema-apply.sql 0005_recovery_body.sql;do
   debugfs -w -R "write $repo/core/deploy/postgres/$sql /opt/registry-schema/$sql" "$file"
@@ -37,3 +38,8 @@ grep -aF 'PASS: recovery key admin registration' "$work/server.serial.log"
 grep -aF 'PASS: exact stopped challenge issued via HTTPS' "$work/server.serial.log"
 
 grep -aF 'PASS: authenticated HTTPS recovery proof of synthetic observation' "$work/server.serial.log"
+
+grep -aF 'PASS: real server admin rollout list' "$work/server.serial.log"
+grep -aF 'PASS: admin read-only verified recovery proof view' "$work/server.serial.log"
+
+grep -aF 'PASS: stock stratumctl read-only rollout views over HTTPS' "$work/server.serial.log"
