@@ -1057,3 +1057,23 @@ async fn exact_update_preserves_source_target_and_snapshot_on_claim() {
     assert_eq!(assignment["id"],receipt["task_ids"][0]);
     assert_eq!(assignment["action"],body(first)["action"]);
 }
+
+// A receipt identifies one guest snapshot, not a group of machines.
+#[tokio::test]
+async fn update_dispatch_requires_one_explicit_snapshot_target() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    assert_eq!(request(&app,"PUT","/v1/packages?group=class-a",OPERATOR,json!({"packages":["fixture"]}),None).await.0,StatusCode::OK);
+    let base = json!({"group":"class-a","action":{"type":"package_update_exact","update":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1","snapshot_id":"1234567890abcdef1234567890abcdef"}}});
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,base.clone(),Some("missing-target")).await.0,StatusCode::BAD_REQUEST);
+    let mut many=base.clone();
+    many["expected_devices"]=json!(["pc-a","pc-other"]);
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,many,Some("multiple-targets")).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&app,"POST","/v1/devices",ADMIN,json!({"id":"pc-other","group":"class-a","token":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}),None).await.0,StatusCode::CREATED);
+    let mut single=base;
+    single["expected_devices"]=json!(["pc-a"]);
+    assert_eq!(request(&app,"POST","/v1/tasks",OPERATOR,single,Some("changed-roster")).await.0,StatusCode::CONFLICT);
+    let (status, rows)=request(&app,"GET","/v1/tasks?group=class-a",OPERATOR,Value::Null,None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(rows,json!([]));
+}

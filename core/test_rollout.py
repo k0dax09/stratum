@@ -80,6 +80,15 @@ class RolloutTest(unittest.TestCase):
         self.step("pilot",True)
         self.assertEqual(self.posts[-1]["body"]["action"]["update"]["snapshot_id"], "2"*32)
 
+    def test_update_refuses_one_snapshot_for_multiple_devices(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name: str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        self.data["plan"]["pilot"]["devices"].append("pilot-second")
+        with self.assertRaisesRegex(ValueError, "one device per stage"):
+            self.step("test", True)
+        self.assertEqual(self.posts, [])
+
     def test_fresh_update_probe_detects_restored_old_version(self):
         self.data["exact_update"]=True
         self.data["plan"]["from_versions"]={"demo":"0.9"}
