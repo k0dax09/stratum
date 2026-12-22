@@ -3873,3 +3873,259 @@ async fn script_catalog_uses_distinct_grant_and_lease_bound_artifacts() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn read_report_requires_declared_capabilities_and_new_claim_header() {
+    use crate::module_bundle::{signing_bytes, Release, SignedRelease};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("health-report/1.0.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes = b"print('fixture')\n";
+    let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+    let issuer = Ed25519KeyPair::from_seed_unchecked(&[22; 32]).unwrap();
+    let release = Release {
+        id: "health-report".into(),
+        version: "1.0.0".into(),
+        protocol: 1,
+        schema: "read_report".into(),
+        platform: "linux-x86_64-python3".into(),
+        publisher: "lab".into(),
+        author: "Lab".into(),
+        license: "AGPL-3.0-only".into(),
+        permissions: vec!["inventory.read".into(), "package.read".into()],
+        size: bytes.len() as u64,
+        sha256: hex(digest::digest(&digest::SHA256, bytes).as_ref()),
+    };
+    let signed = SignedRelease {
+        signature: hex(issuer.sign(&signing_bytes(&release)).as_ref()),
+        release: release.clone(),
+    };
+    std::fs::write(
+        dir.join("release.json"),
+        serde_json::to_vec(&signed).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("module"), bytes).unwrap();
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    Arc::get_mut(&mut app.0).unwrap().modules = Some(
+        crate::module_catalog::Catalog::open(
+            tmp.path(),
+            "lab".into(),
+            issuer.public_key().as_ref().try_into().unwrap(),
+        )
+        .unwrap(),
+    );
+    fixture(&app).await;
+    let target = json!({"group":"class-a","id":"health-report","version":"1.0.0","sha256":release.sha256,"expected_devices":["pc-a"]});
+    for (key, protocol) in [("older", 0), ("newer", 1)] {
+        let (_, r) = request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({"group":"class-a","action":{"type":"inventory"}}),
+            Some(key),
+        )
+        .await;
+        let id = r["task_ids"][0].as_i64().unwrap();
+        let (status, claim) =
+            request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(claim["id"], id);
+        let detail = json!({"architecture":"x86_64","module_install_protocol":1,"module_install_platforms":["linux-x86_64-python3"],"module_lifecycle_protocol":1,"module_read_report_protocol":protocol});
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("/v1/agent/tasks/{id}/report"),
+                DEVICE_A,
+                json!({"attempt":1,"outcome":"applied","detail":detail.to_string()}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        if protocol == 0 {
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    "/v1/modules/install",
+                    ADMIN,
+                    target.clone(),
+                    Some("old-agent")
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+        }
+    }
+    let (status, r) = request(
+        &app,
+        "POST",
+        "/v1/modules/install",
+        ADMIN,
+        target.clone(),
+        Some("install-report"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let task = r["task_ids"][0].as_i64().unwrap();
+    let old = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agent/claim")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .header("x-stratum-module-install", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.status(), StatusCode::NO_CONTENT);
+    let new = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agent/claim")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .header("x-stratum-module-install", "1")
+                .header("x-stratum-module-read-report", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new.status(), StatusCode::OK);
+    let assignment: crate::contract::Assignment =
+        serde_json::from_slice(&to_bytes(new.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(assignment.id, task);
+    let detail = json!({"module":release.id,"version":release.version,"sha256":release.sha256,"installed":true,"result":"installed"});
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/v1/agent/tasks/{task}/report"),
+            DEVICE_A,
+            json!({"attempt":1,"outcome":"applied","detail":detail.to_string()}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let mut invoke = target.clone();
+    invoke["input"] =
+        json!({"kind":"read_report","inventory":false,"os_release":true,"packages":[]});
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/invoke",
+            ADMIN,
+            invoke.clone(),
+            Some("undeclared")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    invoke["input"] =
+        json!({"kind":"read_report","inventory":true,"os_release":false,"packages":["bash"]});
+    let (status, r) = request(
+        &app,
+        "POST",
+        "/v1/modules/invoke",
+        ADMIN,
+        invoke,
+        Some("allowed"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let task = r["task_ids"][0].as_i64().unwrap();
+    let old = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agent/claim")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .header("x-stratum-module-lifecycle", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.status(), StatusCode::NO_CONTENT);
+    let new = router(app.clone())
+        .layer(Extension(SecureTransport))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agent/claim")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_A}"))
+                .header("x-stratum-module-lifecycle", "1")
+                .header("x-stratum-module-read-report", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new.status(), StatusCode::OK);
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("/v1/agent/module-artifacts/{task}?attempt=1"),
+            DEVICE_A,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let report = stratum_module_sdk::read_report::Report::new(
+        "health-report",
+        stratum_module_sdk::read_report::Status::Ok,
+        "Read-only report",
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let good = json!({"module":release.id,"current":{"version":release.version,"sha256":release.sha256},"result":{"kind":"read_report","report":report}});
+    let mut bad = good.clone();
+    bad["result"]["report"]["id"] = json!("other");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/v1/agent/tasks/{task}/report"),
+            DEVICE_A,
+            json!({"attempt":1,"outcome":"applied","detail":bad.to_string()}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/v1/agent/tasks/{task}/report"),
+            DEVICE_A,
+            json!({"attempt":1,"outcome":"applied","detail":good.to_string()}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+}

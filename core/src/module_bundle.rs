@@ -112,20 +112,32 @@ pub(crate) fn valid_author(author: &str) -> bool {
         && !author.chars().any(char::is_control)
 }
 
+pub(crate) const READ_CAPABILITIES: [&str; 3] =
+    ["inventory.read", "os_release.read", "package.read"];
+pub(crate) fn valid_permissions(schema: &str, permissions: &[String]) -> bool {
+    if schema != stratum_module_sdk::read_report::SCHEMA {
+        return permissions.is_empty();
+    }
+    (1..=READ_CAPABILITIES.len()).contains(&permissions.len())
+        && permissions.windows(2).all(|p| p[0] < p[1])
+        && permissions
+            .iter()
+            .all(|p| READ_CAPABILITIES.contains(&p.as_str()))
+}
 pub(crate) fn valid_signed_shape(signed: &SignedRelease) -> bool {
     let r = &signed.release;
     valid_id(&r.id)
         && !matches!(r.id.as_str(), "os_release" | "os-release")
         && valid_version(&r.version)
         && r.protocol == 1
-        && matches!(r.schema.as_str(), "ping" | "package_assess")
+        && matches!(r.schema.as_str(), "ping" | "package_assess" | "read_report")
         && RuntimeKind::from_platform(&r.platform).is_some_and(|kind| {
             matches!(kind, RuntimeKind::Static | RuntimeKind::Python3) && kind.size_ok(r.size)
         })
         && valid_id(&r.publisher)
         && valid_author(&r.author)
         && valid_version(&r.license)
-        && r.permissions.is_empty()
+        && valid_permissions(&r.schema, &r.permissions)
         && decode_hex::<32>(&r.sha256).is_some_and(|value| value != [0; 32])
         && decode_hex::<64>(&signed.signature).is_some()
 }
@@ -854,6 +866,11 @@ pub(crate) fn valid_status_receipt(id: &str, detail: &str) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InvokeInput {
     Ping {},
+    ReadReport {
+        inventory: bool,
+        os_release: bool,
+        packages: Vec<String>,
+    },
     PackageAssess {
         package: String,
         desired_version: String,
@@ -862,6 +879,26 @@ pub(crate) enum InvokeInput {
 impl InvokeInput {
     pub(crate) fn valid_for(&self, release: &Release) -> bool {
         match self {
+            Self::ReadReport {
+                inventory,
+                os_release,
+                packages,
+            } => {
+                use stratum_module_sdk::read_report as report;
+                release.schema == report::SCHEMA
+                    && (*inventory || *os_release || !packages.is_empty())
+                    && packages.len() <= report::MAX_PACKAGES
+                    && packages.iter().all(|p| report::package_name(p))
+                    && packages
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == packages.len()
+                    && self
+                        .requested_capabilities()
+                        .iter()
+                        .all(|p| release.permissions.iter().any(|declared| declared == p))
+            }
             Self::Ping {} => release.schema == stratum_module_sdk::SCHEMA,
             Self::PackageAssess {
                 package,
@@ -877,10 +914,35 @@ impl InvokeInput {
             }
         }
     }
+    pub(crate) fn requested_capabilities(&self) -> Vec<&'static str> {
+        if let Self::ReadReport {
+            inventory,
+            os_release,
+            packages,
+        } = self
+        {
+            let mut capabilities = Vec::new();
+            if *inventory {
+                capabilities.push("inventory.read");
+            }
+            if *os_release {
+                capabilities.push("os_release.read");
+            }
+            if !packages.is_empty() {
+                capabilities.push("package.read");
+            }
+            capabilities
+        } else {
+            Vec::new()
+        }
+    }
 }
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InvokeResult {
+    ReadReport {
+        report: stratum_module_sdk::read_report::Report,
+    },
     Ping {
         reply: stratum_module_sdk::Envelope,
     },
@@ -903,6 +965,9 @@ pub(crate) fn valid_invoke_receipt(release: &Release, input: &InvokeInput, detai
         r.module == release.id
             && r.current == ReleasePin::from_release(release)
             && match (input, r.result) {
+                (InvokeInput::ReadReport { .. }, InvokeResult::ReadReport { report }) => {
+                    report.id == release.id && report.write(Vec::new()).is_ok()
+                }
                 (InvokeInput::Ping {}, InvokeResult::Ping { reply }) => {
                     reply == Envelope::ping(&release.id).pong()
                 }

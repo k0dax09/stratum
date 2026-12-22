@@ -19,6 +19,7 @@ Stratum. Управление группами компьютеров
   module-status ГРУППА ЗАПРОС ID   Запросить фактическое состояние на группе (admin)
   module-invoke ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256     Запустить точную ping-схему модуля
   module-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ RPM_VER  Вызвать точную package_assess-схему
+  module-report ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 [--inventory] [--os-release] [--package NAME]...  Получить отчёт
   module-results ГРУППА BATCH_ID   Результаты установки для всего назначения (JSON)
   rollouts [BEFORE_AT BEFORE_ID]  Список планов обновления и курсор (admin, JSON)
   rollout ID                       Просмотр плана обновления (admin, JSON)
@@ -105,6 +106,19 @@ case "$action" in
     ;;
   module-status)
     [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern ]] || fail 'укажите группу, запрос и ID модуля'
+    ;;
+  module-report)
+    [[ $# -ge 7 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, версию, SHA256 и наблюдения'
+    report_inventory=false;report_os=false;report_packages=(); args=("${@:7}"); index=0
+    while (( index < ${#args[@]} )); do
+      case "${args[index]}" in
+        --inventory) [[ $report_inventory == false ]] || fail 'повтор --inventory'; report_inventory=true;;
+        --os-release) [[ $report_os == false ]] || fail 'повтор --os-release'; report_os=true;;
+        --package) index=$((index+1)); [[ $index -lt ${#args[@]} && ${args[index]} =~ $package_pattern && ${#report_packages[@]} -lt 4 ]] || fail 'укажите до четырёх имён пакетов';for name in "${report_packages[@]}";do [[ $name != "${args[index]}" ]] || fail 'пакет повторён';done;report_packages+=("${args[index]}");;
+        *) fail 'неизвестное наблюдение';;
+      esac
+      index=$((index+1))
+    done
     ;;
   module-invoke|module-assess)
     [[ $group =~ $id_pattern && ${3:-} =~ $id_pattern && ${4:-} =~ $id_pattern && ${5:-} =~ $module_version_pattern && ${5:-} != *..* && ${6:-} =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, версию и SHA256 модуля'
@@ -275,11 +289,15 @@ case "$action" in
     payload=$(jq -nc --arg group "$group" --arg id "$4" --argjson roster "$roster" '{group:$group,id:$id,expected_devices:$roster}')
     post modules/status "$payload" --header "Idempotency-Key: $3" | jq -ae .
     ;;
-  module-invoke|module-assess)
+  module-invoke|module-assess|module-report)
     selected=$(request "$url/v1/modules" | jq -ce --arg id "$4" --arg version "$5" '[.items[] | select(.id==$id and .version==$version)] | select(length==1) | .[0]')
     digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
     [[ $6 == "$digest" ]] || fail 'SHA256 модуля изменился'
     if [[ $action == module-invoke ]];then jq -e '.schema=="ping"' <<<"$selected" >/dev/null || fail 'ожидался ping-модуль'; input='{"kind":"ping"}'
+    elif [[ $action == module-report ]];then
+      jq -e '.schema=="read_report"' <<<"$selected" >/dev/null || fail 'ожидался read_report-модуль'
+      packages=$(jq -nc '$ARGS.positional' --args "${report_packages[@]}")
+      input=$(jq -nc --argjson inventory "$report_inventory" --argjson os "$report_os" --argjson packages "$packages" '{kind:"read_report",inventory:$inventory,os_release:$os,packages:$packages}')
     else jq -e '.schema=="package_assess"' <<<"$selected" >/dev/null || fail 'ожидался package_assess-модуль'; input=$(jq -nc --arg package "$7" --arg version "$8" '{kind:"package_assess",package:$package,desired_version:$version}');fi
     roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
     payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$digest" --argjson roster "$roster" --argjson input "$input" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster,input:$input}')
