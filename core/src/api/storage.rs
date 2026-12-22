@@ -193,6 +193,15 @@ impl DispatchRequest {
         } else {
             None
         };
+        // The current exact-update action carries one snapshot receipt.
+        // A group-wide dispatch must not reuse it across multiple devices.
+        if matches!(&input.action, Action::PackageUpdateExact { .. })
+            && !matches!(expected.as_ref(), Some(ids) if ids.len() == 1)
+        {
+            return Err(super::ApiError::bad(
+                "exact update requires one explicit snapshot target",
+            ));
+        }
         let action = serde_json::to_string(&input.action).map_err(super::ApiError::internal)?;
         input.expected_devices = expected;
         Ok(Self {

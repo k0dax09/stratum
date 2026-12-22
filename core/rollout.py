@@ -107,6 +107,7 @@ def check_tasks(api, group, ids, action, versions, receipt):
 def stage_action(state, stage):
     plan, versions = state["plan"], state["plan"]["versions"]
     if state.get("exact_update") is True:
+        need(all(len(plan[name]["devices"]) == 1 for name in STAGES), "exact update currently requires one device per stage and snapshot")
         from_versions, snapshots = plan.get("from_versions"), plan.get("snapshots")
         need(len(versions)==1 and isinstance(from_versions,dict) and set(from_versions)==set(versions), "update requires exactly one source and target pin")
         need(isinstance(snapshots,dict) and set(snapshots)==set(STAGES) and all(isinstance(v,str) and re.fullmatch(r"[0-9a-fA-F]{32}",v) for v in snapshots.values()) and len({v.lower() for v in snapshots.values()})==len(STAGES), "update requires distinct stage snapshot IDs")

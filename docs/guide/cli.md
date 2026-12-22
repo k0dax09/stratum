@@ -216,7 +216,7 @@ production-провайдер снимков ещё не подключён.
 
 Для экспериментального обновления одного пакета `rollout.py ... init PLAN
 --server ORIGIN --ca-cert CA --update` требует `versions` (цель),
-`from_versions` (исходная версия) и distinct `snapshots` для test/pilot/production.
+`from_versions` (исходная версия) и различные `snapshots` для test/pilot/production. В текущем экспериментальном формате каждый этап обязан содержать ровно одно устройство: одна квитанция не может описывать несколько дисков. API требует явный `expected_devices` с одним ID, а реальный состав группы проверяет атомарно. Групповые read-only проверки и точная установка не имеют этого ограничения.
 Отдельное право агента: `package.update` и `STRATUM_CORE_PACKAGE_UPDATE_ALLOWLIST`.
 Ни сеть, ни произвольные пути не передаются helper. Проверена связка
 отдельного PostgreSQL сервера и test-агента в QEMU: неверный ID снимка
