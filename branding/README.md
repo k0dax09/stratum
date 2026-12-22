@@ -11,7 +11,7 @@
 - `stratum.ico` — 16, 32, 48 and 64 pixel favicon/Windows icon.
 - `sync.sh` — updates and verifies derivative files and existing consumer copies in the repository. Generation requires librsvg and ImageMagick; using the existing icons does not.
 
-The documentation uses `docs/public/stratum.svg`. A panel consumer of the same master can use `panel/src/brand.svg` when present. The sync script does not create a new panel or deploy anything.
+The documentation uses `docs/public/stratum.svg`. The sync script updates only the existing documentation consumer and local derivative icons.
 
 ```sh
 bash branding/sync.sh --check
