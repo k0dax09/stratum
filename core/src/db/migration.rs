@@ -315,8 +315,11 @@ mod rollout_schema_tests {
         assert!(Plan::read(&path).is_ok());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let db = Connection::open(&path).unwrap();
-        db.execute_batch(include_str!("../deploy/rollout-schema-sqlite.sql"))
-            .unwrap();
+        db.execute_batch(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/deploy/rollout-schema-sqlite.sql"
+        )))
+        .unwrap();
         db.execute(
             "INSERT INTO rollout_plans(id,plan) VALUES ('preserve','{}')",
             [],

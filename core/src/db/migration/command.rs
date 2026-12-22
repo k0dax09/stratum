@@ -48,9 +48,12 @@ async fn apply_plan(plan: Plan) -> Result<(), Box<dyn std::error::Error>> {
     tx.batch_execute(GATES)
         .await
         .map_err(|_| "PostgreSQL migration writer locks unavailable")?;
-    tx.batch_execute(include_str!("../../deploy/postgres/schema-check.sql"))
-        .await
-        .map_err(|_| "target is not a compatible PostgreSQL v1 schema")?;
+    tx.batch_execute(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/deploy/postgres/schema-check.sql"
+    )))
+    .await
+    .map_err(|_| "target is not a compatible PostgreSQL v1 schema")?;
     let live: bool = tx
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity

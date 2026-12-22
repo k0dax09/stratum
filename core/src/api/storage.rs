@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn scoped_identity_and_admin_reservation_are_distinct() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
         conn.execute_batch(
             "INSERT INTO groups VALUES ('lab');
              INSERT INTO devices(id,group_id) VALUES ('pc','lab');

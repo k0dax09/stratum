@@ -128,7 +128,7 @@ impl App {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         validate_sqlite_recovery_schema(&db)?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(crate::db::SQLITE_SCHEMA)?;
         if storage::credential_reserved(&db, fingerprint(admin_token).as_ref())? {
             return Err("admin token is already assigned to an identity".into());
         }
