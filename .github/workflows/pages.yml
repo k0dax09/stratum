@@ -3,7 +3,7 @@ name: Deploy documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'README.md', 'README.ru.md', 'core/src/contract.rs', 'tools/check-docs.py', 'tools/test_check_docs.py', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -27,6 +27,8 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - id: pages
         uses: actions/configure-pages@v5
+      - run: python3 tools/check-docs.py
+      - run: python3 -B tools/test_check_docs.py
       - run: npm ci --prefix docs
       - run: ./docs/node_modules/.bin/vitepress build docs
         env:
