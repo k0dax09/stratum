@@ -1,0 +1,5 @@
+[workspace]
+members = ["core", "sdk", "modules/os-release"]
+default-members = ["core"]
+exclude = ["core/tests/package-helper-experiment", "core/tests/postgres-experiment"]
+resolver = "2"

@@ -11,8 +11,8 @@ cp -a "$cache/registry" "$out/cargo/"
 export TMPDIR="$store/tmp" XDG_RUNTIME_DIR="$store/xdg" XDG_CONFIG_HOME="$store/cfg"
 podman --root "$store/root" --runroot "$store/run" --storage-driver=vfs run \
   --rm --pull=never --network=none --userns=keep-id --user "$(id -u):$(id -g)" \
-  --cap-drop=all --security-opt=no-new-privileges -v "$repo/core:/src:ro" \
-  -v "$out:/build:rw" -w /src -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR=/build/target \
+  --cap-drop=all --security-opt=no-new-privileges -v "$repo:/src:ro" \
+  -v "$out:/build:rw" -w /src/core -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR=/build/target \
   -e HOME=/build -e TMPDIR=/build/tmp localhost/stratum-a2-build bash -ec '
     grep -E "^(ID|VERSION_ID|ALT_BRANCH_ID)=" /etc/os-release
     rpm -q rustc rust-cargo

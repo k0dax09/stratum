@@ -1,0 +1,3 @@
+[build]
+# Preserve the paths used by the release archive and existing lab fixtures.
+target-dir = "core/target"
