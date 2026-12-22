@@ -848,7 +848,11 @@ fn dispatch_locked(
             for id in expected.ok_or_else(|| ApiError::bad("module install requires roster"))? {
                 let detail = storage::device_card(tx, id, &input.group)?
                     .and_then(|card| card.inventory_detail);
-                if !module_install::compatible(detail.as_deref(), &release.release.platform) {
+                if !module_install::compatible(
+                    detail.as_deref(),
+                    &release.release.platform,
+                    &release.release.schema,
+                ) {
                     return Err(ApiError::conflict(
                         "module installation requires compatible agent inventory",
                     ));
@@ -864,7 +868,10 @@ fn dispatch_locked(
         ) {
             let platform = match &input.action {
                 Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
-                    Some(release.release.platform.as_str())
+                    Some((
+                        release.release.platform.as_str(),
+                        release.release.schema.as_str(),
+                    ))
                 }
                 _ => None,
             };
@@ -1132,6 +1139,9 @@ async fn claim(
     let capable = headers
         .get("x-stratum-module-install")
         .is_some_and(|v| v == "1");
+    let report_capable = headers
+        .get("x-stratum-module-read-report")
+        .is_some_and(|v| v == "1");
     let lifecycle_capable = headers
         .get("x-stratum-module-lifecycle")
         .is_some_and(|v| v == "1");
@@ -1155,6 +1165,7 @@ async fn claim(
                 capable,
                 script_capable,
                 lifecycle_capable,
+                report_capable,
             )
             .await?
             {
@@ -1165,7 +1176,14 @@ async fn claim(
     }
     let mut db = app.db()?;
     Ok(
-        match storage::claim_task(&mut db, agent, capable, script_capable, lifecycle_capable)? {
+        match storage::claim_task(
+            &mut db,
+            agent,
+            capable,
+            script_capable,
+            lifecycle_capable,
+            report_capable,
+        )? {
             Some(assignment) => Json(assignment).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
         },

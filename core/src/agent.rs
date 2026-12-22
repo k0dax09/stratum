@@ -124,6 +124,7 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         )
         .header("x-stratum-script-run", "1")
         .header("x-stratum-module-lifecycle", "1")
+        .header("x-stratum-module-read-report", "1")
         .bearer_auth(token)
         .send()?;
     let response = response.error_for_status()?;

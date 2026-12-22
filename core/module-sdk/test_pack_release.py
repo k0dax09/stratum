@@ -45,6 +45,12 @@ class PackTests(unittest.TestCase):
         for bad in (b"#!/bin/sh\n", elf()[:64], bytes(dynamic), b"x" * (pack.MAX_ARTIFACT + 1)):
             self.assertFalse(pack.static_elf(bad))
 
+    def test_read_report_declares_only_explicit_read_capabilities(self):
+        data = b"print('report')\n"
+        fields = dict(id="report", version_id="1.0", schema="read_report", publisher="lab", author="Lab", license_id="AGPL-3.0-only", data=data, platform="linux-x86_64-python3")
+        assert pack.metadata(**fields, permissions=["inventory.read", "package.read"])["permissions"] == ["inventory.read", "package.read"]
+        for permissions in ([], ["root.shell"], ["package.read", "inventory.read"], ["inventory.read", "inventory.read"]):
+            with self.assertRaises(ValueError): pack.metadata(**fields, permissions=permissions)
     def test_script_platform_shape(self):
         body = 'print("Привет")'.encode()
         for platform in pack.PLATFORMS[1:]:
@@ -86,6 +92,29 @@ class PackTests(unittest.TestCase):
             request = b'{"id":"probe","protocol":1,"schema":"ping","payload":"ping"}'
             response = subprocess.check_output([directory/"module"],input=request)
             self.assertEqual(json.loads(response)["payload"],"pong")
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_read_report_toml_signs_capabilities(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            key, artifact = root / "key.pem", root / "report.py"
+            artifact.write_bytes(b"print('fixture')\n")
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            result = subprocess.check_output([sys.executable, ROOT / "pack_release.py", "--artifact", artifact,
+                    "--key", key, "--output", root / "out", "--manifest", ROOT / "examples/manifests/health-report.toml"])
+            record = json.loads(result)
+            directory = Path(record["directory"])
+            signed = json.loads((directory / "release.json").read_text())
+            self.assertEqual(signed["release"]["permissions"], ["inventory.read", "os_release.read", "package.read"])
+            self.assertEqual(signed["release"]["schema"], "read_report")
+            if os.environ.get("STRATUM_TEST_BUNDLE_FIXTURE"):
+                envelope = dict(release=signed, publisher=record["publisher"], public_key=record["public_key"])
+                subprocess.run([Path(os.environ["STRATUM_TEST_BUNDLE_FIXTURE"]).resolve(), directory / "module"],
+                               input=json.dumps(envelope).encode(), capture_output=True, check=True)
+                signed["release"]["permissions"].pop()
+                envelope["release"] = signed
+                self.assertNotEqual(subprocess.run([Path(os.environ["STRATUM_TEST_BUNDLE_FIXTURE"]).resolve(), directory / "module"],
+                                    input=json.dumps(envelope).encode(), capture_output=True).returncode, 0)
 
     @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
     def test_cli_sign_verify_and_refuse_overwrite(self):

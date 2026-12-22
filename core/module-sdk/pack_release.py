@@ -53,16 +53,23 @@ def static_elf(data):
     return loaded
 
 
-def metadata(*, id, version_id, schema, publisher, author, license_id, data, platform="linux-x86_64-static"):
+def metadata(*, id, version_id, schema, publisher, author, license_id, data, platform="linux-x86_64-static", permissions=()):
     if not ID.fullmatch(id) or id in ("os_release", "os-release"):
         raise ValueError("invalid or reserved module ID")
     if not version(version_id) or not version(license_id):
         raise ValueError("invalid version or license token")
-    if schema not in ("ping", "package_assess") or not ID.fullmatch(publisher):
+    if schema not in ("ping", "package_assess", "read_report") or not ID.fullmatch(publisher):
         raise ValueError("unsupported schema or publisher ID")
     if (not 1 <= len(author.encode("utf-8")) <= 128 or author.strip() != author
             or any(unicodedata.category(char) == "Cc" for char in author)):
         raise ValueError("invalid author")
+    permissions = list(permissions)
+    allowed = ("inventory.read", "os_release.read", "package.read")
+    if schema == "read_report":
+        if not permissions or any(p not in allowed for p in permissions) or permissions != sorted(set(permissions)):
+            raise ValueError("read_report needs sorted, unique read capabilities")
+    elif permissions:
+        raise ValueError("legacy schemas cannot request host capabilities")
     if platform not in PLATFORMS:
         raise ValueError("unsupported module platform; Bash/Lua are automation scripts, not module releases")
     if platform == "linux-x86_64-static":
@@ -75,7 +82,7 @@ def metadata(*, id, version_id, schema, publisher, author, license_id, data, pla
     # Order is part of the signature contract; do not sort these fields.
     return dict(id=id, version=version_id, protocol=1, schema=schema,
                 platform=platform, publisher=publisher,
-                author=author, license=license_id, permissions=[],
+                author=author, license=license_id, permissions=permissions,
                 size=len(data), sha256=hashlib.sha256(data).hexdigest())
 
 
@@ -88,7 +95,7 @@ def pack(args):
         data = source.read(MAX_ARTIFACT + 1)
     release = metadata(id=args.id, version_id=args.version, schema=args.schema,
                        publisher=args.publisher, author=args.author,
-                       license_id=args.license, data=data, platform=args.platform)
+                       license_id=args.license, data=data, platform=args.platform, permissions=args.permission or ())
     der = openssl("pkey", "-in", args.key, "-pubout", "-outform", "DER")
     if len(der) != 44 or not der.startswith(ED25519_SPKI):
         raise ValueError("publisher key must be Ed25519")
@@ -124,6 +131,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="offline staging root")
     parser.add_argument("--key", type=Path, required=True, help="offline Ed25519 private key PEM")
     parser.add_argument("--platform", choices=PLATFORMS)
+    parser.add_argument("--permission",action="append",help="read capability (repeat in sorted order)")
     parser.add_argument("--manifest", type=Path, help="authoring TOML metadata (Python 3.11+)")
     fields = ("id", "version", "publisher", "author", "license", "schema")
     for name in fields:
@@ -139,13 +147,18 @@ def main():
                 raise ValueError("TOML manifests require Python 3.11+") from error
             with args.manifest.open("rb") as manifest:
                 config = tomllib.load(manifest)
-            if set(config) - set(fields) - {"platform"} or not set(fields) <= set(config) or any(not isinstance(v, str) for v in config.values()):
-                raise ValueError("manifest needs six string metadata fields and optional platform")
+            if set(config) - set(fields) - {"platform", "permissions"} or not set(fields) <= set(config) or any(not isinstance(v, str) for k,v in config.items() if k != "permissions"):
+                raise ValueError("manifest needs six string metadata fields, optional platform and permissions")
             for name in fields:
                 setattr(args, name, config[name])
             if args.platform is not None and "platform" in config:
                 raise ValueError("specify platform only once")
             args.platform = args.platform or config.get("platform")
+            if args.permission is not None and "permissions" in config:
+                raise ValueError("specify permissions only once")
+            if "permissions" in config and (not isinstance(config["permissions"], list) or any(not isinstance(v,str) for v in config["permissions"])):
+                raise ValueError("permissions must be a list of strings")
+            args.permission = args.permission or config.get("permissions")
         elif any(getattr(args, name) is None for name in fields):
             raise ValueError("provide --manifest or all six metadata flags")
         args.platform = args.platform or PLATFORMS[0]
