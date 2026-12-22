@@ -1,6 +1,7 @@
 //! JSON over standard input and output for Stratum modules.
 
 pub mod package_assess;
+pub mod read_report;
 pub mod os_release {
     use std::io::{self, Read, Write};
 
