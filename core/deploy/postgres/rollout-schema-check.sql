@@ -3,7 +3,7 @@ DO $check$
 DECLARE latest integer;
 BEGIN
     SELECT max(version) INTO latest FROM public.stratum_schema_migrations;
-    IF latest = 2 THEN
+    IF latest >= 2 THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('public.rollout_plans') AND relkind='r')
           OR (SELECT count(*) FROM information_schema.columns
               WHERE table_schema='public' AND table_name='rollout_plans'
@@ -12,6 +12,14 @@ BEGIN
         END IF;
     ELSIF to_regclass('public.rollout_plans') IS NOT NULL THEN
         RAISE EXCEPTION 'Stratum rollout registry is unversioned';
+    END IF;
+    IF latest = 3 THEN
+        IF NOT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('public.rollout_stages') AND relkind='r')
+          OR (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='rollout_stages' AND column_name IN ('rollout_id','stage','batch_id','approved_at'))<>4 THEN
+            RAISE EXCEPTION 'Stratum v3 stage registry missing or inconsistent';
+        END IF;
+    ELSIF to_regclass('public.rollout_stages') IS NOT NULL THEN
+        RAISE EXCEPTION 'Stratum stage registry is unversioned';
     END IF;
 END
 $check$;

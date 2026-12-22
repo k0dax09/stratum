@@ -54,20 +54,30 @@ pub(in crate::api) async fn dispatch(
     key: &str,
     request: &DispatchRequest,
 ) -> Result<(bool, DispatchResult), DispatchError> {
-    let input = &request.input;
-    let group = input.group.as_str();
     if !crate::api::valid_id(key) {
         return Err(DispatchError::InvalidKey);
     }
-    let packages = input.action.catalog_packages();
-    // DispatchRequest validates and serializes this exact Action before storage.
-    let action = &request.canonical_action;
     let tx = db.transaction().await?;
     tx.query_one(WRITER_GATE, &[]).await?;
     let audit_actor = actor
-        .authorize(&tx, group)
+        .authorize(&tx, &request.input.group)
         .await?
         .ok_or(DispatchError::Forbidden)?;
+    let result = dispatch_locked(&tx, &audit_actor, key, request).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(super) async fn dispatch_locked(
+    tx: &Transaction<'_>,
+    audit_actor: &str,
+    key: &str,
+    request: &DispatchRequest,
+) -> Result<(bool, DispatchResult), DispatchError> {
+    let input = &request.input;
+    let group = input.group.as_str();
+    let packages = input.action.catalog_packages();
+    let action = &request.canonical_action;
     if tx
         .query_opt("SELECT id FROM groups WHERE id=$1", &[&group])
         .await?
@@ -123,7 +133,7 @@ pub(in crate::api) async fn dispatch(
             }
         }
         if let Some(packages) = packages {
-            let stored = super::catalog::read_names(&tx, group).await?;
+            let stored = super::catalog::read_names(tx, group).await?;
             if stored != packages {
                 return Err(DispatchError::Conflict(
                     "group package list changed; refresh it before assigning",
@@ -159,7 +169,6 @@ pub(in crate::api) async fn dispatch(
         .into_iter()
         .map(|r| r.try_get::<_, i64>(0))
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
     Ok((created, DispatchResult { batch_id, task_ids }))
 }
 

@@ -186,6 +186,14 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/rollouts/{id}", get(rollout_plan::get))
         .route("/v1/rollouts/{id}/stop", post(rollout_plan::stop))
+        .route(
+            "/v1/rollouts/{id}/stages/{stage}",
+            get(rollout_plan::get_stage),
+        )
+        .route(
+            "/v1/rollouts/{id}/stages/{stage}/submit",
+            post(rollout_plan::submit_stage),
+        )
         .route("/v1/events", get(events))
         .route("/v1/agent/enroll", post(enrollment::enroll))
         .route("/v1/agent/claim", post(claim))
@@ -581,12 +589,23 @@ async fn dispatch(
             Json(batch),
         ));
     }
+    let mut db = app.db()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (status, receipt) = dispatch_locked(&tx, &actor, key, request)?;
+    tx.commit()?;
+    Ok((status, Json(receipt)))
+}
+
+fn dispatch_locked(
+    tx: &rusqlite::Transaction<'_>,
+    actor: &Actor,
+    key: &str,
+    request: storage::DispatchRequest,
+) -> Result<(StatusCode, storage::DispatchResult), ApiError> {
     let action = request.canonical_action;
     let input = request.input;
     let expected = input.expected_devices.as_ref();
-    let mut db = app.db()?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    require_group(&tx, &input.group)?;
+    require_group(tx, &input.group)?;
     let existing = tx
         .query_row(
             "SELECT id, group_id, action FROM batches WHERE actor = ?1 AND request_key = ?2",
@@ -626,7 +645,7 @@ async fn dispatch(
             }
         }
         if let Some(packages) = input.action.catalog_packages() {
-            if catalog::read(&tx, &input.group)? != packages {
+            if catalog::read(tx, &input.group)? != packages {
                 return Err(ApiError::conflict(
                     "group package list changed; refresh it before assigning",
                 ));
@@ -646,9 +665,9 @@ async fn dispatch(
             return Err(ApiError::conflict("group has no registered devices"));
         }
         event(
-            &tx,
+            tx,
             &input.group,
-            &actor,
+            actor,
             "batch.dispatched",
             &id.to_string(),
             None,
@@ -660,8 +679,7 @@ async fn dispatch(
         let rows = query.query_map([batch_id], |row| row.get::<_, i64>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    tx.commit()?;
-    Ok((status, Json(storage::DispatchResult { batch_id, task_ids })))
+    Ok((status, storage::DispatchResult { batch_id, task_ids }))
 }
 
 async fn cancel_batch(

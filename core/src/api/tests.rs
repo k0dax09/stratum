@@ -1873,3 +1873,234 @@ async fn server_rollout_registry_is_opt_in_immutable_and_persistently_stopped() 
         }
     }
 }
+
+#[tokio::test]
+async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stage.sqlite");
+    let app = App::open(path.to_str().unwrap(), ADMIN).unwrap();
+    fixture(&app).await;
+    let extra = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    let prod = "1111111111111111111111111111111111111111111111111111111111111111";
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/groups",
+            ADMIN,
+            json!({"id":"prod"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    for (id, group, token) in [("pc-other", "class-a", extra), ("pc-prod", "prod", prod)] {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/v1/devices",
+                ADMIN,
+                json!({"id":id,"group":group,"token":token}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    for group in ["class-a", "class-b", "prod"] {
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                &format!("/v1/packages?group={group}"),
+                ADMIN,
+                json!({"packages":["fixture"]}),
+                None
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    app.db()
+        .unwrap()
+        .execute_batch(include_str!("../../deploy/rollout-schema-sqlite.sql"))
+        .unwrap();
+    let body = json!({"id":"stage-1","plan":{"name":"fixture","from_version":"1.0-alt1","version":"2.0-alt1",
+        "test":{"group":"class-a","targets":[{"device_id":"pc-a","snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"device_id":"pc-other","snapshot_id":"dddddddddddddddddddddddddddddddd"}]},
+        "pilot":{"group":"class-b","targets":[{"device_id":"pc-b","snapshot_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},
+        "production":{"group":"prod","targets":[{"device_id":"pc-prod","snapshot_id":"cccccccccccccccccccccccccccccccc"}]}}});
+    assert_eq!(
+        request(&app, "POST", "/v1/rollouts", ADMIN, body.clone(), None)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let submit = "/v1/rollouts/stage-1/stages/test/submit";
+    let get_stage = "/v1/rollouts/stage-1/stages/test";
+    let approve = json!({"approve":"test"});
+    assert_eq!(
+        request(&app, "POST", submit, ADMIN, approve.clone(), None)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    app.db()
+        .unwrap()
+        .execute_batch(include_str!("../../deploy/rollout-stage-schema-sqlite.sql"))
+        .unwrap();
+    assert_eq!(
+        request(&app, "POST", submit, OPERATOR, approve.clone(), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            submit,
+            ADMIN,
+            json!({"approve":"pilot"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&app, "POST", submit, ADMIN, approve.clone(), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    for token in [DEVICE_A, extra] {
+        assert_eq!(
+            request(&app, "POST", "/v1/agent/claim", token, Value::Null, None)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    app.db().unwrap().execute_batch("CREATE TRIGGER fail_stage BEFORE INSERT ON rollout_stages BEGIN SELECT RAISE(ABORT,'failed link'); END;").unwrap();
+    assert_eq!(
+        request(&app, "POST", submit, ADMIN, approve.clone(), None)
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/tasks?group=class-a",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await,
+        (StatusCode::OK, json!([]))
+    );
+    app.db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_stage")
+        .unwrap();
+    let (status, receipt) = request(&app, "POST", submit, ADMIN, approve.clone(), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(receipt["task_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        request(&app, "POST", submit, ADMIN, approve.clone(), None).await,
+        (StatusCode::OK, receipt.clone())
+    );
+    drop(app);
+    let app = App::open(path.to_str().unwrap(), ADMIN).unwrap();
+    assert_eq!(
+        request(&app, "GET", get_stage, ADMIN, Value::Null, None).await,
+        (StatusCode::OK, receipt.clone())
+    );
+    let (status, assignment) =
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        assignment["action"]["update"]["snapshot_id"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    let (status, stopped) = request(
+        &app,
+        "POST",
+        "/v1/rollouts/stage-1/stop",
+        ADMIN,
+        json!({"reason":"freeze"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stopped["phase"], "stopped");
+    assert_eq!(
+        request(&app, "POST", submit, ADMIN, approve, None).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", extra, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, rows) = request(
+        &app,
+        "GET",
+        "/v1/tasks?group=class-a",
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(rows[0]["status"], "leased");
+    assert_eq!(rows[1]["status"], "failed");
+    assert_eq!(rows[1]["attempt"], 0);
+    app.db()
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET lease_until=unixepoch()-1 WHERE id=?1",
+            [assignment["id"].as_i64().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        action("class-a", "later"),
+        Some("later"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/rollouts/stage-1/stages/pilot/submit",
+            ADMIN,
+            json!({"approve":"pilot"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}

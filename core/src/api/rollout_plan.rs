@@ -131,7 +131,7 @@ impl RolloutView {
 
 fn require_v2(db: &Connection) -> Result<(), ApiError> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != 2 {
+    if !matches!(version, 2 | 3) {
         return Err(UNAVAILABLE);
     }
     Ok(())
@@ -278,12 +278,187 @@ pub(super) async fn stop(
         "UPDATE rollout_plans SET phase='stopped',reason=?1,stopped_at=unixepoch() WHERE id=?2",
         params![reason, id],
     )?;
+    if sqlite_version(&tx)? == 3 {
+        tx.execute(
+            "UPDATE tasks SET status='failed',detail=?1
+            WHERE batch_id IN(SELECT batch_id FROM rollout_stages WHERE rollout_id=?2)
+              AND status='queued' AND attempt=0 AND lease_until IS NULL",
+            params![super::storage::CANCELLED_DETAIL, id],
+        )?;
+    }
     for stage in view.plan.stages() {
         event(&tx, &stage.group, &actor, "rollout.stopped", &id, None)?;
     }
     let view = load(&tx, &id)?.ok_or_else(ApiError::missing)?;
     tx.commit()?;
     Ok(Json(view))
+}
+
+// The stage receipt points at a batch created under the same writer lock.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApproveInput {
+    approve: String,
+}
+
+pub(super) const STAGE_UNAVAILABLE: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "rollout stage requires explicit schema v3 upgrade",
+);
+pub(super) const STOPPED: &str = "rollout is stopped";
+pub(super) const OFFLINE: &str = "rollout target is offline or heartbeat is stale";
+
+fn sqlite_version(db: &Connection) -> Result<i64, ApiError> {
+    Ok(db.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+fn require_v3(db: &Connection) -> Result<(), ApiError> {
+    if sqlite_version(db)? != 3 {
+        return Err(STAGE_UNAVAILABLE);
+    }
+    Ok(())
+}
+pub(super) fn test_dispatch(
+    plan: &RolloutPlan,
+) -> Result<super::storage::DispatchRequest, ApiError> {
+    super::storage::DispatchRequest::new(super::storage::DispatchInput {
+        group: plan.test.group.clone(),
+        action: Action::PackageUpdateGroupExact {
+            update: PackageGroupUpdatePin {
+                name: plan.name.clone(),
+                from_version: plan.from_version.clone(),
+                version: plan.version.clone(),
+                targets: plan.test.targets.clone(),
+            },
+        },
+        expected_devices: Some(
+            plan.test
+                .targets
+                .iter()
+                .map(|t| t.device_id.clone())
+                .collect(),
+        ),
+    })
+}
+pub(super) fn stage_key() -> Result<String, ApiError> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| ApiError::internal("stage key generation"))?;
+    Ok(format!(
+        "rollout-{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+fn stage_receipt(
+    db: &Connection,
+    id: &str,
+    stage: &str,
+) -> Result<Option<super::storage::DispatchResult>, ApiError> {
+    let batch = db
+        .query_row(
+            "SELECT batch_id FROM rollout_stages WHERE rollout_id=?1 AND stage=?2",
+            params![id, stage],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    let Some(batch_id) = batch else {
+        return Ok(None);
+    };
+    let mut query = db.prepare("SELECT id FROM tasks WHERE batch_id=?1 ORDER BY id")?;
+    let task_ids = query
+        .query_map([batch_id], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if task_ids.is_empty() {
+        return Err(ApiError::internal("empty rollout stage receipt"));
+    }
+    Ok(Some(super::storage::DispatchResult { batch_id, task_ids }))
+}
+fn check_stage(id: &str, stage: &str) -> Result<(), ApiError> {
+    if !crate::api::valid_id(id) {
+        return Err(ApiError::bad("invalid rollout ID"));
+    }
+    if stage != "test" {
+        return Err(ApiError::conflict(
+            "only test stage submission is supported; predecessor check not implemented",
+        ));
+    }
+    Ok(())
+}
+pub(super) async fn get_stage(
+    actor: Actor,
+    State(app): State<App>,
+    Path((id, stage)): Path<(String, String)>,
+) -> Result<Json<super::storage::DispatchResult>, ApiError> {
+    actor.admin()?;
+    check_stage(&id, &stage)?;
+    #[cfg(feature = "postgres-storage")]
+    if let Some(db) = app.pg().await? {
+        return Ok(Json(super::storage::postgres::get_stage(&db, &id).await?));
+    }
+    let db = app.db()?;
+    require_v3(&db)?;
+    Ok(Json(
+        stage_receipt(&db, &id, &stage)?.ok_or_else(ApiError::missing)?,
+    ))
+}
+pub(super) async fn submit_stage(
+    actor: Actor,
+    State(app): State<App>,
+    Path((id, stage)): Path<(String, String)>,
+    Json(input): Json<ApproveInput>,
+) -> Result<(StatusCode, Json<super::storage::DispatchResult>), ApiError> {
+    actor.admin()?;
+    check_stage(&id, &stage)?;
+    if input.approve != stage {
+        return Err(ApiError::bad("stage approval must match"));
+    }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        let (created, receipt) = super::storage::postgres::submit_stage(&mut db, &id).await?;
+        return Ok((
+            if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(receipt),
+        ));
+    }
+    let mut db = app.db()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_v3(&tx)?;
+    let view = load(&tx, &id)?.ok_or_else(ApiError::missing)?;
+    if view.phase != "open" {
+        return Err(ApiError::conflict(STOPPED));
+    }
+    if let Some(receipt) = stage_receipt(&tx, &id, &stage)? {
+        return Ok((StatusCode::OK, Json(receipt)));
+    }
+    let count:i64=tx.query_row("SELECT count(*) FROM devices WHERE group_id=?1 AND last_seen_at BETWEEN unixepoch()-120 AND unixepoch()+5",
+        [&view.plan.test.group],|r|r.get(0))?;
+    if count != view.plan.test.targets.len() as i64 {
+        return Err(ApiError::conflict(OFFLINE));
+    }
+    let (status, receipt) =
+        super::dispatch_locked(&tx, &actor, &stage_key()?, test_dispatch(&view.plan)?)?;
+    if status != StatusCode::CREATED {
+        return Err(ApiError::conflict("rollout batch key collision"));
+    }
+    tx.execute(
+        "INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES (?1,'test',?2)",
+        params![id, receipt.batch_id],
+    )?;
+    event(
+        &tx,
+        &view.plan.test.group,
+        &actor,
+        "rollout.test.submitted",
+        &id,
+        None,
+    )?;
+    tx.commit()?;
+    Ok((StatusCode::CREATED, Json(receipt)))
 }
 
 #[cfg(test)]
