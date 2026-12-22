@@ -20,9 +20,13 @@ if ! command -v genbasedir >/dev/null; then
   rpm --import "$tmp/official.asc"
   rpm -U /opt/d3-indexer.rpm
 fi
+version=$(sed -n 's/.*stratum_fixture_version=\([^ ]*\).*/\1/p' /proc/cmdline)
+version=${version:-1.0}
+[[ $version == 1.0 || $version == 2.0 ]]
+marker="STRATUM_D3_FIXTURE_V${version%%.*}"
 cat > "$tmp/top/SPECS/fixture.spec" <<'SPEC'
 Name: stratum-rollout-fixture
-Version: 1.0
+Version: @VERSION@
 Release: alt1
 Summary: Harmless Stratum rollout package fixture
 License: MIT
@@ -35,15 +39,16 @@ AutoReqProv: no
 A synthetic test package with exactly one inert marker file, never for release.
 %install
 install -d %{buildroot}/usr/share/stratum-rollout-fixture
-printf 'STRATUM_D3_FIXTURE_V1\n' > %{buildroot}/usr/share/stratum-rollout-fixture/marker
+printf '@MARKER@\n' > %{buildroot}/usr/share/stratum-rollout-fixture/marker
 chmod 0644 %{buildroot}/usr/share/stratum-rollout-fixture/marker
 %files
 /usr/share/stratum-rollout-fixture/marker
 SPEC
+sed -i -e "s/@VERSION@/$version/g" -e "s/@MARKER@/$marker/g" "$tmp/top/SPECS/fixture.spec"
 chmod 0711 "$tmp"
 chown -R nobody:nobody "$tmp/top"
 runuser -u nobody -- rpmbuild --define "_topdir $tmp/top" -bb "$tmp/top/SPECS/fixture.spec"
-pkg="$tmp/top/RPMS/noarch/stratum-rollout-fixture-1.0-alt1.noarch.rpm"
+pkg="$tmp/top/RPMS/noarch/stratum-rollout-fixture-$version-alt1.noarch.rpm"
 [[ -f $pkg && -z $(rpm -qp --scripts "$pkg") ]]
 [[ $(rpm -qpl "$pkg") == /usr/share/stratum-rollout-fixture/marker ]]
 repo=/opt/d3-fixture-repo
