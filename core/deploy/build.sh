@@ -20,11 +20,11 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/$archive" "$out"
 install -m 0755 "$target/release/stratum-core" "$deploy/install.sh" "$core/bin/stratumctl" "$stage/$archive/"
-install -m 0644 "$deploy"/*.service "$deploy"/*.env.example "$core/README.md" "$stage/$archive/"
+install -m 0644 "$deploy"/*.service "$deploy"/*.env.example "$deploy/rollout-schema-sqlite.sql" "$core/README.md" "$stage/$archive/"
 install -m 0644 "$core/../LICENSE" "$stage/$archive/LICENSE"
 install -d "$stage/$archive/postgres"
 install -m 0755 "$deploy/postgres/bootstrap-alt.sh" "$stage/$archive/postgres/"
-install -m 0644 "$deploy/postgres"/{0001_body,schema-apply,schema-check,schema-target,schema-upgrade}.sql "$stage/$archive/postgres/"
+install -m 0644 "$deploy/postgres"/{0001_body,schema-apply,schema-check,schema-target,schema-upgrade,0002_rollout_body,rollout-schema-apply,rollout-schema-check}.sql "$stage/$archive/postgres/"
 tar -czf "$out/$archive.tar.gz" -C "$stage" "$archive"
 (
   cd -- "$out"

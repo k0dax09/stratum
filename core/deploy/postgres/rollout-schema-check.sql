@@ -1,0 +1,17 @@
+-- Additional check for the opt-in v2 rollout registry; v1 remains accepted.
+DO $check$
+DECLARE latest integer;
+BEGIN
+    SELECT max(version) INTO latest FROM public.stratum_schema_migrations;
+    IF latest = 2 THEN
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('public.rollout_plans') AND relkind='r')
+          OR (SELECT count(*) FROM information_schema.columns
+              WHERE table_schema='public' AND table_name='rollout_plans'
+              AND column_name IN ('id','plan','phase','reason','created_at','stopped_at')) <> 6 THEN
+            RAISE EXCEPTION 'Stratum v2 rollout registry missing or inconsistent';
+        END IF;
+    ELSIF to_regclass('public.rollout_plans') IS NOT NULL THEN
+        RAISE EXCEPTION 'Stratum rollout registry is unversioned';
+    END IF;
+END
+$check$;

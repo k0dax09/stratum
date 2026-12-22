@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ $EUID != 0 && $1 == --isolated-alt-p11 && -d /work ]]
+grep -Eq '^ALT_BRANCH_ID="?p11"?$' /etc/os-release
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../deploy/postgres" && pwd -P)
+pgbin=$(dirname "$(command -v initdb)")
+work=$(mktemp -d /work/rollout-pg.XXXXXX)
+trap 'if [[ -e $work/data/postmaster.pid ]];then "$pgbin/pg_ctl" -D "$work/data" -m fast -w stop >/dev/null;fi;rm -rf -- "$work"' EXIT
+mkdir -m 700 "$work/socket"
+export PGHOST="$work/socket" PGPORT=5432 PGUSER=rollout_owner PGDATABASE=postgres LC_ALL=C
+"$pgbin/initdb" --no-instructions --auth-local=trust --auth-host=reject --username="$PGUSER" --locale=C -D "$work/data" >/dev/null
+printf "listen_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\n" "$work/socket" >> "$work/data/postgresql.conf"
+"$pgbin/pg_ctl" -D "$work/data" -l "$work/postgres.log" -w start >/dev/null
+psql(){ "$pgbin/psql" -X -v ON_ERROR_STOP=1 "$@"; }
+psql -qf "$here/0001_server.sql"
+psql -qc "INSERT INTO groups(id) VALUES ('old');INSERT INTO devices(id,group_id) VALUES ('old-pc','old');CREATE ROLE stratum_app NOLOGIN;"
+psql -qf "$here/rollout-schema-apply.sql"
+psql -qf "$here/rollout-schema-apply.sql"
+[[ $(psql -Atc "SELECT string_agg(version::text, ',' ORDER BY version) FROM stratum_schema_migrations") == 1,2 ]]
+[[ $(psql -Atc 'SELECT id FROM devices') == old-pc ]]
+[[ $(psql -Atc "SELECT has_table_privilege('stratum_app','rollout_plans','SELECT,INSERT,UPDATE')") == t ]]
+psql -qc "INSERT INTO rollout_plans(id,plan) VALUES ('example','{}')"
+if psql -qc "UPDATE rollout_plans SET phase='stopped' WHERE id='example'" >"$work/bad.log" 2>&1;then exit 1;fi
+[[ $(psql -Atc 'SELECT phase FROM rollout_plans') == open ]]
+psql -qc "UPDATE rollout_plans SET phase='stopped',reason='test',stopped_at=1 WHERE id='example'"
+[[ $(psql -Atc "SELECT phase||':'||reason FROM rollout_plans") == stopped:test ]]
+psql -qc 'INSERT INTO stratum_schema_migrations VALUES (3)'
+if psql -qf "$here/rollout-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
+[[ $(psql -Atc "SELECT count(*) FROM rollout_plans") == 1 ]]
+echo 'PASS: native ALT PostgreSQL explicit v2, preservation, replay, constraints, runtime grant, future rejection'

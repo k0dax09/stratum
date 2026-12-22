@@ -103,6 +103,8 @@ pub(in crate::api) use credentials::{
 };
 mod dispatch;
 pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
+mod rollout;
+pub(in crate::api) use rollout::{create_rollout, get_rollout, stop_rollout};
 mod tasks;
 pub(in crate::api) use tasks::{claim_task, report_task};
 
@@ -217,6 +219,8 @@ mod tests {
         credentials::tests::verify(&mut db).await;
         admin::tests::verify(&mut db).await;
         catalog::tests::verify(&mut db).await;
+        // Upgrade only after every v1 test finishes.
+        rollout::tests::verify(&mut db).await;
         drop(db);
         io.await.unwrap().unwrap();
         println!("PASS: production PostgreSQL v1 read + task storage on the private PostgreSQL 18 socket");

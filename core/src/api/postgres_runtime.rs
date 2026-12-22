@@ -18,12 +18,19 @@ impl App {
                 .transaction()
                 .await
                 .map_err(|_| "PostgreSQL startup validation failed")?;
-            tx.batch_execute("SET TRANSACTION READ ONLY; SET LOCAL stratum.schema_target TO '1';")
+            tx.batch_execute("SET TRANSACTION READ ONLY; SET LOCAL stratum.schema_target TO '2';")
                 .await
                 .map_err(|_| "PostgreSQL startup validation failed")?;
             tx.batch_execute(include_str!("../../deploy/postgres/schema-check.sql"))
                 .await
                 .map_err(|_| "PostgreSQL schema v1 is missing or incompatible")?;
+            tx.batch_execute(include_str!(
+                "../../deploy/postgres/rollout-schema-check.sql"
+            ))
+            .await
+            .map_err(|_| {
+                "PostgreSQL schema v1 is missing or incompatible; rollout schema invalid"
+            })?;
             if pg::credential_reserved(&tx, &fingerprint(admin_token))
                 .await
                 .map_err(|_| "PostgreSQL admin reservation check failed")?
