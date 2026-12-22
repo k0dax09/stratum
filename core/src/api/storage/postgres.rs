@@ -102,7 +102,7 @@ pub(in crate::api) use credentials::{
     credential_reserved, enroll, issue_invitation, reissue, revoke, CredentialError,
 };
 mod dispatch;
-pub(in crate::api) use dispatch::{dispatch, DispatchActor, DispatchError};
+pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
 mod tasks;
 pub(in crate::api) use tasks::{claim_task, report_task};
 

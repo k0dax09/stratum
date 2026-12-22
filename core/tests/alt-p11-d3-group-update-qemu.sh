@@ -22,7 +22,7 @@ for role in server "${roles[@]}";do
   debugfs -w -R "write $repo/core/tests/alt-p11-d3-group-update-case.sh /opt/fleet-case" "$file";debugfs -w -R "write $work/poweroff /opt/fleet-poweroff" "$file"
   for path in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "set_inode_field $path mode 0100755" "$file";done
   debugfs -w -R "write $corebin /opt/d3-update-core" "$file"
-  if [[ $role == server ]];then debugfs -w -R "write $repo/core/rollout.py /opt/d3-update-rollout.py" "$file";for name in test pilot;do debugfs -w -R "write $work/$name.key /opt/group-$name.key" "$file";done;continue;fi
+  if [[ $role == server ]];then debugfs -w -R "write $repo/core/bin/stratumctl /opt/d3-cancel-ctl" "$file";debugfs -w -R "write $repo/core/rollout.py /opt/d3-update-rollout.py" "$file";for name in test pilot;do debugfs -w -R "write $work/$name.key /opt/group-$name.key" "$file";done;continue;fi
   [[ $role != control ]]||continue
   debugfs -w -R "write $work/$role.key /opt/group-agent.key" "$file"
   for pair in "$helper:/opt/d3-updated-helper" "$pkg:/opt/d3-update-rpm" "$fixture/public.asc:/opt/d3-update-public" "$work/fingerprint:/opt/d3-update-fingerprint";do debugfs -w -R "write ${pair%:*} ${pair##*:}" "$file";done
@@ -52,5 +52,5 @@ done
 failed=0;for pid in "${pids[@]}";do wait "$pid"||failed=1;done;pids=();[[ $failed == 0 ]]
 for role in server "${roles[@]}";do grep -aFq 'D3_GROUP_UPDATE_EXIT=0' "$role.serial.log";grep -aFq 'Power down' "$role.serial.log";done
 for role in test pilot;do grep -aFq "PASS: separate $role guest updated" "$role.serial.log";sha256sum -c "$role.sha256";done
-grep -aFq 'PASS: atomic group update verified each distinct snapshot receipt' server.serial.log;grep -aFq 'PASS: update control guest unchanged' control.serial.log
+grep -aFq 'PASS: offline group cancelled atomically' server.serial.log;grep -aFq 'PASS: cancellation of an issued batch refused' server.serial.log;grep -aFq 'PASS: atomic group update verified each distinct snapshot receipt' server.serial.log;grep -aFq 'PASS: update control guest unchanged' control.serial.log
 echo "PASS: four-guest group exact update, swapped receipts denied, immutable snapshots: $work"

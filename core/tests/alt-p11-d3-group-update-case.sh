@@ -12,7 +12,7 @@ if [[ ! -d /sys/module/e1000 ]];then "$fixture/insmod" "$fixture/e1000.ko";fi
 ip link set lo up
 if [[ $role == server ]];then
   ip addr add 192.168.231.1/32 dev lo
-  for i in 0 1 2;do mac=$(printf '52:54:00:44:00:%02x' "$((i+1))");iface=$(for p in /sys/class/net/*;do [[ $(cat "$p/address") == "$mac" ]]&&basename "$p"||:;done);[[ -n $iface ]];ip link set "$iface" up;ip addr add "192.168.$((240+i)).1/30" dev "$iface";done
+  # Keep point-to-point links down until the offline batch is cancelled and persisted.
 else
   idx=;for i in 0 1 2;do [[ ${roles[i]} == "$role" ]]&&idx=$i||:;done;[[ -n $idx ]]
   iface=$(ls /sys/class/net|grep -Fxv lo);[[ $(wc -l <<<"$iface") == 1 ]];ip link set "$iface" up;ip addr add "192.168.$((240+idx)).2/30" dev "$iface";ip route add 192.168.231.1/32 via "192.168.$((240+idx)).1" dev "$iface"
@@ -20,6 +20,7 @@ fi
 [[ -z $(ip route show default) ]]
 export STRATUM_CORE_URL=https://stratum-fleet.test:8092 STRATUM_CORE_CA_CERT=/etc/stratum/ca.pem
 install -m 0755 /opt/d3-update-core /usr/local/bin/stratum-core
+if [[ $role == server ]];then install -m 0755 /opt/d3-cancel-ctl /usr/local/bin/stratumctl;fi
 if [[ $role == server ]];then
   started=$(date +%s);systemctl start stratum-server
   admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env);export STRATUM_TOKEN="$admin" STRATUM_CORE_TOKEN="$admin"
@@ -32,12 +33,27 @@ if [[ $role == server ]];then
     jq -R --arg id "multi-$name" '{id:$id,group:"multi-update",token:.}' "/opt/group-$name.key" > "$tmp/register.json"
     api /v1/devices -H 'Content-Type: application/json' --data-binary @"$tmp/register.json" >/dev/null
   done
-  ready=0;for _ in {1..160};do
-    if api '/v1/devices?group=multi-update' | jq -e --argjson t "$started" 'length==2 and all(.[];.last_seen_at >= $t)' >/dev/null && api '/v1/devices?group=fleet-control' | jq -e --argjson t "$started" 'length==1 and .[0].last_seen_at >= $t' >/dev/null;then ready=1;break;fi;sleep .5
-  done;[[ $ready == 1 ]]
   test_sid=$(jq -er '."multi-test"' /opt/d3-snapshot-ids.json)
   pilot_sid=$(jq -er '."multi-pilot"' /opt/d3-snapshot-ids.json)
   [[ $test_sid != "$pilot_sid" ]]
+  jq -nc --arg a "$test_sid" --arg b "$pilot_sid" '{group:"multi-update",expected_devices:["multi-test","multi-pilot"],action:{type:"package_update_group_exact",update:{name:"stratum-rollout-fixture",from_version:"1.0-alt1",version:"2.0-alt1",targets:[{device_id:"multi-test",snapshot_id:$a},{device_id:"multi-pilot",snapshot_id:$b}]}}}' > "$tmp/cancel.json"
+  receipt=$(api /v1/tasks -H 'Content-Type: application/json' -H 'Idempotency-Key: d3-cancel' --data-binary @"$tmp/cancel.json")
+  cancelled_batch=$(jq -er '.batch_id' <<<"$receipt")
+  # Both stock agents are physically disconnected; neither can receive this batch.
+  api '/v1/devices?group=multi-update' | jq -e 'length==2 and all(.[];.last_seen_at==null)' >/dev/null
+  stratumctl batch-cancel multi-update "$cancelled_batch" | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
+  systemctl restart stratum-server
+  ready=0;for _ in {1..100};do if api /v1/groups >/dev/null 2>&1;then ready=1;break;fi;sleep .5;done;[[ $ready == 1 ]]
+  stratumctl batch-cancel multi-update "$cancelled_batch" | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
+  api /v1/tasks -H 'Content-Type: application/json' -H 'Idempotency-Key: d3-cancel' --data-binary @"$tmp/cancel.json" | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
+  api '/v1/tasks?group=multi-update' | jq -e --argjson b "$cancelled_batch" '[.[]|select(.batch_id==$b)]|length==2 and all(.[];.status=="failed" and .attempt==0 and .detail=="cancelled before first claim")' >/dev/null
+  api '/v1/events?group=multi-update' | jq -e --arg b "$cancelled_batch" '[.[]|select(.event=="batch.cancelled" and .object==$b)]|length==1' >/dev/null
+  echo 'PASS: offline group cancelled atomically; persisted across server restart and replay'
+  for i in 0 1 2;do mac=$(printf '52:54:00:44:00:%02x' "$((i+1))");iface=$(for p in /sys/class/net/*;do [[ $(cat "$p/address") == "$mac" ]]&&basename "$p"||:;done);[[ -n $iface ]];ip link set "$iface" up;ip addr add "192.168.$((240+i)).1/30" dev "$iface";done
+  ready=0;for _ in {1..160};do
+    if api '/v1/devices?group=multi-update' | jq -e --argjson t "$started" 'length==2 and all(.[];.last_seen_at >= $t)' >/dev/null && api '/v1/devices?group=fleet-control' | jq -e --argjson t "$started" 'length==1 and .[0].last_seen_at >= $t' >/dev/null;then ready=1;break;fi;sleep .5
+  done;[[ $ready == 1 ]]
+
   jq -nc --arg a "$pilot_sid" --arg b "$test_sid" '{group:"multi-update",expected_devices:["multi-test","multi-pilot"],action:{type:"package_update_group_exact",update:{name:"stratum-rollout-fixture",from_version:"1.0-alt1",version:"2.0-alt1",targets:[{device_id:"multi-test",snapshot_id:$a},{device_id:"multi-pilot",snapshot_id:$b}]}}}' > "$tmp/swapped.json"
   receipt=$(api /v1/tasks -H 'Content-Type: application/json' -H 'Idempotency-Key: d3-swapped' --data-binary @"$tmp/swapped.json")
   bad_batch=$(jq -er '.batch_id' <<<"$receipt")
@@ -49,7 +65,12 @@ if [[ $role == server ]];then
   old=0;for _ in {1..160};do
     if api '/v1/tasks?group=multi-update'|jq -e '[.[]|select(.action.type=="package_list_check")]|length==2 and all(.[];.status=="applied" and (.detail|fromjson|.[0].version=="1.0-alt1"))' >/dev/null 2>&1;then old=1;break;fi;sleep .5
   done;[[ $old == 1 ]]
-  echo 'PASS: both RPMs remained at 1.0 after wrong receipts'
+  echo 'PASS: both RPMs remained at 1.0 after cancelled and wrong receipts'
+  # No operation can revoke a task that has already been issued (including completed tasks).
+  late=$(printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -X POST -o "$tmp/late.json" -w '%{http_code}' "$STRATUM_CORE_URL/v1/batches/$bad_batch/cancel?group=multi-update")
+  [[ $late == 409 ]]
+  echo 'PASS: cancellation of an issued batch refused'
+
   jq -nc --slurpfile snapshots /opt/d3-snapshot-ids.json '{versions:{"stratum-rollout-fixture":"2.0-alt1"},from_versions:{"stratum-rollout-fixture":"1.0-alt1"},snapshots:{test:$snapshots[0],pilot:"dddddddddddddddddddddddddddddddd",production:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},test:{group:"multi-update",devices:["multi-test","multi-pilot"]},pilot:{group:"fleet-pilot",devices:["vm-pilot"]},production:{group:"fleet-production",devices:["vm-production"]}}' > "$tmp/plan.json"
   rollout(){ python3 /opt/d3-update-rollout.py --state "$tmp/state.json" "$@"; }
   rollout init "$tmp/plan.json" --server "$STRATUM_CORE_URL" --ca-cert "$STRATUM_CORE_CA_CERT" --update
@@ -63,7 +84,7 @@ if [[ $role == server ]];then
   done;cat "$tmp/check.log";[[ $verified == 1 ]]
   good_batch=$(jq -er '.stages.test.receipt.batch_id' "$tmp/state.json")
   api '/v1/tasks?group=multi-update'|jq -e --argjson b "$good_batch" --arg t "$test_sid" --arg p "$pilot_sid" '[.[]|select(.batch_id==$b)]|length==2 and all(.[];.action.type=="package_update_exact" and .status=="applied" and .attempt==1 and (.detail|fromjson|.[0].version=="2.0-alt1")) and any(.[];.device=="multi-test" and .action.update.snapshot_id==$t) and any(.[];.device=="multi-pilot" and .action.update.snapshot_id==$p)' >/dev/null
-  api '/v1/tasks?group=multi-update'|jq -e '[.[]|select(.action.type=="package_update_exact")]|length==4' >/dev/null
+  api '/v1/tasks?group=multi-update'|jq -e '[.[]|select(.action.type=="package_update_exact")]|length==6' >/dev/null
   for next in pilot production;do api "/v1/tasks?group=fleet-$next"|jq -e 'all(.[];.action.type!="package_update_exact")' >/dev/null;done
   api '/v1/tasks?group=fleet-control'|jq -e 'length==0' >/dev/null
   echo 'PASS: atomic group update verified each distinct snapshot receipt; duplicate dispatch idempotent; later groups and control untouched'

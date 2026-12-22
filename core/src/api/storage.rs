@@ -174,6 +174,48 @@ pub(super) struct DispatchResult {
     pub(super) task_ids: Vec<i64>,
 }
 
+// V1 terminal states remain wire-compatible. Attempt zero is reserved for
+// server cancellation: an agent report always has a positive attempt.
+pub(super) const CANCELLED_DETAIL: &str = "cancelled before first claim";
+pub(super) const CANCEL_CONFLICT: &str = "batch has already issued tasks; cannot cancel atomically";
+
+pub(super) struct CancelTask {
+    pub(super) id: i64,
+    pub(super) status: String,
+    pub(super) attempt: i64,
+    pub(super) lease_until: Option<i64>,
+    pub(super) detail: Option<String>,
+}
+
+pub(super) enum CancelState {
+    Ready,
+    AlreadyCancelled,
+    Conflict,
+}
+
+pub(super) fn cancel_state(tasks: &[CancelTask]) -> CancelState {
+    if tasks.is_empty() {
+        return CancelState::Conflict;
+    }
+    if tasks.iter().all(|task| {
+        task.status == "queued"
+            && task.attempt == 0
+            && task.lease_until.is_none()
+            && task.detail.is_none()
+    }) {
+        CancelState::Ready
+    } else if tasks.iter().all(|task| {
+        task.status == "failed"
+            && task.attempt == 0
+            && task.lease_until.is_none()
+            && task.detail.as_deref() == Some(CANCELLED_DETAIL)
+    }) {
+        CancelState::AlreadyCancelled
+    } else {
+        CancelState::Conflict
+    }
+}
+
 impl DispatchRequest {
     pub(super) fn new(mut input: DispatchInput) -> std::result::Result<Self, super::ApiError> {
         if !super::valid_id(&input.group) || !input.action.validate() {

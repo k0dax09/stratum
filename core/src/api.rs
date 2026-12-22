@@ -178,6 +178,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(register_operator))
         .route("/v1/tasks", get(tasks).post(dispatch))
+        .route("/v1/batches/{id}/cancel", post(cancel_batch))
         .route("/v1/events", get(events))
         .route("/v1/agent/enroll", post(enrollment::enroll))
         .route("/v1/agent/claim", post(claim))
@@ -654,6 +655,76 @@ async fn dispatch(
     };
     tx.commit()?;
     Ok((status, Json(storage::DispatchResult { batch_id, task_ids })))
+}
+
+async fn cancel_batch(
+    actor: Actor,
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Query(scope): Query<GroupQuery>,
+) -> Result<Json<storage::DispatchResult>, ApiError> {
+    actor.operator_group(&scope.group, true)?;
+    if id <= 0 || !valid_id(&scope.group) {
+        return Err(ApiError::bad("invalid batch or group identifier"));
+    }
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        return Ok(Json(
+            storage::postgres::cancel_batch(&mut db, actor.pg_writer()?, &scope.group, id).await?,
+        ));
+    }
+    let mut db = app.db()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx
+        .query_row(
+            "SELECT id FROM batches WHERE id=?1 AND group_id=?2",
+            params![id, scope.group],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_none()
+    {
+        return Err(ApiError::missing());
+    }
+    let rows = {
+        let mut query = tx.prepare(
+            "SELECT id,status,attempt,lease_until,detail FROM tasks WHERE batch_id=?1 ORDER BY id",
+        )?;
+        let rows = query.query_map([id], |row| {
+            Ok(storage::CancelTask {
+                id: row.get(0)?,
+                status: row.get(1)?,
+                attempt: row.get(2)?,
+                lease_until: row.get(3)?,
+                detail: row.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    match storage::cancel_state(&rows) {
+        storage::CancelState::Ready => {
+            tx.execute(
+                "UPDATE tasks SET status='failed', detail=?1 WHERE batch_id=?2",
+                params![storage::CANCELLED_DETAIL, id],
+            )?;
+            event(
+                &tx,
+                &scope.group,
+                &actor,
+                "batch.cancelled",
+                &id.to_string(),
+                None,
+            )?;
+        }
+        storage::CancelState::AlreadyCancelled => {}
+        storage::CancelState::Conflict => return Err(ApiError::conflict(storage::CANCEL_CONFLICT)),
+    }
+    let task_ids = rows.into_iter().map(|row| row.id).collect();
+    tx.commit()?;
+    Ok(Json(storage::DispatchResult {
+        batch_id: id,
+        task_ids,
+    }))
 }
 
 #[derive(Deserialize)]
