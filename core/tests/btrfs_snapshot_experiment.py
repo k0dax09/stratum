@@ -25,7 +25,7 @@ def fd(path):
 
 
 def vol_args(name, source=0, flags=0):
-    assert name in ("@", "nested", "before", "restored")
+    assert name in ("@", "nested", "before", "restored", "@home", "root-before", "restored-root")
     buf = bytearray(4096)
     struct.pack_into("=qQQ", buf, 0, source, 0, flags)
     data = name.encode("ascii")
