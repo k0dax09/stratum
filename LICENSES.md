@@ -4,7 +4,7 @@ Stratum is a multi-license repository. Unless explicitly stated otherwise, first
 
 | Component | License |
 | --- | --- |
-| Server, agent, CLI, built-in modules, administration panel, deployment/test tooling and other first-party software outside the SDK | [AGPL-3.0-only](LICENSE) |
+| Server, agent, CLI, built-in modules, deployment/test tooling and other first-party software outside the SDK | [AGPL-3.0-only](LICENSE) |
 | External module SDKs (Rust, Python, Go), protocol definitions and conformance vectors, authoring/packaging helpers, optional script helpers and SDK examples under `sdk/` | [Apache-2.0](sdk/LICENSE) |
 | Machine-readable API specification under `docs/public/api/` | [Apache-2.0](docs/public/api/LICENSE) |
 | Original documentation prose under `docs/`, the top-level README files, and `core/README.md` | [CC BY-SA 4.0](docs/LICENSE) |
