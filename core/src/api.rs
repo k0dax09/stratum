@@ -39,9 +39,9 @@ mod task_routes;
 use auth::{bearer_token, fingerprint, Actor};
 use error::{registration_error, ApiError};
 use registry::{require_group, GroupQuery};
+use task_routes::dispatch;
 #[cfg(test)]
 use task_routes::{claim, report};
-use task_routes::{dispatch, dispatch_locked};
 
 #[derive(Clone, Copy)]
 pub struct SecureTransport;
