@@ -29,14 +29,14 @@ def _reject_constant(_):
     raise ProtocolError("non-JSON numeric constant")
 
 
-def _read(stream: BinaryIO):
+def _read(stream: BinaryIO, limit=MESSAGE_LIMIT):
     chunks = bytearray()
-    while len(chunks) <= MESSAGE_LIMIT:
-        chunk = stream.read(MESSAGE_LIMIT + 1 - len(chunks))
+    while len(chunks) <= limit:
+        chunk = stream.read(limit + 1 - len(chunks))
         if not chunk:
             break
         chunks.extend(chunk)
-    if len(chunks) > MESSAGE_LIMIT:
+    if len(chunks) > limit:
         raise ProtocolError("module input exceeds size limit")
     try:
         return json.loads(chunks.decode("utf-8"), object_pairs_hook=_pairs,
@@ -187,3 +187,78 @@ def read_os_release(stream: BinaryIO) -> OsRelease:
 
 def write_os_release(stream: BinaryIO, observation: OsRelease):
     _write(stream, {"id": observation.id, "version_id": observation.version_id})
+
+
+READ_REPORT_SCHEMA = "read_report"
+READ_REPORT_REQUEST_LIMIT = 4096
+_REPORT_NAME = re.compile(r"[A-Za-z0-9._-]{1,32}")
+_REPORT_OS = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+def _bounded_text(s, limit):
+    if not isinstance(s, str) or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in s):
+        return False
+    try:
+        return 1 <= len(s.encode("utf-8")) <= limit
+    except UnicodeError:
+        return False
+
+def _integer(n, minimum, maximum):
+    return type(n) is int and minimum <= n <= maximum
+
+def _report_header(obj, expected_id):
+    Ping(expected_id)
+    if obj.get("id") != expected_id or type(obj.get("protocol")) is not int or obj["protocol"] != 1 or obj.get("schema") != READ_REPORT_SCHEMA:
+        raise ProtocolError("unexpected report header")
+
+def read_report_request(stream: BinaryIO, expected_id: str):
+    obj = _read(stream, READ_REPORT_REQUEST_LIMIT)
+    _keys(obj, "id", "protocol", "schema", "inventory", "os_release", "packages")
+    _report_header(obj, expected_id)
+    inventory, os_release, packages = obj["inventory"], obj["os_release"], obj["packages"]
+    if not isinstance(packages, list) or len(packages) > 4 or (inventory is None and os_release is None and not packages):
+        raise ProtocolError("empty or excessive report observations")
+    if inventory is not None:
+        _keys(inventory, "architecture", "logical_cpus", "ram_bytes", "root_total_bytes", "root_available_bytes")
+        if (not _matches(_REPORT_NAME, inventory["architecture"]) or not _integer(inventory["logical_cpus"], 1, 4096)
+                or not _integer(inventory["ram_bytes"], 1, 2**64-1) or not _integer(inventory["root_total_bytes"], 1, 2**64-1)
+                or not _integer(inventory["root_available_bytes"], 0, inventory["root_total_bytes"])):
+            raise ProtocolError("invalid inventory observation")
+    if os_release is not None:
+        _keys(os_release, "id", "version_id")
+        if not _matches(_REPORT_OS, os_release["id"]) or (os_release["version_id"] is not None and not _matches(_VERSION, os_release["version_id"])):
+            raise ProtocolError("invalid OS observation")
+    names = set()
+    for package in packages:
+        _keys(package, "name", "state", "version")
+        if not _matches(_PACKAGE, package["name"]) or package["name"] in names:
+            raise ProtocolError("invalid or repeated package name")
+        Observation(package["state"], package["version"])
+        names.add(package["name"])
+    return obj
+
+def _validate_report_response(obj, expected_id):
+    _keys(obj, "id", "protocol", "schema", "status", "summary", "metrics", "labels")
+    _report_header(obj, expected_id)
+    if obj["status"] not in ("ok", "warning", "critical") or not _bounded_text(obj["summary"], 128):
+        raise ProtocolError("invalid report status or summary")
+    metrics, labels = obj["metrics"], obj["labels"]
+    if not isinstance(metrics, list) or len(metrics) > 8 or not isinstance(labels, list) or len(labels) > 4:
+        raise ProtocolError("too many report fields")
+    names = set()
+    for item in metrics + labels:
+        _keys(item, "name", "value")
+        if not _matches(_REPORT_NAME, item["name"]) or item["name"] in names:
+            raise ProtocolError("invalid or repeated report field")
+        names.add(item["name"])
+    if any(not _integer(m["value"], -(2**63), 2**63-1) for m in metrics) or any(not _bounded_text(l["value"], 64) for l in labels):
+        raise ProtocolError("invalid report metric or label")
+    return obj
+
+def read_report_response(stream: BinaryIO, expected_id: str):
+    return _validate_report_response(_read(stream), expected_id)
+
+def write_report(stream: BinaryIO, request, status: str, summary: str, metrics=(), labels=()):
+    obj = dict(id=request["id"], protocol=1, schema=READ_REPORT_SCHEMA, status=status,
+               summary=summary, metrics=list(metrics), labels=list(labels))
+    _validate_report_response(obj, request["id"])
+    _write(stream, obj)
