@@ -1,4 +1,5 @@
 //! Independent script catalog: source artifacts, not installed modules.
+use crate::publisher_trust::TrustStore;
 use crate::{
     module_bundle::{self, MAX_SCRIPT},
     module_catalog::{real_directory, safe_read},
@@ -15,20 +16,20 @@ struct Entry {
     executable: PathBuf,
 }
 pub(crate) struct Catalog {
-    publisher: String,
-    key: [u8; 32],
+    trust: TrustStore,
     entries: BTreeMap<(String, String), Entry>,
 }
 impl Catalog {
+    #[cfg(test)]
     pub(crate) fn open(
         root: &Path,
         publisher: String,
         key: [u8; 32],
     ) -> Result<Self, &'static str> {
+        Self::open_with_trust(root, TrustStore::single(publisher, key)?)
+    }
+    pub(crate) fn open_with_trust(root: &Path, trust: TrustStore) -> Result<Self, &'static str> {
         real_directory(root)?;
-        if !module_bundle::valid_id(&publisher) || key == [0; 32] {
-            return Err("invalid catalog publisher configuration");
-        }
         let mut entries = BTreeMap::new();
         let mut directories = 0;
         for id_entry in fs::read_dir(root).map_err(|_| "catalog unavailable")? {
@@ -61,6 +62,7 @@ impl Catalog {
                 }
                 let executable = directory.join("script");
                 let bytes = safe_read(&executable, MAX_SCRIPT)?;
+                let (publisher, key) = trust.select(&id, Some(&signed.script.publisher))?;
                 script_release::verify(&signed, &publisher, &key, &bytes)?;
                 if entries
                     .insert((id.clone(), version), Entry { signed, executable })
@@ -70,11 +72,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(Self {
-            publisher,
-            key,
-            entries,
-        })
+        Ok(Self { trust, entries })
     }
     pub(crate) fn list(&self) -> Vec<ScriptRelease> {
         self.entries
@@ -102,7 +100,61 @@ impl Catalog {
                 .ok_or("invalid catalog directory")?,
         )?;
         let artifact = safe_read(&entry.executable, MAX_SCRIPT)?;
-        script_release::verify(signed, &self.publisher, &self.key, &artifact)?;
+        let (publisher, key) = self
+            .trust
+            .select(&signed.script.id, Some(&signed.script.publisher))?;
+        script_release::verify(signed, &publisher, &key, &artifact)?;
         Ok(artifact)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    fn valid_signature_from_other_script_publisher_does_not_transfer_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let a = Ed25519KeyPair::from_seed_unchecked(&[31; 32]).unwrap();
+        let b = Ed25519KeyPair::from_seed_unchecked(&[32; 32]).unwrap();
+        let hex = |data: &[u8]| data.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let policy = serde_json::json!({"publishers":[{"id":"first","public_key":hex(a.public_key().as_ref()),"ids":["probe"]},{"id":"second","public_key":hex(b.public_key().as_ref()),"ids":["assess"]}]});
+        let trust = TrustStore::parse(&serde_json::to_vec(&policy).unwrap()).unwrap();
+        let bytes = b"fixture\n";
+        let meta = |id: &str, publisher: &str, engine: &str| ScriptRelease {
+            id: id.into(),
+            version: "1.0.0".into(),
+            engine: engine.into(),
+            schema: "ping".into(),
+            publisher: publisher.into(),
+            author: "Lab".into(),
+            license: "AGPL-3.0-only".into(),
+            permissions: vec![],
+            size: bytes.len() as u64,
+            sha256: hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()),
+        };
+        let sign = |script: ScriptRelease, key: &Ed25519KeyPair| SignedScript {
+            signature: hex(key.sign(&script_release::signing_bytes(&script)).as_ref()),
+            script,
+        };
+        let one = sign(meta("probe", "first", "bash"), &a);
+        let two = sign(meta("assess", "second", "lua54"), &b);
+        for s in [&one, &two] {
+            let dir = root.join(&s.script.id).join(&s.script.version);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("script.json"), serde_json::to_vec(s).unwrap()).unwrap();
+            fs::write(dir.join("script"), bytes).unwrap();
+        }
+        let catalog = Catalog::open_with_trust(root, trust.clone()).unwrap();
+        assert_eq!(catalog.list().len(), 2);
+        assert_eq!(catalog.artifact(&two).unwrap(), bytes);
+        let impostor = sign(meta("assess", "first", "lua54"), &a);
+        fs::write(
+            root.join("assess/1.0.0/script.json"),
+            serde_json::to_vec(&impostor).unwrap(),
+        )
+        .unwrap();
+        assert!(Catalog::open_with_trust(root, trust).is_err());
     }
 }

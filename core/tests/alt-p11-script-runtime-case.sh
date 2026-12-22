@@ -18,6 +18,12 @@ export STRATUM_MODULE_RUNTIME_ROOT=/opt/stratum/runtimes STRATUM_LOCAL_SCRIPT_DI
 export STRATUM_SCRIPT_SCRATCH_DIR=/var/lib/stratum-agent/script-scratch STRATUM_SCRIPT_PUBLISHER=stratum-lab
 export STRATUM_SCRIPT_PUBLISHER_KEY=$(cat /opt/script-publisher)
 export STRATUM_CORE_SCRIPT_RUN_GRANT=script.run STRATUM_CORE_SCRIPT_RUN_ALLOWLIST=probe SECRET_FIXTURE=host-only
+# Simulate an interrupted previous script run. The agent may remove only this
+# precisely named private stale directory before acquiring new work.
+stale="$STRATUM_SCRIPT_SCRATCH_DIR/run-11111111111111111111111111111111"
+install -d -m0700 -o stratum-agent -g stratum-agent "$stale"
+printf '%s\n' abandoned > "$stale/script";chown stratum-agent:stratum-agent "$stale/script"
+
 # A real guest-local HTTPS-independent loopback service is reachable from the guest,
 # but not from the isolated network namespace. The lab credential is disposable.
 install -d -m0700 -o stratum-agent -g stratum-agent /var/lib/stratum-agent/loopback-test

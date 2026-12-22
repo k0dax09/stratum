@@ -13,8 +13,18 @@ openssl genpkey -algorithm ED25519 -out "$work/issuer.pem"
 for row in 'bash:probe:ping:probe.sh' 'lua54:assess:package_assess:package-assess.lua';do
   IFS=: read -r engine id schema source <<<"$row"
   python3 "$repo/core/module-sdk/build_script.py" --language "$engine" --source "$repo/core/module-sdk/examples/scripts/$source" --output "$work/$id.script"
-  python3 "$repo/core/module-sdk/pack_script.py" --id "$id" --version 1.0.0 --engine "$engine" --schema "$schema" --publisher stratum-lab --author Laboratory --license AGPL-3.0-only --artifact "$work/$id.script" --key "$work/issuer.pem" --output "$work/catalog" |python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])' > "$work/publisher"
+  issuer="$work/issuer.pem";issuer_name=stratum-lab
+  if [[ ${STRATUM_ALT_MULTI_PUBLISHER:-0} == 1 ]];then issuer="$work/$id.pem";issuer_name="stratum-$id";openssl genpkey -algorithm ED25519 -out "$issuer";fi
+  python3 "$repo/core/module-sdk/pack_script.py" --id "$id" --version 1.0.0 --engine "$engine" --schema "$schema" --publisher "$issuer_name" --author Laboratory --license AGPL-3.0-only --artifact "$work/$id.script" --key "$issuer" --output "$work/catalog" |python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])' > "$work/$id.publisher"
+  if [[ $issuer != "$work/issuer.pem" ]];then rm "$issuer";fi
 done
+cp "$work/probe.publisher" "$work/publisher"
+if [[ ${STRATUM_ALT_MULTI_PUBLISHER:-0} == 1 ]];then
+  python3 - "$work" <<'POLICY'
+import json,pathlib,sys
+w=pathlib.Path(sys.argv[1]);(w/"script-publishers.json").write_text(json.dumps({"publishers":[{"id":"stratum-"+id,"public_key":(w/(id+".publisher")).read_text().strip(),"ids":[id]} for id in ["probe","assess"]]}))
+POLICY
+fi
 rm "$work/issuer.pem"
 tar -C "$work/catalog" -cf "$work/catalog.tar" probe assess
 tar -C "$runtimes" -cf "$work/runtimes.tar" bash lua54
@@ -33,6 +43,7 @@ for role in server test control;do
   debugfs -w -R "write $corebin /opt/module-core" "$file"
   debugfs -w -R "write $repo/core/bin/stratumctl /opt/module-ctl" "$file"
   debugfs -w -R "write $work/publisher /opt/module-publisher" "$file"
+  if [[ -f $work/script-publishers.json ]];then debugfs -w -R "write $work/script-publishers.json /opt/script-publishers.json" "$file";debugfs -w -R "set_inode_field /opt/script-publishers.json mode 0100644" "$file";fi
   if [[ $role == server ]];then
     debugfs -w -R "write $work/catalog.tar /opt/script-catalog.tar" "$file"
     for name in test control;do debugfs -w -R "write $work/$name.key /opt/module-$name.key" "$file";done
