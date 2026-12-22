@@ -5,7 +5,6 @@ mod api;
 mod contract;
 mod enrollment;
 mod exact_helper;
-mod external_module;
 mod host;
 mod inventory;
 #[cfg(feature = "postgres-storage")]
@@ -13,19 +12,26 @@ mod migration;
 #[cfg(feature = "postgres-storage")]
 #[path = "migration/command.rs"]
 mod migration_command;
-mod module_bundle;
-mod module_capabilities;
-mod module_catalog;
-mod module_runtime;
 #[cfg(feature = "postgres-storage")]
 mod postgres_local;
-mod publisher_trust;
 mod recovery_proof;
-mod script_catalog;
-mod script_contract;
-mod script_release;
 mod snapshot_preflight;
 mod transport;
+
+mod modules;
+mod runtime;
+mod scripts;
+
+// Keep the existing domain names at the crate seam while responsibilities live together.
+pub(crate) use modules::{
+    bundle as module_bundle, capabilities as module_capabilities, catalog as module_catalog,
+};
+pub(crate) use runtime::{
+    external as external_module, profiles as module_runtime, publisher_trust,
+};
+pub(crate) use scripts::{
+    catalog as script_catalog, contract as script_contract, release as script_release,
+};
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf};
 

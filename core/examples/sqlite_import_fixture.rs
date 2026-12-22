@@ -1,6 +1,6 @@
 //! Synthetic migration smoke helper; never opens a user-supplied database.
 #[allow(dead_code)]
-#[path = "../src/script_contract.rs"]
+#[path = "../src/scripts/contract.rs"]
 mod script_contract;
 use ring::{
     digest,
@@ -17,7 +17,7 @@ mod contract;
 #[allow(dead_code)]
 mod migration;
 #[allow(dead_code)]
-#[path = "../src/module_bundle.rs"]
+#[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;
 
 fn token() -> Result<String, Box<dyn Error>> {
