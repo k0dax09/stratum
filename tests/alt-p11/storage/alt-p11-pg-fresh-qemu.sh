@@ -4,25 +4,32 @@ set -euo pipefail
 umask 077
 repo=$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/../../.." && pwd -P)
 target="$repo/core/target"
-store=$(realpath -e -- "${STRATUM_ALT_PODMAN_STORE:?project-local offline Podman store}")
 kernel=$(realpath -e -- "${STRATUM_ALT_QEMU_KERNEL:?existing packaged ALT p11 kernel}")
 early=$(realpath -e -- "${STRATUM_ALT_QEMU_EARLY:?matching tested ALT disk early.gz}")
 archive=$(realpath -e -- "${STRATUM_ALT_INSTALL_ARCHIVE:?native ALT fresh reinstall archive}")
 (( EUID != 0 ))
-for path in "$store" "$kernel" "$early" "$archive"; do [[ $path == "$target/"* ]]; done
-[[ -d $store && -f $kernel && -f $early && -f $archive ]]
-export TMPDIR="$store/tmp" XDG_RUNTIME_DIR="$store/xdg" XDG_CONFIG_HOME="$store/cfg"
-pod() { podman --root "$store/root" --runroot "$store/run" --storage-driver=vfs "$@"; }
+for path in "$kernel" "$early" "$archive"; do [[ $path == "$target/"* ]]; done
+[[ -f $kernel && -f $early && -f $archive ]]
 work=$(mktemp -d "$target/alt-p11-pg-fresh.XXXXXX")
 printf 'Fresh install VM evidence directory: %s\n' "$work"
 root="$work/root"
 mkdir "$root"
-id=$(pod create --pull=never --network=none localhost/stratum-d1-pg-p11 /bin/bash)
-cleanup() { if [[ -n ${id:-} ]]; then pod rm "$id" >/dev/null; fi; }
-trap cleanup EXIT
-pod export "$id" | tar --no-same-owner -xpf - -C "$root"
-pod rm "$id" >/dev/null
-id=
+if [[ -n ${STRATUM_ALT_ROOTFS:-} ]]; then
+  rootfs=$(realpath -e -- "$STRATUM_ALT_ROOTFS")
+  [[ $rootfs == "$target/"* && -f $rootfs ]]
+  tar --no-same-owner -xpf "$rootfs" -C "$root"
+else
+  store=$(realpath -e -- "${STRATUM_ALT_PODMAN_STORE:?project-local offline Podman store}")
+  [[ $store == "$target/"* && -d $store ]]
+  export TMPDIR="$store/tmp" XDG_RUNTIME_DIR="$store/xdg" XDG_CONFIG_HOME="$store/cfg"
+  pod() { podman --root "$store/root" --runroot "$store/run" --storage-driver=vfs "$@"; }
+  id=$(pod create --pull=never --network=none localhost/stratum-d1-pg-p11 /bin/bash)
+  cleanup() { if [[ -n ${id:-} ]]; then pod rm "$id" >/dev/null; fi; }
+  trap cleanup EXIT
+  pod export "$id" | tar --no-same-owner -xpf - -C "$root"
+  pod rm "$id" >/dev/null
+  id=
+fi
 grep -Eq '^ALT_BRANCH_ID="?p11"?$' "$root/etc/os-release"
 for bin in initdb pg_ctl pg_dump pg_restore psql openssl curl jq; do [[ -x "$root/usr/bin/$bin" ]]; done
 mkdir -p "$root"/{opt,tmp,run} "$root/etc/systemd/system/multi-user.target.wants"

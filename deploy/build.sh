@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-deploy=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-core=$(dirname -- "$deploy")
+deploy=$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")" && pwd -P)
+repo=$(dirname -- "$deploy")
+core="$repo/core"
 target="${CARGO_TARGET_DIR:-$core/target}"
 if (( $# > 1 )) || [[ $# == 1 && $1 != --offline ]]; then
   printf 'Usage: %s [--offline]\n' "$0" >&2
@@ -19,10 +20,10 @@ out="$target/dist"
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/$archive" "$out"
-install -m 0755 "$target/release/stratum-core" "$deploy/install.sh" "$core/bin/stratumctl" "$stage/$archive/"
+install -m 0755 "$target/release/stratum-core" "$deploy/install.sh" "$repo/cli/stratumctl" "$stage/$archive/"
 install -m 0644 "$deploy"/*.service "$deploy"/*.env.example "$deploy/rollout-schema-sqlite.sql" "$deploy/rollout-stage-schema-sqlite.sql" "$deploy/rollout-probe-schema-sqlite.sql" "$deploy/recovery-schema-sqlite.sql" "$core/README.md" "$stage/$archive/"
 install -m 0644 "$core/../LICENSE" "$stage/$archive/LICENSE"
-install -m 0644 "$core/module-sdk/LICENSE" "$stage/$archive/LICENSE-SDK-APACHE-2.0"
+install -m 0644 "$repo/sdk/LICENSE" "$stage/$archive/LICENSE-SDK-APACHE-2.0"
 install -m 0644 "$core/../docs/LICENSE" "$stage/$archive/LICENSE-DOCS-CC-BY-SA-4.0"
 install -m 0644 "$core/../LICENSES.md" "$stage/$archive/LICENSES.md"
 install -d "$stage/$archive/postgres"

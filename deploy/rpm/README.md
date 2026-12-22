@@ -12,8 +12,8 @@ systemd. Установщик RPM размещает бинарники в `/usr
 выполняются от обычного пользователя из корня рабочей копии на ALT p11 x86_64.
 
 ```sh
-bash core/deploy/build.sh --offline
-bash core/deploy/rpm/build.sh core/target/dist/stratum-linux-x86_64.tar.gz alt1
+bash deploy/build.sh --offline
+bash deploy/rpm/build.sh core/target/dist/stratum-linux-x86_64.tar.gz alt1
 ```
 
 Для `--offline` зависимости Rust должны быть в кеше Cargo. Альтернативно
@@ -27,7 +27,7 @@ bash core/deploy/rpm/build.sh core/target/dist/stratum-linux-x86_64.tar.gz alt1
 при сборке.
 
 ```sh
-bash core/deploy/rpm/repo.sh core/target/stratum-repo "$rpm_alt1" "$rpm_alt2"
+bash deploy/rpm/repo.sh core/target/stratum-repo "$rpm_alt1" "$rpm_alt2"
 ```
 
 Перенесите каталог целиком на тестовую ALT p11 машину, например в
@@ -63,7 +63,7 @@ sudo systemctl enable --now stratum-server
 Для агента выполните `sudo /usr/sbin/stratum-prepare agent`, настройте
 HTTPS и зарегистрируйте устройство через `/usr/bin/stratum-core agent-enroll`
 перед запуском службы. Инструкции по регистрации и настройке есть в
-[руководстве установки](../../../docs/guide/installation.md).
+[руководстве установки](../../docs/guide/installation.md).
 При переходе с архива проверьте `systemctl cat stratum-server`
 или `systemctl cat stratum-agent`. Ранее установленный unit из
 `/etc/systemd/system` имеет приоритет над unit из RPM.
@@ -112,7 +112,7 @@ bash tests/alt-p11/packaging/alt-p11-stratum-rpm-qemu.sh
 1. `bash tests/alt-p11/packaging/alt-p11-offline-plan-qemu.sh` — в минимальном госте APT
    печатает URI, размер и хеш нужных пакетов из сохранённого официального
    снимка индексов. Убедитесь в `STRATUM_OFFLINE_PLAN_EXIT=0`.
-2. `python3 core/deploy/rpm/offline-fetch.py PATH_TO_SERIAL_LOG core/target/alt-p11-offline-deps`
+2. `python3 deploy/rpm/offline-fetch.py PATH_TO_SERIAL_LOG core/target/alt-p11-offline-deps`
    — загрузка только официальных URI p11 через HTTPS, проверка размера и хеша.
    Для использованного базового образа — 14 RPM, 33 676 541 байт.
    Unit-тесты: `python3 core/tests/offline_fetch_test.py`.

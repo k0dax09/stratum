@@ -32,8 +32,8 @@ CARGO_HOME="$d/.cache/cargo" TMPDIR="$d/.cache/tmp" \
 export TMPDIR="$p/tmp" XDG_RUNTIME_DIR="$p/xdg" XDG_CONFIG_HOME="$p/cfg"
 pod() { podman --root "$p/root" --runroot "$p/run" --storage-driver=vfs "$@"; }
 opts=(--rm --pull=never --network=none --userns=keep-id --user "$(id -u):$(id -g)" --cap-drop=all --security-opt=no-new-privileges)
-pod run "${opts[@]}" -v "$PWD/core:/src:ro" -v "$d/.cache:/build:rw" \
-  -w /src/tests/postgres-experiment -e CARGO_HOME=/build/cargo \
+pod run "${opts[@]}" -v "$PWD:/src:ro" -v "$d/.cache:/build:rw" \
+  -w /src/core/tests/postgres-experiment -e CARGO_HOME=/build/cargo \
   -e CARGO_TARGET_DIR=/build/native -e HOME=/build -e TMPDIR=/build/tmp \
   localhost/stratum-a2-build cargo test --locked --offline --no-run
 # Use the exact executable name just printed by Cargo:
@@ -75,7 +75,7 @@ work=$(mktemp -d "$d/.cache/pg-http.XXXXXX")
 pod run "${opts[@]}" \
   -v "$d/run-alt.sh:/opt/run-alt.sh:ro" \
   -v "$d/http-smoke.sh:/opt/http-smoke.sh:ro" \
-  -v "$PWD/core/deploy/postgres/0001_server.sql:/opt/schema.sql:ro" \
+  -v "$PWD/deploy/postgres/0001_server.sql:/opt/schema.sql:ro" \
   -v "$d/.cache/native/debug/postgres-http-fixture:/opt/http-fixture:ro" \
   -v "$agent:/opt/agent:ro" -v "$work:/work:rw" \
   localhost/stratum-d1-pg-p11 \
@@ -141,4 +141,4 @@ lease behavior are outside the comparison. Neither server binds outside
 loopback; no RPM packages are installed. The normal runtime still uses SQLite.
 
 For the ordinary core binary (not this fixture's HTTPS server), the
-`--core-parity` run is documented in `core/deploy/postgres/README.md`.
+`--core-parity` run is documented in `deploy/postgres/README.md`.
