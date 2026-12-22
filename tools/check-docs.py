@@ -26,10 +26,24 @@ def verify(readmes, contract, reference):
         raise ValueError(f"Action reference mismatch: missing={sorted(types-set(table))}, extra={sorted(set(table)-types)}")
     return len(types)
 
+def verify_component_links(root):
+    """Moved component guides must resolve from their canonical file location."""
+    for directory in ("sdk", "modules", "deploy", "tests"):
+        for page in (root / directory).rglob("*.md"):
+            if any(part in {"target", "node_modules", ".git"} for part in page.relative_to(root).parts):
+                continue
+            for link in re.findall(r"\]\(([^ )]+)\)", page.read_text()):
+                if link.startswith(("http://", "https://", "mailto:", "#", "/")):
+                    continue
+                path = link.split("#", 1)[0]
+                if path and not (page.parent / path).exists():
+                    raise ValueError(f"{page.relative_to(root)}: missing relative link {path}")
+
 def main():
     readmes = {name: (ROOT / name).read_text() for name in ("README.md", "README.ru.md")}
     count = verify(readmes, (ROOT / "core/src/contract.rs").read_text(),
                    (ROOT / "docs/api/index.md").read_text())
+    verify_component_links(ROOT)
     print(f"PASS: {count} current action types, matching bilingual README commands and local links")
 
 if __name__ == "__main__":

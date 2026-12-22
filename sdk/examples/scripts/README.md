@@ -8,7 +8,7 @@
 
 ## Офлайн-подготовка сценария
 
-Из каталога `core/module-sdk`:
+Из каталога `sdk`:
 
 ```sh
 python3 build_script.py --language bash --source examples/scripts/probe.sh --output probe-bash

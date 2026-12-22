@@ -7,7 +7,7 @@
 На машине оператора в уже настроенном стенде:
 
 ```bash
-ctl=core/bin/stratumctl
+ctl=cli/stratumctl
 "$ctl" devices classroom
 "$ctl" inventory classroom defense-inventory-01
 "$ctl" packages-set classroom bash coreutils

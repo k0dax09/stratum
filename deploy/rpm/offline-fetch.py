@@ -98,7 +98,7 @@ def main():
     ap.add_argument('plan', type=pathlib.Path)
     ap.add_argument('output', type=pathlib.Path)
     a = ap.parse_args()
-    target = (pathlib.Path(__file__).resolve().parents[2] / 'target').resolve()
+    target = (pathlib.Path(__file__).resolve().parents[2] / 'core' / 'target').resolve()
     path = a.output.resolve()
     if target not in path.parents:
         ap.error('output must be a subdirectory of core/target')

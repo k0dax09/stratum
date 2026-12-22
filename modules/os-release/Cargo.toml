@@ -6,4 +6,4 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-stratum-module-sdk = { path = "../../module-sdk" }
+stratum-module-sdk = { path = "../../sdk" }
