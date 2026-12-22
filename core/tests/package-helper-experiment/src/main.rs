@@ -1,7 +1,7 @@
 //! Executable experiment: only usable in a marked, no-NIC ALT p11 test VM.
 //! Never installed by Stratum packaging and intentionally not a general package updater.
-use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, net::UnixStream}}, path::Path, process::{Command, Output, Stdio}, time::Duration};
-use stratum_package_helper_experiment::{authorize, check_peer_uid, parse_policy, parse_request, MAX_FRAME};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, net::UnixStream}}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use stratum_package_helper_experiment::{authorize, authorize_update, check_peer_uid, parse_policy, parse_request, parse_update_permit, parse_update_request, update_current, Approved, UpdateDecision, MAX_FRAME};
 const ROOT: &str = "/var/lib/stratum-package-helper-experiment";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -59,26 +59,7 @@ fn installed(name: &str) -> Result<Option<String>> {
     if fields.next().is_some() || v.contains('\n') {return Err("rpm_query");}
     Ok(Some(v.into()))
 }
-fn handle(sock: &mut UnixStream) -> Result<String> {
-    check_peer_uid(peer_uid(sock)?, expected_uid()?)?;
-    let mut frame=Vec::new();
-    (&mut *sock).take((MAX_FRAME+1) as u64).read_to_end(&mut frame).map_err(|_| "invalid_frame")?;
-    let request=parse_request(&frame)?;
-    // This is the guest-only proof fixture, not a general installer.
-    if request.name!="stratum-rollout-fixture" { return Err("not_approved"); }
-    let root=Path::new(ROOT);
-    safe_dir(root)?;
-    safe_dir(&root.join("trust"))?;
-    safe_dir(&root.join("verify"))?;
-    let mut raw=Vec::new();
-    safe_file(&root.join("policy.tsv"))?.take(8193).read_to_end(&mut raw).map_err(|_| "invalid_policy")?;
-    let policy=parse_policy(&raw)?;
-    let approved=authorize(&policy,&request)?;
-    let lock_path=root.join("lock");
-    let lock=OpenOptions::new().write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&lock_path).map_err(|_| "lock_failed")?;
-    let m=lock.metadata().map_err(|_| "lock_failed")?;
-    if !m.is_file() || m.uid()!=0 || m.mode()&0o022!=0 || m.nlink()!=1 { return Err("lock_failed"); }
-    if unsafe {libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)}!=0 { return Err("busy"); }
+fn verified_artifact(root:&Path, approved:&Approved, name:&str, version:&str)->Result<PathBuf>{
     let artifact=root.join(&approved.artifact);
     let _artifact_file=safe_file(&artifact)?;
     let path=artifact.to_str().ok_or("unsafe_file")?;
@@ -94,14 +75,60 @@ fn handle(sock: &mut UnixStream) -> Result<String> {
     let verified=success("10s","/usr/bin/rpm",&["--dbpath",verify.to_str().unwrap(),"-Kv","--",path])?;
     if !verified.to_ascii_lowercase().lines().any(|line|line.contains("rsa/") && line.contains(&format!("key id {id}: ok"))) {return Err("signature_denied");}
     let metadata=success("10s","/usr/bin/rpm",&["-qp","--queryformat","%{NAME}\\t%{EVR}\\t%{ARCH}\\n","--",path])?;
-    if metadata.trim_end()!=format!("{}\t{}\tnoarch",request.name,request.version) {return Err("package_mismatch");}
+    if metadata.trim_end()!=format!("{}\t{}\tnoarch",name,version) {return Err("package_mismatch");}
     if !success("10s","/usr/bin/rpm",&["-qp","--scripts","--",path])?.trim().is_empty() {return Err("scripts_denied");}
-    if let Some(v)=installed(&request.name)? { return if v==request.version {Ok(v)} else {Err("upgrade_denied")}; }
-    // No upgrades, removals, --force, --nodeps, shell, or client-supplied paths.
-    success("90s","/usr/bin/rpm",&["-i","--",path])?;
-    if installed(&request.name)?.as_deref()!=Some(request.version.as_str()) {return Err("install_not_confirmed");}
-    Ok(request.version)
+    Ok(artifact)
 }
+fn handle(sock: &mut UnixStream) -> Result<String> {
+    check_peer_uid(peer_uid(sock)?, expected_uid()?)?;
+    let mut frame=Vec::new();
+    (&mut *sock).take((MAX_FRAME+1) as u64).read_to_end(&mut frame).map_err(|_| "invalid_frame")?;
+    let root=Path::new(ROOT);
+    safe_dir(root)?;
+    safe_dir(&root.join("trust"))?;
+    safe_dir(&root.join("verify"))?;
+    let lock_path=root.join("lock");
+    let lock=OpenOptions::new().write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&lock_path).map_err(|_| "lock_failed")?;
+    let m=lock.metadata().map_err(|_| "lock_failed")?;
+    if !m.is_file() || m.uid()!=0 || m.mode()&0o022!=0 || m.nlink()!=1 { return Err("lock_failed"); }
+    if unsafe {libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB)}!=0 { return Err("busy"); }
+    if frame.starts_with(b"update-exact\t") {
+        let request=parse_update_request(&frame)?;
+        if request.name!="stratum-rollout-fixture" {return Err("not_approved");}
+        let mut raw=Vec::new();
+        safe_file(&root.join("update.tsv"))?.take(8193).read_to_end(&mut raw).map_err(|_|"invalid_policy")?;
+        let permit=parse_update_permit(&raw)?;
+        let mut receipt=Vec::new();
+        let file=safe_file(&root.join("snapshot.tsv")).map_err(|_|"snapshot_required")?;
+        file.take(513).read_to_end(&mut receipt).map_err(|_|"snapshot_required")?;
+        let approved=authorize_update(&permit,&request,Some(&receipt))?;
+        let artifact=verified_artifact(root,approved,&request.name,&request.to)?;
+        let path=artifact.to_str().ok_or("unsafe_file")?;
+        match update_current(&request,installed(&request.name)?.as_deref())? {
+            UpdateDecision::Already=>Ok(request.to),
+            UpdateDecision::Apply=>{
+                // The exact local signed artifact is the only target; no downgrade, force, removing dependencies or arbitrary arguments.
+                success("90s","/usr/bin/rpm",&["-U","--",path])?;
+                if installed(&request.name)?.as_deref()!=Some(request.to.as_str()) {return Err("update_not_confirmed");}
+                Ok(request.to)
+            }
+        }
+    } else {
+        let request=parse_request(&frame)?;
+        if request.name!="stratum-rollout-fixture" { return Err("not_approved"); }
+        let mut raw=Vec::new();
+        safe_file(&root.join("policy.tsv"))?.take(8193).read_to_end(&mut raw).map_err(|_| "invalid_policy")?;
+        let policy=parse_policy(&raw)?;
+        let approved=authorize(&policy,&request)?;
+        let artifact=verified_artifact(root,approved,&request.name,&request.version)?;
+        let path=artifact.to_str().ok_or("unsafe_file")?;
+        if let Some(v)=installed(&request.name)? { return if v==request.version {Ok(v)} else {Err("upgrade_denied")}; }
+        success("90s","/usr/bin/rpm",&["-i","--",path])?;
+        if installed(&request.name)?.as_deref()!=Some(request.version.as_str()) {return Err("install_not_confirmed");}
+        Ok(request.version)
+    }
+}
+
 fn main() {
     if let Err(code)=ensure_fixture() {eprintln!("package-helper experiment: {code}");std::process::exit(1);}
     // systemd Accept=yes, StandardInput=socket: one authenticated local connection.
