@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApi, ApiError, packageFact, taskLabel, validPackage, validToken } from '../src/api.ts';
+import { createApi, ApiError, packageFact, assessmentFact, taskLabel, validPackage, validToken } from '../src/api.ts';
 
 const token = 'a'.repeat(64);
 test('admin reads stay same-origin, encoded, no storage or cookies', async () => {
@@ -46,4 +46,14 @@ test("exact and legacy install actions are visibly distinct", () => {
   assert.equal(taskLabel("package_list_install_exact"), "Установка точной версии");
   assert.equal(taskLabel("package_list_install"), "Установка пакетов");
   assert.equal(taskLabel("package_update_exact"), "Обновление точной версии");
+});
+
+test("group assessment shows exact read-only verdict, not generic success", () => {
+  assert.equal(taskLabel("package_assess"), "Сверка точной версии");
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"5.2-alt1","verdict":"match"}'), "Совпадает · ожидается 5.2-alt1");
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"5.2-alt1","verdict":"mismatch"}'), "Не совпадает · ожидается 5.2-alt1");
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"5.2-alt1","verdict":"missing"}'), "Не установлен · ожидается 5.2-alt1");
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"5.2-alt1","verdict":"query_error"}'), "Ошибка RPM · ожидается 5.2-alt1");
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"<script>","verdict":"match"}'), null);
+  assert.equal(assessmentFact('{"package":"bash","desired_version":"5.2-alt1","verdict":"unknown"}'), null);
 });

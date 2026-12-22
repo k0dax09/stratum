@@ -111,6 +111,27 @@ fn inventory_or_package_action(action: &Action) -> Result<(Outcome, String), &'s
             package_detail(package, alt_packages::package_check)
                 .map(|detail| (Outcome::Applied, detail))
         }
+        Action::PackageAssess {
+            package,
+            desired_version,
+        } => {
+            // This typed action selects one fixed, locally trusted read-only
+            // module; the server cannot pass an executable or arbitrary ID.
+            let verdict =
+                external_module::package_assess("package-assess", package, desired_version)?;
+            let outcome = if verdict == stratum_module_sdk::package_assess::Verdict::QueryError {
+                Outcome::Failed
+            } else {
+                Outcome::Applied
+            };
+            let detail = serde_json::json!({
+                "package":package,
+                "desired_version":desired_version,
+                "verdict":verdict
+            })
+            .to_string();
+            Ok((outcome, detail))
+        }
         Action::PackageListCheck { packages } => {
             if std::env::var("STRATUM_CORE_PACKAGE_GRANT").as_deref() != Ok("package.read") {
                 return Err("package.read is not granted");

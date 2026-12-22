@@ -1214,3 +1214,68 @@ async fn update_dispatch_requires_one_explicit_snapshot_target() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rows, json!([]));
 }
+
+#[tokio::test]
+async fn package_assessment_dispatch_is_typed_and_group_scoped() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let body = json!({"group":"class-a","expected_devices":["pc-a"],"action":{"type":"package_assess","package":"bash","desired_version":"5.2.15-alt1"}});
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            VIEWER,
+            body.clone(),
+            Some("viewer-assess")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut off_group = body.clone();
+    off_group["group"] = json!("class-b");
+    off_group["expected_devices"] = json!(["pc-b"]);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OPERATOR,
+            off_group,
+            Some("forbidden-assess")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut bad = body.clone();
+    bad["action"]["desired_version"] = json!("version /tmp");
+    assert_eq!(
+        request(&app, "POST", "/v1/tasks", OPERATOR, bad, Some("bad-assess"))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, receipt) = request(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OPERATOR,
+        body.clone(),
+        Some("assessment"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, assignment) =
+        request(&app, "POST", "/v1/agent/claim", DEVICE_A, Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assignment["id"], receipt["task_ids"][0]);
+    assert_eq!(assignment["action"], body["action"]);
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_B, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
