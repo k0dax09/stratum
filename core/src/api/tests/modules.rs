@@ -66,6 +66,84 @@ async fn signed_module_catalog_install_and_artifact_routes_are_scoped_and_lease_
     let (status, list) = request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list, json!({"items":[release]}));
+    for query in [
+        "q=PACKAGE",
+        "publisher=lab&schema=package_assess&platform=linux-x86_64-static",
+        "id=package-assess&version=1.0.0",
+        "q=AGPL",
+    ] {
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/v1/modules?{query}"),
+                ADMIN,
+                Value::Null,
+                None
+            )
+            .await,
+            (StatusCode::OK, json!({"items":[release]})),
+            "{query}"
+        );
+    }
+    for query in [
+        "q=does-not-exist",
+        "publisher=other",
+        "schema=ping",
+        "capability=package.read",
+        "q=PACKAGE&publisher=other",
+    ] {
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/v1/modules?{query}"),
+                ADMIN,
+                Value::Null,
+                None
+            )
+            .await,
+            (StatusCode::OK, json!({"items":[]})),
+            "{query}"
+        );
+    }
+    for query in [
+        "q=",
+        "q=%00",
+        "q=package&q=second",
+        "schema=unrecognized",
+        "unknown=thing",
+        "platform=linux-x86_64-bash",
+    ] {
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/v1/modules?{query}"),
+                ADMIN,
+                Value::Null,
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules?q=package",
+            VIEWER,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
     let input = json!({"id":"package-assess","version":"1.0.0","sha256":signed.release.sha256,
         "group":"class-a","expected_devices":["pc-a"]});
     assert_eq!(
@@ -549,6 +627,30 @@ async fn read_report_requires_declared_capabilities_and_new_claim_header() {
         .unwrap(),
     ));
     fixture(&app).await;
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules?capability=inventory.read&platform=linux-x86_64-python3",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await,
+        (StatusCode::OK, json!({"items":[release]}))
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules?capability=os_release.read",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await,
+        (StatusCode::OK, json!({"items":[]}))
+    );
     let target = json!({"group":"class-a","id":"health-report","version":"1.0.0","sha256":release.sha256,"expected_devices":["pc-a"]});
     for (key, protocol) in [("older", 0), ("newer", 1)] {
         let (_, r) = request(
@@ -927,6 +1029,18 @@ async fn global_catalog_import_requires_admin_opt_in_and_preconfigured_trust() {
     ));
     assert_eq!(
         request(&app, "GET", "/v1/modules", ADMIN, Value::Null, None).await,
+        (StatusCode::OK, json!({"items":[]}))
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/modules?q=probe&publisher=lab",
+            ADMIN,
+            Value::Null,
+            None
+        )
+        .await,
         (StatusCode::OK, json!({"items":[]}))
     );
     let (revoked_status, revoked) =

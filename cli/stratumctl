@@ -12,6 +12,8 @@ Stratum. Управление группами компьютеров
   script-results ГРУППА BATCH_ID   Результаты запуска сценария (JSON)
   script-check ID ВЕРСИЯ           Проверить подписанный локальный сценарий
   modules                          Общий каталог подписанных модулей (admin, JSON)
+  module-search [--query TEXT] [--id ID] [--version VERSION] [--publisher ID]
+                [--schema SCHEMA] [--platform PLATFORM] [--capability PERMISSION]  Поиск (admin, JSON)
   module-import КАТАЛОГ            Подключить подписанный релиз к каталогу (admin, HTTPS)
   module-admissions                Квитанции приёма подписанных релизов (admin, JSON)
   module-revoked                   Отозванные релизы общего каталога (admin, JSON)
@@ -98,6 +100,41 @@ group=${2:-}
 case "$action" in
   module-results|script-results)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
+    ;;
+  module-search)
+    [[ $# -ge 3 && $# -le 15 ]] && (( $# % 2 == 1 )) || fail 'укажите хотя бы один поисковый фильтр с аргументом'
+    declare -A search_seen=()
+    search_query=''
+    search_args=("${@:2}")
+    for (( i=0; i<${#search_args[@]}; i+=2 )); do
+      name=${search_args[i]}
+      value=${search_args[i+1]}
+      case "$name" in
+        --query)
+          [[ -n $value && ${#value} -le 128 && $value != [[:space:]]* && $value != *[[:space:]] && ! $value =~ [[:cntrl:]] ]] || fail 'неверная строка поиска'
+          name=q;;
+        --id|--publisher)
+          [[ $value =~ $id_pattern ]] || fail 'неверный ID модуля или издателя'
+          name=${name#--};;
+        --version)
+          [[ $value =~ $module_version_pattern && $value != *..* ]] || fail 'неверная версия'
+          name=version;;
+        --schema)
+          [[ $value == ping || $value == package_assess || $value == read_report ]] || fail 'неизвестная схема модуля'
+          name=schema;;
+        --platform)
+          [[ $value == linux-x86_64-static || $value == linux-x86_64-python3 ]] || fail 'неизвестная платформа модуля'
+          name=platform;;
+        --capability)
+          [[ $value == inventory.read || $value == os_release.read || $value == package.read ]] || fail 'неизвестное право модуля'
+          name=capability;;
+        *) fail 'неизвестный поисковый фильтр';;
+      esac
+      [[ -z ${search_seen[$name]+x} ]] || fail 'поисковый фильтр повторён'
+      search_seen[$name]=1
+      encoded=$(jq -nr --arg value "$value" '$value | @uri')
+      search_query+="${search_query:+&}$name=$encoded"
+    done
     ;;
   module-trust-status)
     [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите группу'
@@ -319,6 +356,9 @@ case "$action" in
     ;;
   modules)
     request "$url/v1/modules" | jq -ae .
+    ;;
+  module-search)
+    request "$url/v1/modules?$search_query" | jq -ae .
     ;;
   module-import)
     import_module "$group" | jq -ae .
