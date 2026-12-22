@@ -355,6 +355,13 @@ pub(super) fn claim_task(
         return Ok(None);
     }
 
+    // An expired issued task on a stopped rollout is uncertain, not retriable.
+    // Retain it at the front of this device queue until explicit recovery.
+    if previous_attempt > 0 && tx.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0))? == 3
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM rollout_stages s JOIN rollout_plans p ON p.id=s.rollout_id JOIN tasks t ON t.batch_id=s.batch_id WHERE t.id=?1 AND p.phase='stopped')",[id],|r|r.get::<_,bool>(0))? {
+        tx.commit()?;
+        return Ok(None);
+    }
     let action: Action = serde_json::from_str(&payload)?;
     let action = action
         .for_device(agent.device)

@@ -25,6 +25,16 @@ if psql -qc "UPDATE rollout_plans SET phase='stopped' WHERE id='example'" >"$wor
 [[ $(psql -Atc 'SELECT phase FROM rollout_plans') == open ]]
 psql -qc "UPDATE rollout_plans SET phase='stopped',reason='test',stopped_at=1 WHERE id='example'"
 [[ $(psql -Atc "SELECT phase||':'||reason FROM rollout_plans") == stopped:test ]]
+if [[ ${2:-} == --stage ]];then
+  psql -qf "$here/rollout-stage-schema-apply.sql"
+  psql -qf "$here/rollout-stage-schema-apply.sql"
+  [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 3 && $(psql -Atc 'SELECT id FROM rollout_plans') == example ]]
+  psql -qc "INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','stage','old','{}'); INSERT INTO rollout_stages(rollout_id,stage,batch_id) SELECT 'example','test',id FROM batches WHERE request_key='stage';"
+  if psql -qc "INSERT INTO rollout_stages(rollout_id,stage,batch_id) SELECT 'example','pilot',id FROM batches WHERE request_key='stage';" >"$work/bad.log" 2>&1;then exit 1;fi
+  [[ $(psql -Atc 'SELECT count(*) FROM rollout_stages') == 1 ]]
+  echo 'PASS: explicit PG18 v3 stage linkage, v2 data preserved'
+  exit 0
+fi
 psql -qc 'INSERT INTO stratum_schema_migrations VALUES (3)'
 if psql -qf "$here/rollout-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
 [[ $(psql -Atc "SELECT count(*) FROM rollout_plans") == 1 ]]

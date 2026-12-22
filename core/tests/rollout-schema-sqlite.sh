@@ -16,6 +16,17 @@ if sql "UPDATE rollout_plans SET phase='stopped' WHERE id='example'" >"$work/bad
 [[ $(sql "SELECT phase FROM rollout_plans WHERE id='example'") == open ]]
 sql "UPDATE rollout_plans SET phase='stopped',reason='test',stopped_at=unixepoch() WHERE id='example';"
 [[ $(sql "SELECT phase||':'||reason FROM rollout_plans") == stopped:test ]]
+if [[ ${1:-} == --stage ]];then
+  sql < "$core/deploy/rollout-stage-schema-sqlite.sql"
+  sql < "$core/deploy/rollout-stage-schema-sqlite.sql"
+  [[ $(sql 'PRAGMA user_version') == 3 && $(sql 'SELECT id FROM rollout_plans') == example ]]
+  sql "INSERT INTO batches(id,actor,request_key,group_id,action) VALUES (10,'admin','stage','old','{}');"
+  sql "INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES ('example','test',10);"
+  if sql "INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES ('example','pilot',10);" >"$work/bad.log" 2>&1;then exit 1;fi
+  [[ $(sql 'SELECT count(*) FROM rollout_stages') == 1 ]]
+  echo 'PASS: explicit SQLite v3 stage linkage, v2 data preserved'
+  exit 0
+fi
 sql 'PRAGMA user_version=3'
 if sql < "$core/deploy/rollout-schema-sqlite.sql" >"$work/bad.log" 2>&1; then exit 1; fi
 [[ $(sql 'PRAGMA user_version') == 3 && $(sql 'SELECT count(*) FROM rollout_plans') == 1 ]]

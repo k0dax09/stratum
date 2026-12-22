@@ -104,7 +104,9 @@ pub(in crate::api) use credentials::{
 mod dispatch;
 pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
 mod rollout;
-pub(in crate::api) use rollout::{create_rollout, get_rollout, stop_rollout};
+pub(in crate::api) use rollout::{
+    create_rollout, get_rollout, get_stage, stop_rollout, submit_stage,
+};
 mod tasks;
 pub(in crate::api) use tasks::{claim_task, report_task};
 

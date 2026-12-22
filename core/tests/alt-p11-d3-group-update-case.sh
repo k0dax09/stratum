@@ -26,6 +26,14 @@ if [[ $role == server ]];then
   admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env);export STRATUM_TOKEN="$admin" STRATUM_CORE_TOKEN="$admin"
   api(){ printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -fsS --max-time 4 -H @- "$STRATUM_CORE_URL$1" "${@:2}"; }
   ready=0;for _ in {1..120};do if api /v1/groups >/dev/null 2>&1;then ready=1;break;fi;sleep .5;done;[[ $ready == 1 ]]
+  if [[ -d /opt/registry-schema ]];then
+    systemctl stop stratum-server
+    for schema in rollout-schema-apply.sql rollout-stage-schema-apply.sql;do
+      runuser -u postgres -- psql -X --host=/run/stratum-pg --port=5432 --username=postgres --dbname=stratum -v ON_ERROR_STOP=1 -qf "/opt/registry-schema/$schema"
+    done
+    systemctl start stratum-server
+    ready=0;for _ in {1..100};do if api /v1/groups >/dev/null 2>&1;then ready=1;break;fi;sleep .5;done;[[ $ready == 1 ]]
+  fi
   stratumctl group-create multi-update >/dev/null
   stratumctl packages-set multi-update stratum-rollout-fixture >/dev/null
   tmp=$(mktemp -d /tmp/stratum-group-update.XXXXXX);trap 'rm -rf -- "$tmp"' EXIT
@@ -71,6 +79,26 @@ if [[ $role == server ]];then
   [[ $late == 409 ]]
   echo 'PASS: cancellation of an issued batch refused'
 
+  if [[ -d /opt/registry-schema ]];then
+    jq -nc --arg a "$test_sid" --arg b "$pilot_sid" '{id:"server-stage",plan:{name:"stratum-rollout-fixture",from_version:"1.0-alt1",version:"2.0-alt1",test:{group:"multi-update",targets:[{device_id:"multi-test",snapshot_id:$a},{device_id:"multi-pilot",snapshot_id:$b}]},pilot:{group:"fleet-pilot",targets:[{device_id:"vm-pilot",snapshot_id:"dddddddddddddddddddddddddddddddd"}]},production:{group:"fleet-production",targets:[{device_id:"vm-production",snapshot_id:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}]}}}' > "$tmp/server-plan.json"
+    api /v1/rollouts -H 'Content-Type: application/json' --data-binary @"$tmp/server-plan.json" | jq -e '.phase=="open"' >/dev/null
+    receipt=$(api /v1/rollouts/server-stage/stages/test/submit -H 'Content-Type: application/json' --data '{"approve":"test"}')
+    api /v1/rollouts/server-stage/stages/test/submit -H 'Content-Type: application/json' --data '{"approve":"test"}' | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
+    good_batch=$(jq -er '.batch_id' <<<"$receipt")
+    verified=0;for _ in {1..160};do
+      if api '/v1/tasks?group=multi-update' | jq -e --argjson b "$good_batch" '[.[]|select(.batch_id==$b)]|length==2 and all(.[];.status=="applied")' >/dev/null;then verified=1;break;fi;sleep .5
+    done;[[ $verified == 1 ]]
+    api /v1/rollouts/server-stage/stop -H 'Content-Type: application/json' --data '{"reason":"end of lab"}' | jq -e '.phase=="stopped"' >/dev/null
+    systemctl restart stratum-server
+    ready=0;for _ in {1..100};do if api /v1/groups >/dev/null 2>&1;then ready=1;break;fi;sleep .5;done;[[ $ready == 1 ]]
+    api /v1/rollouts/server-stage/stages/test | jq -e --argjson receipt "$receipt" '.==$receipt' >/dev/null
+    api /v1/rollouts/server-stage | jq -e '.phase=="stopped" and .reason=="end of lab"' >/dev/null
+    for stage in test pilot production;do
+      late=$(printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -H 'Content-Type: application/json' -d "{\"approve\":\"$stage\"}" -o "$tmp/late.json" -w '%{http_code}' "$STRATUM_CORE_URL/v1/rollouts/server-stage/stages/$stage/submit")
+      [[ $late == 409 ]]
+    done
+    echo 'PASS: server-owned stage receipt and terminal stop persisted'
+  else
   jq -nc --slurpfile snapshots /opt/d3-snapshot-ids.json '{versions:{"stratum-rollout-fixture":"2.0-alt1"},from_versions:{"stratum-rollout-fixture":"1.0-alt1"},snapshots:{test:$snapshots[0],pilot:"dddddddddddddddddddddddddddddddd",production:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},test:{group:"multi-update",devices:["multi-test","multi-pilot"]},pilot:{group:"fleet-pilot",devices:["vm-pilot"]},production:{group:"fleet-production",devices:["vm-production"]}}' > "$tmp/plan.json"
   rollout(){ python3 /opt/d3-update-rollout.py --state "$tmp/state.json" "$@"; }
   rollout init "$tmp/plan.json" --server "$STRATUM_CORE_URL" --ca-cert "$STRATUM_CORE_CA_CERT" --update
@@ -83,6 +111,7 @@ if [[ $role == server ]];then
     if grep -Fq ': failed' "$tmp/check.log";then break;fi;sleep .5
   done;cat "$tmp/check.log";[[ $verified == 1 ]]
   good_batch=$(jq -er '.stages.test.receipt.batch_id' "$tmp/state.json")
+  fi
   api '/v1/tasks?group=multi-update'|jq -e --argjson b "$good_batch" --arg t "$test_sid" --arg p "$pilot_sid" '[.[]|select(.batch_id==$b)]|length==2 and all(.[];.action.type=="package_update_exact" and .status=="applied" and .attempt==1 and (.detail|fromjson|.[0].version=="2.0-alt1")) and any(.[];.device=="multi-test" and .action.update.snapshot_id==$t) and any(.[];.device=="multi-pilot" and .action.update.snapshot_id==$p)' >/dev/null
   api '/v1/tasks?group=multi-update'|jq -e '[.[]|select(.action.type=="package_update_exact")]|length==6' >/dev/null
   for next in pilot production;do api "/v1/tasks?group=fleet-$next"|jq -e 'all(.[];.action.type!="package_update_exact")' >/dev/null;done
