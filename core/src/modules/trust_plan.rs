@@ -9,6 +9,8 @@ pub(crate) struct TrustPlan {
     status: &'static str,
     checked: usize,
     affected: usize,
+    catalog_verification_compatible: bool,
+    unverifiable: usize,
     current_policy_sha256: Option<String>,
     current_file_sha256: Option<String>,
     candidate_policy_sha256: Option<String>,
@@ -23,6 +25,8 @@ struct Impact {
     sha256: String,
     status: &'static str,
     reason: Option<&'static str>,
+    verification_status: &'static str,
+    verification_reason: Option<&'static str>,
     current_revoked: bool,
     signed_sha256: String,
 }
@@ -36,24 +40,38 @@ pub(crate) fn plan(
     let catalog = Catalog::open_with_trust(root, current.clone())?;
     let mut items = Vec::new();
     let mut affected = 0;
+    let mut unverifiable = 0;
     for release in catalog.all_releases() {
         let signed = catalog
             .get_for_verification(&release.id, &release.version)
             .ok_or("verified release missing")?;
         let artifact = catalog.artifact_for_verification(signed)?;
         let current_revoked = current.is_revoked(&release.id);
-        let reason = match candidate.select(&release.id, Some(&release.publisher)) {
-            Err(_) if candidate.is_revoked(&release.id) => Some("candidate_explicitly_revoked"),
-            Err(_) => Some("candidate_publisher_not_trusted"),
-            Ok(_) => match candidate.resolve_module_for_use(signed) {
-                Ok((publisher, key))
-                    if module_bundle::verify_bundle(signed, &publisher, &key, &artifact)
-                        .is_ok() =>
-                {
-                    None
-                }
-                _ => Some("candidate_key_rejects_signature"),
-            },
+        // An explicit revocation blocks active use but is compatible with
+        // retaining a verified historical release. These are different gates.
+        let verification_reason =
+            match candidate.select_for_verification(&release.id, Some(&release.publisher)) {
+                Err(_) => Some("candidate_publisher_not_trusted"),
+                Ok(_) => match candidate.resolve_module_for_verification(signed) {
+                    Ok((publisher, key))
+                        if module_bundle::verify_bundle(signed, &publisher, &key, &artifact)
+                            .is_ok() =>
+                    {
+                        None
+                    }
+                    _ => Some("candidate_key_rejects_signature"),
+                },
+            };
+        let verification_status = if verification_reason.is_some() {
+            unverifiable += 1;
+            "unverifiable"
+        } else {
+            "verified"
+        };
+        let reason = if candidate.is_revoked(&release.id) {
+            Some("candidate_explicitly_revoked")
+        } else {
+            verification_reason
         };
         let status = if reason.is_some() {
             affected += 1;
@@ -68,6 +86,8 @@ pub(crate) fn plan(
             sha256: release.sha256,
             status,
             reason,
+            verification_status,
+            verification_reason,
             current_revoked,
             signed_sha256: module_bundle::signed_fingerprint(signed)?,
         });
@@ -80,6 +100,8 @@ pub(crate) fn plan(
         },
         checked: items.len(),
         affected,
+        catalog_verification_compatible: unverifiable == 0,
+        unverifiable,
         current_policy_sha256: None,
         current_file_sha256: None,
         candidate_policy_sha256: None,
