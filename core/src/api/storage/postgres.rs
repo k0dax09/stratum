@@ -1,6 +1,9 @@
 //! PostgreSQL v1 implementation of server storage.
 //! HTTP authorization, validation and JSON interpretation belong to the API.
-use super::{lease_seconds, DeviceCard, DeviceSummary, ScopedIdentity, TaskAgent, TaskError};
+use super::{
+    lease_seconds, DeviceCard, DeviceSummary, ModuleClaimPolicy, ScopedIdentity, TaskAgent,
+    TaskError, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+};
 use crate::contract::{Action, Assignment, Report};
 use tokio_postgres::{Client, Error, Transaction};
 
@@ -230,6 +233,7 @@ mod tests {
         catalog::tests::verify(&mut db).await;
         // Upgrade only after every v1 test finishes.
         rollout::tests::verify(&mut db).await;
+        tasks::tests::verify_catalog_fence(&mut db).await;
         drop(db);
         io.await.unwrap().unwrap();
         println!("PASS: production PostgreSQL v1 read + task storage on the private PostgreSQL 18 socket");

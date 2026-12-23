@@ -1,0 +1,3 @@
+# These .inc files are Bash helpers sourced by the ALT test scripts.
+tests/alt-p11/support/*.inc linguist-language=Shell
+core/tests/*.inc linguist-language=Shell

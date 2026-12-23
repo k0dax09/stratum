@@ -88,6 +88,29 @@ pub(crate) fn signing_bytes(release: &Release) -> Vec<u8> {
     bytes
 }
 
+/// Exact, domain-separated fingerprint for pinning a previously accepted
+/// signed release. The canonical metadata includes all permissions, schema,
+/// publisher, identity and artifact digest; the raw Ed25519 signature is also
+/// bound. A key rotation never relies on the artifact hash alone.
+pub(crate) fn signed_fingerprint(signed: &SignedRelease) -> Result<String, &'static str> {
+    if !valid_signed_shape(signed) {
+        return Err("invalid signed release shape");
+    }
+    let bytes = signing_bytes(&signed.release);
+    let signature = decode_hex::<64>(&signed.signature).ok_or("invalid module signature")?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(b"STRATUM-MODULE-RETIRED-PIN-V1\0");
+    digest.update(&(bytes.len() as u64).to_be_bytes());
+    digest.update(&bytes);
+    digest.update(&signature);
+    Ok(digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id

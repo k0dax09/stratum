@@ -12,6 +12,11 @@ pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Va
     Ok(Json(json!({"items":catalog.list()})))
 }
 
+pub(super) async fn revoked(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
+    actor.admin()?;
+    Ok(Json(json!({"items": app.module_catalog()?.revoked()})))
+}
+
 pub(super) async fn admissions(
     actor: Actor,
     State(app): State<App>,
