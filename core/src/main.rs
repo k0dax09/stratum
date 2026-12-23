@@ -57,10 +57,30 @@ fn main() -> Result<(), Box<dyn Error>> {
             let result = modules::admission::configured(std::path::Path::new(path), apply)?;
             println!("{}", serde_json::to_string(&result)?);
         }
+        Some("catalog-trust-apply") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [apply,expect,digest,candidate_flag,candidate_digest,reason_flag,reason,path]=args.as_slice() else {return Err("usage: stratum-core catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE".into());};
+            if apply!="--apply" || expect!="--expect" || candidate_flag!="--expect-candidate" || reason_flag!="--reason" {return Err("explicit --apply, --expect, --expect-candidate and --reason required".into());}
+            let digest=digest.to_str().ok_or("invalid revision digest")?;
+            let candidate_digest=candidate_digest.to_str().ok_or("invalid candidate policy digest")?;
+            let reason=reason.to_str().ok_or("invalid policy reason")?;
+            let receipt=modules::trust_apply::configured(std::path::Path::new(path),digest,candidate_digest,reason)?;
+            println!("{}",serde_json::to_string(&receipt)?);
+        }
+        Some("catalog-trust-history") => {
+            if env::args_os().count()!=2 {return Err("catalog-trust-history takes no arguments".into());}
+            println!("{}",serde_json::to_string(&modules::trust_apply::history()?)?);
+        }
         Some("catalog-trust-plan") => {
             let args: Vec<_> = env::args_os().skip(2).collect();
             let [path] = args.as_slice() else { return Err("usage: stratum-core catalog-trust-plan /absolute/root-owned/candidate.json".into()); };
             let result = modules::trust_plan::configured(std::path::Path::new(path))?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Some("agent-trust-plan") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else { return Err("usage: stratum-core agent-trust-plan /absolute/root-owned/candidate.json".into()); };
+            let result = modules::agent_trust_plan::configured(std::path::Path::new(path))?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Some("migrate-sqlite") => {
@@ -134,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|catalog-import [--apply] RELEASE|catalog-trust-plan CANDIDATE|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|catalog-import [--apply] RELEASE|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

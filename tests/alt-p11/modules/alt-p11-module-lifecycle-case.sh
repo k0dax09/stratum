@@ -196,4 +196,26 @@ else
     [[ ! -e /var/lib/stratum-agent/modules/package-assess ]];echo 'PASS: forbidden agent has no installed artifact and RPM database unchanged'
   fi
   systemctl stop stratum-agent
+  if [[ $role == test ]];then
+    # Read-only preflight runs under the real service UID. The candidate is
+    # deliberately separate from the active file; no policy/artefact is changed.
+    candidate=/opt/stratum-agent-policy-candidate.json
+    if [[ -f /opt/module-publishers.json ]];then
+      jq -c '.revoked_module_ids=["package-assess"]' /opt/module-publishers.json >"$candidate"
+      policy_env=(--setenv=STRATUM_MODULE_TRUST_FILE=/opt/module-publishers.json)
+    else
+      jq -nc --arg key "$publisher" '{publishers:[{id:"stratum-lab",public_key:$key,ids:["package-assess","probe","health-report"]}],revoked_module_ids:["package-assess"]}' >"$candidate"
+      policy_env=(--setenv=STRATUM_MODULE_PUBLISHER=stratum-lab "--setenv=STRATUM_MODULE_PUBLISHER_KEY=$publisher")
+    fi
+    chmod 0644 "$candidate"
+    before_digest=$(sha256sum "$actual")
+    systemd-run --quiet --wait --collect --pipe --uid=stratum-agent --gid=stratum-agent \
+      --setenv=STRATUM_MANAGED_MODULE_DIR=/var/lib/stratum-agent/modules "${policy_env[@]}" \
+      /usr/local/bin/stratum-core agent-trust-plan "$candidate" | jq -e \
+      '.store_verification_compatible and .policy_blocked==1 and .unverifiable==0 and
+       any(.items[];.id=="package-assess" and .state=="installed" and .verification_status=="verified" and .policy_use_status=="blocked" and .reason=="candidate_explicitly_revoked")' >/dev/null
+    [[ $(sha256sum "$actual") == "$before_digest" ]]
+    rm -- "$candidate"
+    echo 'PASS: non-root local agent policy plan checks exact managed release and candidate revocation without writes'
+  fi
 fi

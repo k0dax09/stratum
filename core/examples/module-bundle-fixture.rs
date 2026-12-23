@@ -189,6 +189,58 @@ mod tests {
         assert!(crate::module_catalog::Catalog::open_with_trust(root, trust).is_err());
     }
     #[test]
+    fn managed_store_preflight_is_sorted_and_rejects_unverified_or_unexpected_entries() {
+        use module_bundle::{install_bundle, remove_bundle, ManagedState, ReleasePin};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let resolve = |_: &SignedRelease| Ok(("stratum-lab".to_owned(), *public));
+        assert!(module_bundle::inspect_store_with_keys(&root, &resolve)
+            .unwrap()
+            .is_empty());
+        let bytes = elf();
+        let mut first = release(&bytes);
+        first.id = "z-probe".into();
+        let mut second = release(&bytes);
+        second.id = "a-probe".into();
+        let first = sign(first, &key);
+        let second = sign(second, &key);
+        install_bundle(&root, &first, "stratum-lab", public, &bytes).unwrap();
+        install_bundle(&root, &second, "stratum-lab", public, &bytes).unwrap();
+        remove_bundle(
+            &root,
+            &second.release.id,
+            &ReleasePin::from_release(&second.release),
+            "stratum-lab",
+            public,
+        )
+        .unwrap();
+        let receipts = module_bundle::inspect_store_with_keys(&root, &resolve).unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].state, ManagedState::Removed);
+        assert_eq!(receipts[0].release.as_ref(), Some(&second));
+        assert_eq!(receipts[1].state, ManagedState::Installed);
+        assert_eq!(receipts[1].release.as_ref(), Some(&first));
+        let artifact = root.join("z-probe/module");
+        assert_eq!(std::fs::read(&artifact).unwrap(), bytes);
+        symlink(&artifact, root.join("untrusted")).unwrap();
+        assert!(module_bundle::inspect_store_with_keys(&root, &resolve).is_err());
+        std::fs::remove_file(root.join("untrusted")).unwrap();
+        std::fs::create_dir(root.join(".staging-abandoned")).unwrap();
+        assert!(module_bundle::inspect_store_with_keys(&root, &resolve).is_err());
+        std::fs::remove_dir(root.join(".staging-abandoned")).unwrap();
+        std::fs::set_permissions(&artifact, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&artifact, b"corrupt").unwrap();
+        assert!(module_bundle::inspect_store_with_keys(&root, &resolve).is_err());
+        // Still present: inspection never repairs or removes a module.
+        assert_eq!(std::fs::read(&artifact).unwrap(), b"corrupt");
+    }
+
+    #[test]
     fn managed_lifecycle_resolves_each_exact_release_key_during_rotation() {
         use module_bundle::{
             InstallOutcome, ManagedState, ReleasePin, RemoveOutcome, ReplaceOutcome,

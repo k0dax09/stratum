@@ -567,6 +567,56 @@ pub(crate) fn inspect_bundle_with_keys(
     }
     let uid = private_root(root)?;
     let _lock = module_lock(root, uid, false)?;
+    inspect_locked(root, id, resolve, uid)
+}
+
+// One lock covers enumeration and validation of every module, so concurrent
+// install/remove/replace cannot mix snapshots. The agent-owned lock may be
+// initialized in an empty store; no release or tombstone is changed.
+#[allow(dead_code)] // Standalone verification fixture only invokes this in tests.
+pub(crate) fn inspect_store_with_keys(
+    root: &std::path::Path,
+    resolve: &ModuleKeyResolver<'_>,
+) -> Result<Vec<StatusReceipt>, &'static str> {
+    const MAX_MANAGED: usize = 256;
+    let uid = private_root(root)?;
+    let _lock = module_lock(root, uid, false)?;
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(root).map_err(|_| "cannot inspect managed module store")? {
+        let id = entry
+            .map_err(|_| "cannot inspect managed module entry")?
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid managed module entry name")?;
+        if id == ".install.lock" {
+            continue;
+        }
+        if ids.len() >= MAX_MANAGED
+            || !valid_id(&id)
+            || matches!(id.as_str(), "os-release" | "os_release")
+        {
+            return Err("unexpected or excessive managed module store entries");
+        }
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    let mut receipts = Vec::with_capacity(ids.len());
+    for id in ids {
+        let receipt = inspect_locked(root, &id, resolve, uid)?;
+        if receipt.state == ManagedState::Missing {
+            return Err("managed module store changed during inspection");
+        }
+        receipts.push(receipt);
+    }
+    Ok(receipts)
+}
+
+fn inspect_locked(
+    root: &std::path::Path,
+    id: &str,
+    resolve: &ModuleKeyResolver<'_>,
+    uid: u32,
+) -> Result<StatusReceipt, &'static str> {
     let target = root.join(id);
     if matches!(std::fs::symlink_metadata(&target),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
     {

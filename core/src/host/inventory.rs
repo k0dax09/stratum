@@ -81,8 +81,45 @@ fn inventory_summary() -> Result<Value, &'static str> {
     });
     Ok(summary)
 }
+fn observe_policy(
+    file: Option<&std::ffi::OsStr>,
+    publisher: Option<&std::ffi::OsStr>,
+    key: Option<&std::ffi::OsStr>,
+) -> Value {
+    use crate::publisher_trust::{policy_document::PolicyDocument, TrustStore};
+    match (file, publisher, key) {
+        (None, None, None) => json!({"status":"not_configured"}),
+        (Some(file), None, None) => match PolicyDocument::read(std::path::Path::new(file)) {
+            Ok(doc) => {
+                json!({"status":"file","policy_sha256":doc.policy_sha256(),"revision":doc.history().len()})
+            }
+            Err(_) => json!({"status":"unavailable"}),
+        },
+        (None, Some(publisher), Some(key)) => {
+            let valid = publisher
+                .to_str()
+                .zip(key.to_str())
+                .and_then(|(p, k)| crate::module_bundle::decode_hex::<32>(k).map(|k| (p, k)))
+                .is_some_and(|(p, k)| TrustStore::single(p.into(), k).is_ok());
+            if valid {
+                json!({"status":"legacy_single_key"})
+            } else {
+                json!({"status":"unavailable"})
+            }
+        }
+        // Ambiguous configurations must not be treated as file-policy adoption.
+        _ => json!({"status":"unavailable"}),
+    }
+}
+
 pub fn inventory() -> Result<String, &'static str> {
-    extend_hardware(inventory_summary()?, std::path::Path::new("/sys"))
+    let mut summary = inventory_summary()?;
+    summary["module_trust"] = observe_policy(
+        std::env::var_os("STRATUM_MODULE_TRUST_FILE").as_deref(),
+        std::env::var_os("STRATUM_MODULE_PUBLISHER").as_deref(),
+        std::env::var_os("STRATUM_MODULE_PUBLISHER_KEY").as_deref(),
+    );
+    extend_hardware(summary, std::path::Path::new("/sys"))
 }
 pub(crate) fn report_inventory() -> Result<stratum_module_sdk::read_report::Inventory, &'static str>
 {
@@ -149,5 +186,40 @@ fn extend_hardware(mut summary: Value, sys: &std::path::Path) -> Result<String, 
         if !progress {
             return encode(summary);
         }
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn inventory_policy_observation_distinguishes_missing_legacy_and_unavailable() {
+        assert_eq!(
+            observe_policy(None, None, None),
+            json!({"status":"not_configured"})
+        );
+        let key = "ab".repeat(32);
+        assert_eq!(
+            observe_policy(None, Some(OsStr::new("lab")), Some(OsStr::new(&key))),
+            json!({"status":"legacy_single_key"})
+        );
+        assert_eq!(
+            observe_policy(None, Some(OsStr::new("lab")), None),
+            json!({"status":"unavailable"})
+        );
+        assert_eq!(
+            observe_policy(Some(OsStr::new("relative-policy")), None, None),
+            json!({"status":"unavailable"})
+        );
+        assert_eq!(
+            observe_policy(
+                Some(OsStr::new("/nonexistent-policy")),
+                Some(OsStr::new("lab")),
+                Some(OsStr::new(&key))
+            ),
+            json!({"status":"unavailable"})
+        );
     }
 }

@@ -6,25 +6,6 @@ pub(super) const UNAVAILABLE: ApiError = ApiError(
     "module catalog not configured",
 );
 
-pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    actor.admin()?;
-    let catalog = app.module_catalog()?;
-    Ok(Json(json!({"items":catalog.list()})))
-}
-
-pub(super) async fn revoked(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    actor.admin()?;
-    Ok(Json(json!({"items": app.module_catalog()?.revoked()})))
-}
-
-pub(super) async fn admissions(
-    actor: Actor,
-    State(app): State<App>,
-) -> Result<Json<Value>, ApiError> {
-    actor.admin()?;
-    Ok(Json(json!({"items": app.module_catalog()?.admissions()})))
-}
-
 fn pinned_release(
     app: &App,
     id: &str,
