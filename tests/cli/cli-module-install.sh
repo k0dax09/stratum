@@ -20,6 +20,8 @@ while (($#));do case "$1" in
   esac;shift;done
 printf '%s\n' "$url" >>"$REQUESTS"
 case "$url" in
+  'http://127.0.0.1:8092/v1/modules?q=package%20%26%20tools&publisher=lab&schema=package_assess')
+    jq -nc --arg sha "$MODULE_DIGEST" '{items:[{id:"package-assess",version:"1.0.0",sha256:$sha}]}';;
   */v1/modules) jq -nc --arg sha "$MODULE_DIGEST" '{items:[{id:"package-assess",version:"1.0.0",sha256:$sha}]}';;
   */v1/devices\?group=lab) printf '%s' '[{"id":"pc-a"},{"id":"pc-b"}]';;
   */v1/tasks\?group=lab\&batch_id=42) printf '%s' '[{"id":51,"batch_id":42},{"id":52,"batch_id":42}]';;
@@ -40,4 +42,10 @@ for bad in 'module-install lab key ../bad 1.0.0' 'module-install lab key okay ..
   read -ra args <<<"$bad";if cli "${args[@]}" >/dev/null 2>&1;then exit 1;fi
 done
 [[ $(wc -l <"$REQUESTS") == 5 ]]
-printf '%s\n' 'PASS: CLI common module catalog API, exact digest, roster and idempotency'
+cli module-search --query 'package & tools' --publisher lab --schema package_assess | jq -e '.items[0].id=="package-assess"' >/dev/null
+[[ $(wc -l <"$REQUESTS") == 6 ]]
+for bad in 'module-search' 'module-search --publisher' 'module-search --publisher lab --publisher other' 'module-search --schema unknown' 'module-search --group lab'; do
+  read -ra args <<<"$bad";if cli "${args[@]}" >/dev/null 2>&1;then exit 1;fi
+done
+[[ $(wc -l <"$REQUESTS") == 6 ]]
+printf '%s\n' 'PASS: CLI common module catalog API, signed metadata search, exact digest, roster and idempotency'

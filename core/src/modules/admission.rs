@@ -135,7 +135,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> Result<(), &'static str> {
     }
 }
 
-fn lock_catalog(root: &Path) -> Result<File, &'static str> {
+pub(crate) fn lock_catalog(root: &Path) -> Result<File, &'static str> {
     module_catalog::real_directory(root)?;
     let file = File::open(root).map_err(|_| "cannot open catalog directory for admission lock")?;
     // SAFETY: file is a live directory descriptor; flock's scope is this
@@ -263,6 +263,7 @@ pub(crate) fn admit_signed(
 }
 
 pub(crate) fn configured(source: &Path, apply: bool) -> Result<Admission, &'static str> {
+    let _policy = crate::publisher_trust::policy_document::configured_shared_lock()?;
     let root = env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR")
         .ok_or("explicit global catalog directory required")?;
     let trust = TrustStore::configured(
@@ -471,6 +472,9 @@ mod tests {
         .unwrap();
         assert_eq!(compatible["status"], "compatible");
         assert_eq!(compatible["affected"], 0);
+        assert_eq!(compatible["catalog_verification_compatible"], true);
+        assert_eq!(compatible["unverifiable"], 0);
+        assert_eq!(compatible["items"][0]["verification_status"], "verified");
         let replacement = TrustStore::single(
             "lab".into(),
             rotated.public_key().as_ref().try_into().unwrap(),
@@ -482,6 +486,13 @@ mod tests {
         .unwrap();
         assert_eq!(blocked["status"], "blocked");
         assert_eq!(blocked["affected"], 1);
+        assert_eq!(blocked["catalog_verification_compatible"], false);
+        assert_eq!(blocked["unverifiable"], 1);
+        assert_eq!(blocked["items"][0]["verification_status"], "unverifiable");
+        assert_eq!(
+            blocked["items"][0]["verification_reason"],
+            "candidate_key_rejects_signature"
+        );
         assert_eq!(blocked["items"][0]["id"], "probe");
         assert_eq!(blocked["items"][0]["sha256"], admitted.sha256);
         assert_eq!(
@@ -608,15 +619,39 @@ mod tests {
         assert!(view.list().is_empty());
         assert_eq!(view.revoked().len(), 2);
         let plan = serde_json::to_value(
-            crate::modules::trust_plan::plan(&root, candidate, all_revoked).unwrap(),
+            crate::modules::trust_plan::plan(&root, candidate.clone(), all_revoked).unwrap(),
         )
         .unwrap();
         assert_eq!(plan["affected"], 2);
+        assert_eq!(plan["catalog_verification_compatible"], true);
+        assert_eq!(plan["unverifiable"], 0);
+        assert!(plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["verification_status"] == "verified" && r["verification_reason"].is_null()));
         assert!(plan["items"]
             .as_array()
             .unwrap()
             .iter()
             .all(|r| r["reason"] == "candidate_explicitly_revoked"));
+        let unverified_revocation=TrustStore::parse(&serde_json::to_vec(&serde_json::json!({
+            "publishers":[{"id":"lab","public_key":"ac".repeat(32),"ids":["probe","other-probe"]}],
+            "revoked_module_publishers":["lab"]
+        })).unwrap()).unwrap();
+        let invalid = serde_json::to_value(
+            crate::modules::trust_plan::plan(&root, candidate, unverified_revocation).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invalid["affected"], 2);
+        assert_eq!(invalid["catalog_verification_compatible"], false);
+        assert_eq!(invalid["unverifiable"], 2);
+        assert!(invalid["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["reason"] == "candidate_explicitly_revoked"
+                && r["verification_reason"] == "candidate_key_rejects_signature"));
     }
 
     #[test]
