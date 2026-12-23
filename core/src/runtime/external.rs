@@ -76,9 +76,14 @@ fn trusted_executable(id: &str, schema: &str) -> ModuleResult<TrustedExecutable>
             .any(|entry| entry == id)
     {
         let root = managed_root.ok_or("managed module root not configured")?;
-        let (publisher, key) = crate::publisher_trust::module_agent(id, None)?;
-        let verified =
-            crate::module_bundle::verify_installed_release(&root, id, schema, &publisher, &key)?;
+        let trust = crate::publisher_trust::module_agent_trust()?;
+        trust.select(id, None)?;
+        let verified = crate::module_bundle::verify_installed_release_with_keys(
+            &root,
+            id,
+            schema,
+            &|signed| trust.resolve_module_for_use(signed),
+        )?;
         let kind = crate::module_bundle::RuntimeKind::from_platform(&verified.release.platform)
             .ok_or("unsupported module runtime")?;
         return Ok(TrustedExecutable {
@@ -189,12 +194,11 @@ pub(crate) fn checked_package_reply(
 pub(crate) fn invoke_managed(
     root: &Path,
     release: &crate::module_bundle::SignedRelease,
-    publisher: &str,
-    key: &[u8; 32],
+    trust: &crate::publisher_trust::TrustStore,
     input: &crate::module_bundle::InvokeInput,
 ) -> ModuleResult<crate::module_bundle::InvokeReceipt> {
     use crate::module_bundle::{self, InvokeInput, InvokeReceipt, InvokeResult, ReleasePin};
-    module_bundle::verify_release(release, publisher, key)?;
+    trust.resolve_module_for_use(release)?;
     if !input.valid_for(&release.release) {
         return Err("module invocation input schema mismatch");
     }
@@ -205,14 +209,13 @@ pub(crate) fn invoke_managed(
     {
         return Err("module is not trusted");
     }
-    let verified = module_bundle::verify_installed_release(
+    let verified = module_bundle::verify_installed_release_with_keys(
         root,
         &release.release.id,
         &release.release.schema,
-        publisher,
-        key,
+        &|signed| trust.resolve_module_for_use(signed),
     )?;
-    if verified.release != release.release {
+    if &verified.signed != release {
         return Err("installed module differs from requested release");
     }
     let kind = module_bundle::RuntimeKind::from_platform(&verified.release.platform)

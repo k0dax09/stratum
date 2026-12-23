@@ -189,6 +189,81 @@ mod tests {
         assert!(crate::module_catalog::Catalog::open_with_trust(root, trust).is_err());
     }
     #[test]
+    fn managed_lifecycle_resolves_each_exact_release_key_during_rotation() {
+        use module_bundle::{
+            InstallOutcome, ManagedState, ReleasePin, RemoveOutcome, ReplaceOutcome,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let old_key = signer();
+        let new_key = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+        let bytes = elf();
+        let old = sign(release(&bytes), &old_key);
+        let mut next_bytes = bytes.clone();
+        next_bytes[127] = 9;
+        let mut next = release(&next_bytes);
+        next.version = "2.0.0".into();
+        let next = sign(next, &new_key);
+        let old_pin = ReleasePin::from_release(&old.release);
+        let next_pin = ReleasePin::from_release(&next.release);
+        let policy=crate::publisher_trust::TrustStore::parse(&serde_json::to_vec(&serde_json::json!({
+            "publishers":[{"id":"stratum-lab","public_key":hex(new_key.public_key().as_ref()),"ids":[old.release.id]}],
+            "retired_module_keys":[{"publisher":"stratum-lab","public_key":hex(old_key.public_key().as_ref()),
+                "pins":[{"id":old.release.id,"version":old.release.version,"signed_sha256":module_bundle::signed_fingerprint(&old).unwrap()}]}]
+        })).unwrap()).unwrap();
+        let resolve = |signed: &SignedRelease| policy.resolve_module_for_use(signed);
+        let old_pub: &[u8; 32] = old_key.public_key().as_ref().try_into().unwrap();
+        assert_eq!(
+            module_bundle::install_bundle(&root, &old, "stratum-lab", old_pub, &bytes),
+            Ok(InstallOutcome::Installed)
+        );
+        let loaded = module_bundle::verify_installed_release_with_keys(
+            &root,
+            &old.release.id,
+            &old.release.schema,
+            &resolve,
+        )
+        .unwrap();
+        assert_eq!(loaded.signed, old);
+        drop(loaded);
+        assert_eq!(
+            module_bundle::replace_bundle_with_keys(&root, &old_pin, &next, &resolve, &next_bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            module_bundle::replace_bundle_with_keys(&root, &old_pin, &next, &resolve, &next_bytes),
+            Ok(ReplaceOutcome::AlreadyUpdated)
+        );
+        assert_eq!(
+            module_bundle::replace_bundle_with_keys(&root, &next_pin, &old, &resolve, &bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            module_bundle::inspect_bundle_with_keys(&root, &old.release.id, &resolve)
+                .unwrap()
+                .state,
+            ManagedState::Installed
+        );
+        assert_eq!(
+            module_bundle::remove_bundle_with_keys(&root, &old.release.id, &old_pin, &resolve),
+            Ok(RemoveOutcome::Removed)
+        );
+        assert_eq!(
+            module_bundle::restore_bundle_with_keys(&root, &old_pin, &next, &resolve, &next_bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert_eq!(
+            module_bundle::inspect_bundle_with_keys(&root, &next.release.id, &resolve)
+                .unwrap()
+                .release,
+            Some(next)
+        );
+    }
+
+    #[test]
     fn update_requires_exact_previous_identity_and_is_atomic_replay_safe() {
         use module_bundle::{
             install_bundle, replace_bundle, InstallOutcome, ReleasePin, ReplaceOutcome,

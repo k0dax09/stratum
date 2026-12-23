@@ -1,6 +1,8 @@
 //! Explicit publisher-to-ID bindings. Keys are public and configuration is
 //! provisioned locally; a signed manifest cannot appoint its own publisher.
-use crate::module_bundle::{decode_hex, valid_id};
+use crate::module_bundle::{
+    decode_hex, signed_fingerprint, valid_id, valid_version, verify_release, SignedRelease,
+};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,10 +14,17 @@ use std::{
 const MAX_POLICY: usize = 65536;
 const MAX_PUBLISHERS: usize = 64;
 const MAX_IDS: usize = 256;
+const MAX_RETIRED_PINS: usize = 256;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
     publishers: Vec<Publisher>,
+    #[serde(default)]
+    revoked_module_ids: Vec<String>,
+    #[serde(default)]
+    revoked_module_publishers: Vec<String>,
+    #[serde(default)]
+    retired_module_keys: Vec<RetiredModuleKey>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,10 +33,28 @@ struct Publisher {
     public_key: String,
     ids: Vec<String>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredModuleKey {
+    publisher: String,
+    public_key: String,
+    pins: Vec<RetiredPin>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredPin {
+    id: String,
+    version: String,
+    signed_sha256: String,
+}
+type RetiredBinding = (String, [u8; 32], String);
+
 #[derive(Clone)]
 pub(crate) struct TrustStore {
     legacy: Option<(String, [u8; 32])>,
     by_id: BTreeMap<String, (String, [u8; 32])>,
+    revoked: BTreeSet<String>,
+    retired: BTreeMap<(String, String), RetiredBinding>,
 }
 fn valid_subject(id: &str) -> bool {
     valid_id(id) && !matches!(id, "os_release" | "os-release")
@@ -40,6 +67,8 @@ impl TrustStore {
         Ok(Self {
             legacy: Some((publisher, key)),
             by_id: BTreeMap::new(),
+            revoked: BTreeSet::new(),
+            retired: BTreeMap::new(),
         })
     }
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -74,12 +103,88 @@ impl TrustStore {
                 }
             }
         }
+        let mut revoked = BTreeSet::new();
+        let mut revoked_publishers = BTreeSet::new();
+        for id in policy.revoked_module_ids {
+            if !by_id.contains_key(&id) || !revoked.insert(id) {
+                return Err("unknown or duplicate revoked module ID");
+            }
+        }
+        for publisher in policy.revoked_module_publishers {
+            if !publishers.contains(&publisher) || !revoked_publishers.insert(publisher) {
+                return Err("unknown or duplicate revoked module publisher");
+            }
+        }
+        for (id, (publisher, _)) in &by_id {
+            if revoked_publishers.contains(publisher) {
+                revoked.insert(id.clone());
+            }
+        }
+        let mut retired = BTreeMap::new();
+        if policy.retired_module_keys.len() > MAX_PUBLISHERS {
+            return Err("too many retired module keys");
+        }
+        for entry in policy.retired_module_keys {
+            let key = decode_hex::<32>(&entry.public_key)
+                .filter(|k| k != &[0; 32])
+                .ok_or("invalid retired module key")?;
+            if !publishers.contains(&entry.publisher) || !keys.insert(key) || entry.pins.is_empty()
+            {
+                return Err("invalid or duplicate retired module binding");
+            }
+            for pin in entry.pins {
+                if !valid_subject(&pin.id)
+                    || !valid_version(&pin.version)
+                    || decode_hex::<32>(&pin.signed_sha256).is_none_or(|h| h == [0; 32])
+                    || by_id
+                        .get(&pin.id)
+                        .is_none_or(|(owner, _)| owner != &entry.publisher)
+                    || retired.len() >= MAX_RETIRED_PINS
+                    || retired
+                        .insert(
+                            (pin.id, pin.version),
+                            (entry.publisher.clone(), key, pin.signed_sha256),
+                        )
+                        .is_some()
+                {
+                    return Err("invalid or duplicate retired release pin");
+                }
+            }
+        }
         Ok(Self {
             legacy: None,
             by_id,
+            revoked,
+            retired,
         })
     }
+
+    pub(crate) fn is_revoked(&self, id: &str) -> bool {
+        self.revoked.contains(id)
+    }
+
+    pub(crate) fn require_script_policy(&self) -> Result<(), &'static str> {
+        if self.revoked.is_empty() && self.retired.is_empty() {
+            Ok(())
+        } else {
+            Err("module revocations and retired keys are not valid in script policy")
+        }
+    }
+
     pub(crate) fn select(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(String, [u8; 32]), &'static str> {
+        if self.is_revoked(id) {
+            return Err("module publisher trust explicitly revoked");
+        }
+        self.select_for_verification(id, expected)
+    }
+
+    // This retains the key solely to verify old stored data. Admission,
+    // download, replacement and invocation must use select() instead.
+    pub(crate) fn select_for_verification(
         &self,
         id: &str,
         expected: Option<&str>,
@@ -97,6 +202,47 @@ impl TrustStore {
         }
         Ok(selected.clone())
     }
+    pub(crate) fn is_historical_version(&self, id: &str, version: &str) -> bool {
+        self.retired.contains_key(&(id.into(), version.into()))
+    }
+
+    /// Resolve a signed existing release, including a deliberately pinned old
+    /// key. The pinned version and fingerprint must match exactly. This is
+    /// verification, not authority to admit an absent release.
+    pub(crate) fn resolve_module_for_verification(
+        &self,
+        signed: &SignedRelease,
+    ) -> Result<(String, [u8; 32]), &'static str> {
+        let (publisher, active) =
+            self.select_for_verification(&signed.release.id, Some(&signed.release.publisher))?;
+        // A reserved historical version must match its exact old signature,
+        // even if the current key would verify different metadata for it.
+        if let Some((owner, key, pin)) = self
+            .retired
+            .get(&(signed.release.id.clone(), signed.release.version.clone()))
+        {
+            if owner != &publisher || &signed_fingerprint(signed)? != pin {
+                return Err("signed release differs from exact retired-key pin");
+            }
+            verify_release(signed, owner, key)?;
+            return Ok((owner.clone(), *key));
+        }
+        verify_release(signed, &publisher, &active)?;
+        Ok((publisher, active))
+    }
+
+    // Active use of a previously admitted/pinned release still respects an
+    // explicit revocation. New admission separately uses select() only.
+    pub(crate) fn resolve_module_for_use(
+        &self,
+        signed: &SignedRelease,
+    ) -> Result<(String, [u8; 32]), &'static str> {
+        if self.is_revoked(&signed.release.id) {
+            return Err("module publisher trust explicitly revoked");
+        }
+        self.resolve_module_for_verification(signed)
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self, &'static str> {
         let bytes = read_root_policy(path, MAX_POLICY)?;
         Self::parse(&bytes)
@@ -160,26 +306,24 @@ pub(crate) fn read_root_policy(path: &Path, limit: usize) -> Result<Vec<u8>, &'s
         .map_err(|_| "publisher policy unreadable")?;
     Ok(bytes)
 }
-pub(crate) fn module_agent(
-    id: &str,
-    expected: Option<&str>,
-) -> Result<(String, [u8; 32]), &'static str> {
+pub(crate) fn module_agent_trust() -> Result<TrustStore, &'static str> {
     TrustStore::configured(
         "STRATUM_MODULE_TRUST_FILE",
         "STRATUM_MODULE_PUBLISHER",
         "STRATUM_MODULE_PUBLISHER_KEY",
     )?
-    .ok_or("module publisher trust not configured")?
-    .select(id, expected)
+    .ok_or("module publisher trust not configured")
 }
+
 pub(crate) fn script_agent(id: &str, expected: &str) -> Result<(String, [u8; 32]), &'static str> {
-    TrustStore::configured(
+    let trust = TrustStore::configured(
         "STRATUM_SCRIPT_TRUST_FILE",
         "STRATUM_SCRIPT_PUBLISHER",
         "STRATUM_SCRIPT_PUBLISHER_KEY",
     )?
-    .ok_or("script publisher trust not configured")?
-    .select(id, Some(expected))
+    .ok_or("script publisher trust not configured")?;
+    trust.require_script_policy()?;
+    trust.select(id, Some(expected))
 }
 #[cfg(test)]
 mod tests {
@@ -212,5 +356,66 @@ mod tests {
         let legacy = TrustStore::single("lab".into(), [1; 32]).unwrap();
         assert_eq!(legacy.select("arbitrary", Some("lab")).unwrap().1, [1; 32]);
         assert!(legacy.select("arbitrary", Some("other")).is_err());
+    }
+    #[test]
+    fn explicit_module_revocation_preserves_verification_only_binding() {
+        let policy = serde_json::json!({"publishers":[
+            {"id":"alpha","public_key":"11".repeat(32),"ids":["probe","other-probe"]},
+            {"id":"beta","public_key":"22".repeat(32),"ids":["assess"]}
+        ],"revoked_module_ids":["probe"],"revoked_module_publishers":["beta"]});
+        let parse = |v: &serde_json::Value| TrustStore::parse(&serde_json::to_vec(v).unwrap());
+        let store = parse(&policy).expect("explicit revoke metadata is understood");
+        assert!(store.select("probe", Some("alpha")).is_err());
+        assert!(store.select("assess", Some("beta")).is_err());
+        assert_eq!(
+            store.select("other-probe", Some("alpha")).unwrap().1,
+            [17; 32]
+        );
+        assert_eq!(
+            store
+                .select_for_verification("probe", Some("alpha"))
+                .unwrap()
+                .1,
+            [17; 32]
+        );
+        assert!(
+            store.is_revoked("probe")
+                && store.is_revoked("assess")
+                && !store.is_revoked("other-probe")
+        );
+        let mut bad = policy.clone();
+        bad["revoked_module_ids"] = serde_json::json!(["unknown"]);
+        assert!(parse(&bad).is_err());
+        let mut bad = policy.clone();
+        bad["revoked_module_publishers"] = serde_json::json!(["unknown"]);
+        assert!(parse(&bad).is_err());
+        let mut bad = policy.clone();
+        bad["revoked_module_ids"] = serde_json::json!(["probe", "probe"]);
+        assert!(parse(&bad).is_err());
+    }
+    #[test]
+    fn retired_pins_must_have_one_owner_key_and_unique_version() {
+        let value = serde_json::json!({
+            "publishers":[{"id":"alpha","public_key":"11".repeat(32),"ids":["probe"]},{"id":"beta","public_key":"22".repeat(32),"ids":["other-probe"]}],
+            "retired_module_keys":[{"publisher":"alpha","public_key":"33".repeat(32),"pins":[{"id":"probe","version":"1.0.0","signed_sha256":"aa".repeat(32)}]}]
+        });
+        let parse = |v: &serde_json::Value| TrustStore::parse(&serde_json::to_vec(v).unwrap());
+        let valid = parse(&value).unwrap();
+        assert!(valid.is_historical_version("probe", "1.0.0"));
+        assert!(!valid.is_historical_version("probe", "2.0.0"));
+        assert!(valid.require_script_policy().is_err());
+        let mut duplicate = value.clone();
+        duplicate["retired_module_keys"].as_array_mut().unwrap().push(serde_json::json!({"publisher":"alpha","public_key":"44".repeat(32),"pins":[{"id":"probe","version":"1.0.0","signed_sha256":"bb".repeat(32)}]}));
+        assert!(parse(&duplicate).is_err());
+        let mut bad = value.clone();
+        bad["retired_module_keys"][0]["public_key"] = serde_json::json!("11".repeat(32));
+        assert!(parse(&bad).is_err());
+        let mut bad = value.clone();
+        bad["retired_module_keys"][0]["pins"][0]["id"] = serde_json::json!("other-probe");
+        assert!(parse(&bad).is_err());
+        let mut bad = value.clone();
+        bad["retired_module_keys"][0]["pins"][0]["signed_sha256"] =
+            serde_json::json!("0".repeat(64));
+        assert!(parse(&bad).is_err());
     }
 }

@@ -66,7 +66,16 @@ pub(in crate::api) async fn claim_task(
     db: &mut Client,
     agent: TaskAgent<'_>,
 ) -> Result<Option<Assignment>, TaskError> {
-    claim_task_capable(db, agent, false, false, false, false).await
+    claim_task_capable(
+        db,
+        agent,
+        false,
+        false,
+        false,
+        false,
+        &ModuleClaimPolicy::new(None),
+    )
+    .await
 }
 pub(in crate::api) async fn claim_task_capable(
     db: &mut Client,
@@ -75,6 +84,7 @@ pub(in crate::api) async fn claim_task_capable(
     script_capable: bool,
     lifecycle_capable: bool,
     report_capable: bool,
+    policy: &ModuleClaimPolicy<'_>,
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = begin_task(db, &agent).await?;
     let now: i64 = tx.query_one(DB_TIME, &[]).await?.try_get(0)?;
@@ -106,6 +116,26 @@ pub(in crate::api) async fn claim_task_capable(
     }
 
     let action: Action = serde_json::from_str(row.try_get(3)?)?;
+    if !policy.permits(&action) {
+        tx.execute(
+            "UPDATE tasks SET status='failed',detail=$1,lease_until=NULL WHERE id=$2",
+            &[&MODULE_TRUST_DENIED, &id],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO events(group_id,actor,event,object,attempt) VALUES ($1,$2,$3,$4,$5)",
+            &[
+                &agent.group,
+                &MODULE_TRUST_ACTOR,
+                &MODULE_TRUST_EVENT,
+                &id.to_string(),
+                &previous_attempt,
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
     if (action.requires_read_report() && !report_capable)
         || (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
         || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
@@ -352,5 +382,104 @@ pub(super) mod tests {
             ]
         );
         println!("PASS: PG18 claim/report, ordered leases, expiry, idempotency, rollback, audit, scope and revocation");
+    }
+    pub(in crate::api) async fn verify_catalog_fence(db: &mut Client) {
+        db.batch_execute("INSERT INTO groups VALUES ('fence-lab');
+            INSERT INTO devices(id,group_id) VALUES ('fence-pc','fence-lab');
+            INSERT INTO identities(digest,id,role,group_id) VALUES (decode('4f','hex'),'fence-pc','agent','fence-lab');").await.unwrap();
+        let agent = || TaskAgent {
+            device: "fence-pc",
+            group: "fence-lab",
+            credential: &[0x4f],
+            audit_actor: "agent/fence-pc",
+        };
+        use crate::module_bundle::{Release, SignedRelease};
+        let release = SignedRelease {
+            release: Release {
+                id: "probe".into(),
+                version: "1.0.0".into(),
+                protocol: 1,
+                schema: "ping".into(),
+                platform: "linux-x86_64-python3".into(),
+                publisher: "lab".into(),
+                author: "Lab".into(),
+                license: "Apache-2.0".into(),
+                permissions: vec![],
+                size: 16,
+                sha256: "a".repeat(64),
+            },
+            signature: "b".repeat(128),
+        };
+        let action =
+            serde_json::json!({"type":"module_invoke","release":release,"input":{"kind":"ping"}})
+                .to_string();
+        let first: i64=db.query_one("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','fence-first','fence-lab',$1) RETURNING id",&[&action]).await.unwrap().get(0);
+        let second: i64=db.query_one("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','fence-expired','fence-lab',$1) RETURNING id",&[&action]).await.unwrap().get(0);
+        let ordinary: i64=db.query_one("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin','fence-ordinary','fence-lab',$1) RETURNING id",&[&"{\"type\":\"inventory\"}"]).await.unwrap().get(0);
+        let pending: i64 = db
+            .query_one(
+                "INSERT INTO tasks(batch_id,device_id) VALUES ($1,'fence-pc') RETURNING id",
+                &[&first],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let expired: i64=db.query_one("INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until) VALUES ($1,'fence-pc','leased',2,0) RETURNING id",&[&second]).await.unwrap().get(0);
+        db.execute(
+            "INSERT INTO tasks(batch_id,device_id) VALUES ($1,'fence-pc')",
+            &[&ordinary],
+        )
+        .await
+        .unwrap();
+        let policy = ModuleClaimPolicy::new(None);
+        db.batch_execute("ALTER TABLE events ADD CONSTRAINT trust_fence_rollback CHECK(event <> 'task.module_not_trusted')").await.unwrap();
+        assert!(matches!(
+            claim_task_capable(db, agent(), false, false, true, false, &policy).await,
+            Err(TaskError::Pg(_))
+        ));
+        assert_eq!(
+            db.query_one("SELECT status FROM tasks WHERE id=$1", &[&pending])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            "queued"
+        );
+        db.batch_execute("ALTER TABLE events DROP CONSTRAINT trust_fence_rollback")
+            .await
+            .unwrap();
+        for (id, expected) in [(pending, 0i64), (expired, 2i64)] {
+            assert!(
+                claim_task_capable(db, agent(), false, false, true, false, &policy)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let r = db
+                .query_one(
+                    "SELECT status,attempt,detail,lease_until FROM tasks WHERE id=$1",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.get::<_, String>(0), "failed");
+            assert_eq!(r.get::<_, i64>(1), expected);
+            assert_eq!(r.get::<_, String>(2), MODULE_TRUST_DENIED);
+            assert_eq!(r.get::<_, Option<i64>>(3), None);
+            let event = db
+                .query_one(
+                    "SELECT actor,event FROM events WHERE group_id='fence-lab' AND object=$1",
+                    &[&id.to_string()],
+                )
+                .await
+                .unwrap();
+            assert_eq!(event.get::<_, String>(0), MODULE_TRUST_ACTOR);
+            assert_eq!(event.get::<_, String>(1), MODULE_TRUST_EVENT);
+        }
+        let assignment = claim_task_capable(db, agent(), false, false, true, false, &policy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(assignment.action, Action::Inventory {}));
+        println!("PASS: PG18 module trust fence, queued and expired, atomic audit rollback, next ordinary assignment");
     }
 }

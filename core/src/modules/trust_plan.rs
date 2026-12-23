@@ -20,6 +20,8 @@ struct Impact {
     sha256: String,
     status: &'static str,
     reason: Option<&'static str>,
+    current_revoked: bool,
+    signed_sha256: String,
 }
 
 pub(crate) fn plan(
@@ -28,23 +30,27 @@ pub(crate) fn plan(
     candidate: TrustStore,
 ) -> Result<TrustPlan, &'static str> {
     // A corrupt current catalog is not a candidate-policy incompatibility.
-    let catalog = Catalog::open_with_trust(root, current)?;
+    let catalog = Catalog::open_with_trust(root, current.clone())?;
     let mut items = Vec::new();
     let mut affected = 0;
-    for release in catalog.list() {
+    for release in catalog.all_releases() {
         let signed = catalog
-            .get(&release.id, &release.version)
+            .get_for_verification(&release.id, &release.version)
             .ok_or("verified release missing")?;
-        let artifact = catalog.artifact(signed)?;
+        let artifact = catalog.artifact_for_verification(signed)?;
+        let current_revoked = current.is_revoked(&release.id);
         let reason = match candidate.select(&release.id, Some(&release.publisher)) {
+            Err(_) if candidate.is_revoked(&release.id) => Some("candidate_explicitly_revoked"),
             Err(_) => Some("candidate_publisher_not_trusted"),
-            Ok((publisher, key)) => {
-                if module_bundle::verify_bundle(signed, &publisher, &key, &artifact).is_ok() {
+            Ok(_) => match candidate.resolve_module_for_use(signed) {
+                Ok((publisher, key))
+                    if module_bundle::verify_bundle(signed, &publisher, &key, &artifact)
+                        .is_ok() =>
+                {
                     None
-                } else {
-                    Some("candidate_key_rejects_signature")
                 }
-            }
+                _ => Some("candidate_key_rejects_signature"),
+            },
         };
         let status = if reason.is_some() {
             affected += 1;
@@ -59,6 +65,8 @@ pub(crate) fn plan(
             sha256: release.sha256,
             status,
             reason,
+            current_revoked,
+            signed_sha256: module_bundle::signed_fingerprint(signed)?,
         });
     }
     Ok(TrustPlan {
