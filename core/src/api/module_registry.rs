@@ -228,10 +228,8 @@ pub(super) async fn import(
         {
             return Err(upstream());
         }
-        package::validate(&bytes).map_err(|_| upstream())?;
-        let input: module_import::ImportInput =
-            serde_json::from_slice(&bytes).map_err(|_| upstream())?;
-        let release = &input.signed_release.release;
+        let package = package::decode(&bytes).map_err(|_| upstream())?;
+        let release = &package.signed_release().release;
         if release.id != entry.id
             || release.version != entry.version
             || release.publisher != entry.publisher
@@ -239,7 +237,7 @@ pub(super) async fn import(
         {
             return Err(upstream());
         }
-        Ok::<_, ApiError>((input, gate, slot))
+        Ok::<_, ApiError>((module_import::AdmissionInput::Package(package), gate, slot))
     })
     .await
     .map_err(ApiError::internal)??;

@@ -98,6 +98,14 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     let (revoked, revoked_body) = packet("revoked", "lab", &publisher);
     let (tampered, mut tampered_body) = packet("tampered", "lab", &publisher);
     tampered_body[0] = b'[';
+    // The registry can validly sign the exact digest of a malformed package.
+    // A matching index hash must not replace the package's structural check.
+    let (mut malformed, malformed_body) = packet("malformed", "lab", &publisher);
+    let mut malformed_envelope: Value = serde_json::from_slice(&malformed_body).unwrap();
+    malformed_envelope["artifact_base64"] = json!("invalid!");
+    let malformed_body = serde_json::to_vec(&malformed_envelope).unwrap();
+    malformed["package_size"] = json!(malformed_body.len());
+    malformed["package_sha256"] = json!(hex(&registry_index::hash(&malformed_body)));
     let (mut mismatch, mismatch_body) = packet("mismatch", "lab", &publisher);
     mismatch["artifact_sha256"] = json!("fe".repeat(32));
     let now = registry_index::now().unwrap();
@@ -107,6 +115,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
         unknown.clone(),
         revoked.clone(),
         tampered.clone(),
+        malformed.clone(),
         mismatch.clone()
     ]);
     let bytes = index_fixture::sign(&index, &registry);
@@ -122,6 +131,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
         reply("/index-v1.json", &bad),
         reply("/index-v1.json", &future),
         package_reply(&tampered, &tampered_body),
+        package_reply(&malformed, &malformed_body),
         package_reply(&mismatch, &mismatch_body),
         package_reply(&unknown, &unknown_body),
         package_reply(&revoked, &revoked_body),
@@ -130,7 +140,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     ])
     .await;
     let trust = crate::publisher_trust::TrustStore::parse(&serde_json::to_vec(&json!({
-        "publishers":[{"id":"lab","public_key":hex(publisher.public_key().as_ref()),"ids":["probe","revoked","tampered","mismatch"]}],
+        "publishers":[{"id":"lab","public_key":hex(publisher.public_key().as_ref()),"ids":["probe","revoked","tampered","malformed","mismatch"]}],
         "revoked_module_ids":["revoked"]
     })).unwrap()).unwrap();
     let cache_dir = tempfile::tempdir().unwrap();
@@ -183,7 +193,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     let (status, view) = request(&app, "POST", REFRESH, ADMIN, Value::Null, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["sequence"], 7);
-    assert_eq!(view["releases"].as_array().unwrap().len(), 5);
+    assert_eq!(view["releases"].as_array().unwrap().len(), 6);
     assert_eq!(std::fs::read(&cache).unwrap(), bytes);
     for expected in [
         StatusCode::CONFLICT,
@@ -207,6 +217,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     );
     for (entry, status) in [
         (&tampered, StatusCode::BAD_GATEWAY),
+        (&malformed, StatusCode::BAD_GATEWAY),
         (&mismatch, StatusCode::BAD_GATEWAY),
         (&unknown, StatusCode::BAD_REQUEST),
         (&revoked, StatusCode::BAD_REQUEST),
@@ -232,6 +243,14 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
         StatusCode::OK
     );
     assert_eq!(app.module_catalog().unwrap().list().len(), 1);
+    let installed = app.module_catalog().unwrap();
+    let signed = installed.get("probe", "1.0.0").unwrap();
+    assert_eq!(installed.artifact(signed).unwrap(), b"print('probe')\n");
+    let original: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        serde_json::to_value(signed).unwrap(),
+        original["signed_release"]
+    );
     assert_eq!(
         request(
             &app,

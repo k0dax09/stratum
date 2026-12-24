@@ -1,6 +1,9 @@
 //! Online signed module admission, independent of lifecycle dispatch.
 use super::*;
-use crate::modules::admission_journal::{ClaimedRelease, ErrorKind as JournalErrorKind};
+use crate::modules::{
+    admission_journal::{ClaimedRelease, ErrorKind as JournalErrorKind},
+    package::ValidatedPackage,
+};
 use axum::{extract::FromRequestParts, http::request::Parts};
 
 pub(super) const MAX_IMPORT_BODY: usize = crate::modules::package::MAX_PACKAGE;
@@ -10,6 +13,42 @@ pub(super) const MAX_IMPORT_BODY: usize = crate::modules::package::MAX_PACKAGE;
 pub(super) struct ImportInput {
     pub(super) signed_release: crate::module_bundle::SignedRelease,
     artifact_base64: String,
+}
+
+/// Direct JSON uploads have not been decoded yet. Registry packages carry
+/// the exact decoded artifact already checked against the selected index.
+pub(super) enum AdmissionInput {
+    Upload(ImportInput),
+    Package(ValidatedPackage),
+}
+
+impl AdmissionInput {
+    fn signed_release(&self) -> &crate::module_bundle::SignedRelease {
+        match self {
+            Self::Upload(input) => &input.signed_release,
+            Self::Package(package) => package.signed_release(),
+        }
+    }
+
+    fn into_parts(self) -> Result<(crate::module_bundle::SignedRelease, Vec<u8>), ApiError> {
+        use base64::Engine;
+        match self {
+            Self::Package(package) => Ok(package.into_parts()),
+            Self::Upload(input) => {
+                let limit = crate::module_bundle::MAX_ARTIFACT.div_ceil(3) * 4;
+                if input.artifact_base64.len() > limit {
+                    return Err(ApiError::bad("artifact too large"));
+                }
+                let artifact = base64::engine::general_purpose::STANDARD
+                    .decode(input.artifact_base64)
+                    .map_err(|_| ApiError::bad("invalid artifact encoding"))?;
+                if artifact.len() > crate::module_bundle::MAX_ARTIFACT {
+                    return Err(ApiError::bad("artifact too large"));
+                }
+                Ok((input.signed_release, artifact))
+            }
+        }
+    }
 }
 
 /// Authorize and reserve the single upload slot before reading large JSON.
@@ -42,7 +81,7 @@ pub(super) async fn import(
     State(app): State<App>,
     Json(input): Json<ImportInput>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    import_with_guard(slot, app, input, |_| Ok(())).await
+    import_with_guard(slot, app, AdmissionInput::Upload(input), |_| Ok(())).await
 }
 
 /// Keep admission's trust checks, journal, receipt and publication path shared.
@@ -51,7 +90,7 @@ pub(super) async fn import(
 pub(super) async fn import_with_guard<T: Send + 'static>(
     slot: tokio::sync::OwnedSemaphorePermit,
     app: App,
-    input: ImportInput,
+    input: AdmissionInput,
     before: impl FnOnce(&App) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     // Signature verification, catalog rescans, fsync and atomic publication
@@ -65,7 +104,7 @@ pub(super) async fn import_with_guard<T: Send + 'static>(
             .0
             .module_admission_journal
             .as_ref()
-            .map(|_| ClaimedRelease::from_release(&input.signed_release.release));
+            .map(|_| ClaimedRelease::from_release(&input.signed_release().release));
         match import_release(&app, input) {
             Ok(receipt) => Ok(receipt),
             Err(failure) => {
@@ -150,27 +189,17 @@ fn refresh_error(error: impl std::fmt::Display) -> ImportFailure {
 
 fn import_release(
     app: &App,
-    input: ImportInput,
+    input: AdmissionInput,
 ) -> Result<crate::modules::admission::Admission, ImportFailure> {
-    use base64::Engine;
     let state = app.module_state()?;
-    let limit = crate::module_bundle::MAX_ARTIFACT.div_ceil(3) * 4;
-    if input.artifact_base64.len() > limit {
-        return Err(ApiError::bad("artifact too large").into());
-    }
-    let artifact = base64::engine::general_purpose::STANDARD
-        .decode(input.artifact_base64)
-        .map_err(|_| ApiError::bad("invalid artifact encoding"))?;
-    if artifact.len() > crate::module_bundle::MAX_ARTIFACT {
-        return Err(ApiError::bad("artifact too large").into());
-    }
+    let (signed_release, artifact) = input.into_parts()?;
     let catalog = app.module_catalog()?;
     let root = catalog.root().to_path_buf();
     let trust = catalog.trust_store();
     let mut receipt = crate::modules::admission::admit_signed(
         &root,
         trust.clone(),
-        input.signed_release,
+        signed_release,
         artifact,
         true,
         crate::module_catalog::AdmissionSource::HttpsAdmin,
