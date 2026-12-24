@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 
 SDK = Path(__file__).resolve().parent
@@ -91,6 +92,58 @@ class CandidateReviewTest(unittest.TestCase):
         self.assertEqual(receipt["signed_metadata"]["schema"],"ping")
         self.assertNotIn("signature", receipt)
         self.assertEqual({p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()},before)
+
+    def test_catalog_toml_is_exact_reviewed_entry_and_builds_registry(self):
+        nested = self.root / 'Проверено'
+        nested.mkdir()
+        package = nested / 'probe "1".stratummod'
+        self.package.rename(package)
+        self.package = package
+        before = self.manifest.read_bytes()
+        result = self.run_review("--format", "catalog-toml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = tomllib.loads(result.stdout)
+        self.assertEqual(parsed, {"releases": [{
+            "package": 'Проверено/probe "1".stratummod',
+            "package_sha256": self.digest,
+        }]})
+        self.assertEqual(self.manifest.read_bytes(), before)
+        self.assertEqual(package.read_bytes(), self.raw)
+        self.manifest.write_text(before.decode().replace("releases=[]\n", "")
+                                 + "\n" + result.stdout)
+        with tempfile.TemporaryDirectory(prefix="registry-signing-key-") as keys:
+            key = Path(keys)/"registry.pem"
+            self.run_checked("openssl", "genpkey", "-algorithm", "Ed25519", "-out", key)
+            out = self.root/"registry"
+            self.run_checked(sys.executable, SDK/"build_registry.py",
+                             "--manifest", self.manifest, "--key", key,
+                             "--output", out, "--core-bin", CORE)
+        self.assertEqual((out/"packages"/(self.digest+".stratummod")).read_bytes(), self.raw)
+
+    def test_catalog_toml_does_not_emit_unverified_entries(self):
+        self.write_manifest(None)
+        self.assert_refused(self.run_review("--format", "catalog-toml"))
+
+    def test_catalog_toml_rejects_control_characters_in_package_path(self):
+        for name in ('probe\n[[releases]].stratummod', 'probe\x7f.stratummod'):
+            with self.subTest(name=name):
+                target = self.root/name
+                self.package.rename(target)
+                self.package = target
+                result = self.run_review("--format", "catalog-toml")
+                self.assert_refused(result)
+                self.assertIn("control characters", result.stderr)
+
+    def test_catalog_toml_requires_package_under_manifest_directory(self):
+        folder = self.root/"registry-input"
+        folder.mkdir()
+        target = folder/self.manifest.name
+        self.manifest.rename(target)
+        self.manifest = target
+        self.assert_refused(self.run_review("--format", "catalog-toml"))
+        # The original JSON review still supports manually downloaded packages.
+        result = self.run_review()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_digest_requires_independent_pin(self):
         self.data["repositories"][0]["assets"][0]["github_sha256"] = None

@@ -103,6 +103,24 @@ def review(args):
             "registry_sequence":manifest["sequence"]}
 
 
+def catalog_toml(args, receipt):
+    """Render a review pin, not a change to the local manifest."""
+    root = args.registry_manifest.absolute().parent
+    package = args.package.absolute()
+    require(".." not in root.parts and ".." not in package.parts
+            and package.is_relative_to(root),
+            "catalog-toml requires a package under the registry manifest directory")
+    relative = package.relative_to(root).as_posix()
+    require(all(ord(c) >= 32 and ord(c) != 127 for c in relative),
+            "catalog-toml package path must not contain control characters")
+    # JSON's quoted Unicode string syntax is compatible with TOML basic
+    # strings here; control characters were rejected above.
+    relative.encode("utf-8")
+    quoted = json.dumps(relative, ensure_ascii=False)
+    digest = receipt["release"]["package_sha256"]
+    return f'[[releases]]\npackage = {quoted}\npackage_sha256 = "{digest}"'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discovery", required=True, type=Path)
@@ -112,15 +130,19 @@ def main():
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--registry-manifest", required=True, type=Path,
                         help="existing catalog.toml with independently reviewed publisher keys")
+    parser.add_argument("--format", choices=("json", "catalog-toml"), default="json",
+                        help="JSON review receipt or explicit pinned catalog.toml entry")
     parser.add_argument("--expected-sha256", help="independently reviewed exact package hash")
     parser.add_argument("--core-bin", type=Path,
                         default=Path(os.environ.get("STRATUM_CORE_BIN", "stratum-core")))
     args = parser.parse_args()
     try:
         receipt = review(args)
+        output = (catalog_toml(args, receipt) if args.format == "catalog-toml"
+                  else json.dumps(receipt, ensure_ascii=True, indent=2))
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         parser.exit(1, f"review-github-candidate: {error}\n")
-    print(json.dumps(receipt, ensure_ascii=True, indent=2))
+    print(output)
 
 
 if __name__ == "__main__":
