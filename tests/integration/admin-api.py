@@ -131,6 +131,23 @@ def scenario(client, work):
     assert all(item["status"] == "failed" and item["attempt"] == 0 and
                item["detail"] == "cancelled before first claim" for item in cancelled)
 
+    # Query an older batch after creating a newer one; preserve exact scope,
+    # cursor and descending recent order, including the device intersection.
+    selected = f"/v1/tasks?group=lab&batch_id={batch['batch_id']}"
+    recent = api("GET", "/v1/tasks", 200, token=viewer, path=selected+"&recent=true")
+    assert recent == list(reversed(results))
+    for row in results:
+        selected_device = selected + "&device=" + row["device"]
+        assert api("GET", "/v1/tasks", 200, token=viewer, path=selected_device) == [row]
+        assert api("GET", "/v1/tasks", 200, token=viewer,
+                   path=selected_device+f"&after={row['id']}") == []
+    assert api("GET", "/v1/tasks", 200, token=viewer,
+               path=selected+"&device=missing") == []
+    assert api("GET", "/v1/tasks", 200,
+               path=f"/v1/tasks?group=other&batch_id={batch['batch_id']}") == []
+    api("GET", "/v1/tasks", 403, token=viewer,
+        path=f"/v1/tasks?group=other&batch_id={batch['batch_id']}")
+
     # Exercise the device transport with synthetic label reports. Nothing
     # is executed on the host; the earlier inventory tasks used stock agents.
     label = api("POST", "/v1/tasks", 201, token=writer, key="label-fixture",

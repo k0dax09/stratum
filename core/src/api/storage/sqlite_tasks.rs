@@ -202,22 +202,43 @@ pub(in crate::api) fn cancel_batch(
     })
 }
 
-pub(in crate::api) fn list_tasks(
-    db: &Connection,
-    scope: TaskQuery,
-) -> Result<Vec<storage::TaskSummary>, ApiError> {
-    require_group(db, &scope.group)?;
+fn task_history_sql(scope: &TaskQuery) -> String {
     let order = if scope.recent {
         "DESC LIMIT 5"
     } else {
         "ASC LIMIT 200"
     };
-    let mut query = db.prepare(&format!(
+    // A selected batch can use UNIQUE(batch_id, device_id) directly.
+    // The nullable OR predicate hides this index from SQLite and may scan
+    // the entire task history just to find the last five tasks of an old batch.
+    // Keep the existing ordering plan for unfiltered/device-only history:
+    // scanning the primary key can be cheaper than sorting all device tasks.
+    let (device_filter, batch_filter) = if scope.batch_id.is_some() {
+        (
+            if scope.device.is_some() {
+                "device_id = ?3"
+            } else {
+                "?3 IS NULL"
+            },
+            "batch_id = ?4",
+        )
+    } else {
+        ("(?3 IS NULL OR device_id = ?3)", "?4 IS NULL")
+    };
+    format!(
         "SELECT tasks.id, batch_id, device_id, action, status, attempt, lease_until, detail
          FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE group_id = ?1 AND tasks.id > ?2 AND (?3 IS NULL OR device_id = ?3) AND (?4 IS NULL OR batch_id=?4)
+         WHERE group_id = ?1 AND tasks.id > ?2 AND {device_filter} AND {batch_filter}
          ORDER BY tasks.id {order}",
-    ))?;
+    )
+}
+
+pub(in crate::api) fn list_tasks(
+    db: &Connection,
+    scope: TaskQuery,
+) -> Result<Vec<storage::TaskSummary>, ApiError> {
+    require_group(db, &scope.group)?;
+    let mut query = db.prepare(&task_history_sql(&scope))?;
     let rows = query.query_map(
         params![scope.group, scope.after, scope.device, scope.batch_id],
         |row| {
@@ -274,4 +295,137 @@ pub(in crate::api) fn list_events(
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use rusqlite::{types::Value, StatementStatus};
+
+    fn baseline(recent: bool) -> String {
+        let order = if recent {
+            "DESC LIMIT 5"
+        } else {
+            "ASC LIMIT 200"
+        };
+        format!(
+            "SELECT tasks.id, batch_id, device_id, action, status, attempt, lease_until, detail
+             FROM tasks JOIN batches ON batches.id = tasks.batch_id
+             WHERE group_id = ?1 AND tasks.id > ?2 AND (?3 IS NULL OR device_id = ?3) AND (?4 IS NULL OR batch_id=?4)
+             ORDER BY tasks.id {order}"
+        )
+    }
+
+    fn query(db: &Connection, sql: &str, scope: &TaskQuery) -> (Vec<Vec<Value>>, i32) {
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt
+            .query_map(
+                params![scope.group, scope.after, scope.device, scope.batch_id],
+                |row| {
+                    (0..8)
+                        .map(|i| row.get(i))
+                        .collect::<rusqlite::Result<Vec<Value>>>()
+                },
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        (rows, stmt.get_status(StatementStatus::VmStep))
+    }
+
+    #[test]
+    fn batch_history_uses_existing_index_and_preserves_scope_and_order() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch("INSERT INTO groups VALUES ('lab'),('other'),('empty');")
+            .unwrap();
+        for i in 0..64 {
+            tx.execute(
+                "INSERT INTO devices(id,group_id) VALUES (?1,'lab')",
+                [format!("pc{i:02}")],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO devices(id,group_id) VALUES ('foreign','other')",
+            [],
+        )
+        .unwrap();
+        for batch in 1..=400 {
+            tx.execute(
+                "INSERT INTO batches VALUES (?1,'fixture',?2,'lab','{\"type\":\"inventory\"}')",
+                params![batch, batch.to_string()],
+            )
+            .unwrap();
+            for i in 0..64 {
+                tx.execute(
+                    "INSERT INTO tasks(batch_id,device_id) VALUES (?1,?2)",
+                    params![batch, format!("pc{i:02}")],
+                )
+                .unwrap();
+            }
+        }
+        tx.execute_batch("INSERT INTO batches VALUES (401,'fixture','foreign','other','{\"type\":\"inventory\"}');
+                          INSERT INTO tasks(batch_id,device_id) VALUES (401,'foreign');").unwrap();
+        tx.commit().unwrap();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        for group in ["lab", "other", "empty", "missing"] {
+            for batch_id in [None, Some(1), Some(400), Some(401), Some(402)] {
+                for device in [None, Some("pc00"), Some("foreign"), Some("missing")] {
+                    for recent in [false, true] {
+                        for after in [0, 32, 25600] {
+                            let scope = TaskQuery {
+                                group: group.into(),
+                                after,
+                                device: device.map(str::to_owned),
+                                batch_id,
+                                recent,
+                            };
+                            let old = query(&db, &baseline(recent), &scope);
+                            let new = query(&db, &task_history_sql(&scope), &scope);
+                            assert_eq!(new.0, old.0, "group={group}, batch={batch_id:?}, device={device:?}, recent={recent}, after={after}");
+                        }
+                    }
+                }
+            }
+        }
+        // Oldest batch in a long history, selected by batch ID in the UI.
+        for device in [None, Some("pc00")] {
+            let scope = TaskQuery {
+                group: "lab".into(),
+                after: 0,
+                device: device.map(str::to_owned),
+                batch_id: Some(1),
+                recent: true,
+            };
+            let old = query(&db, &baseline(true), &scope);
+            let new = query(&db, &task_history_sql(&scope), &scope);
+            eprintln!(
+                "SQLite {} batch history {device:?}, VM steps {} -> {}",
+                rusqlite::version(),
+                old.1,
+                new.1
+            );
+            assert!(
+                new.1 < old.1 / 20,
+                "batch history must avoid whole-history scan: {} -> {}",
+                old.1,
+                new.1
+            );
+            let expected: Vec<i64> = new
+                .0
+                .iter()
+                .map(|row| match row[0] {
+                    Value::Integer(id) => id,
+                    _ => panic!("invalid task id"),
+                })
+                .collect();
+            let actual = list_tasks(&db, scope).unwrap();
+            assert_eq!(
+                actual.iter().map(|row| row.id).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 }
