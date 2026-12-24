@@ -17,6 +17,14 @@ pub(crate) struct Cache {
     directory: File,
     path: PathBuf,
 }
+impl Drop for Cache {
+    fn drop(&mut self) {
+        // Release the service-owned lock explicitly. A concurrent fork may
+        // briefly retain the open-file description until exec closes its fd.
+        // SAFETY: the directory descriptor is still valid in this destructor.
+        unsafe { libc::flock(self.directory.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
 fn uid() -> u32 {
     // SAFETY: geteuid takes no arguments.
     unsafe { libc::geteuid() }
@@ -216,6 +224,26 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), EMPTY);
         fs::hard_link(&path, dir.join("another")).unwrap();
         assert!(Cache::open(&path, "test", &key).is_err());
+    }
+    #[test]
+    fn dropped_cache_releases_lock_even_if_descriptor_is_still_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("registry.json");
+        Cache::initialize(&path).unwrap();
+        let signer = fixture::signer();
+        let key = fixture::key(&signer);
+        let (cache, _) = Cache::open(&path, "test", &key).unwrap();
+        // A concurrent fork can retain the same open-file description until
+        // its exec closes the inherited descriptor. Model that deterministically.
+        let inherited = cache.directory.try_clone().unwrap();
+        assert!(Cache::open(&path, "test", &key).is_err());
+        drop(cache);
+        let (next, _) = Cache::open(&path, "test", &key).unwrap();
+        drop(inherited);
+        assert!(Cache::open(&path, "test", &key).is_err());
+        drop(next);
+        assert!(Cache::open(&path, "test", &key).is_ok());
     }
     #[test]
     fn restart_keeps_verified_high_water_and_never_reinitializes() {
