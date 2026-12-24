@@ -109,6 +109,7 @@ run_stage staging-safety bash tests/deploy/staging-safety.sh "$repo/deploy/insta
 run_stage archive-reproducibility bash tests/deploy/reproducible-archive.sh "$repo/deploy/build.sh"
 run_stage docs-links python tools/check-docs.py
 run_stage docs-tests python tools/test_check_docs.py
+run_stage policy-observation-query python tests/integration/policy-observation-query.py
 run_stage api-generated python tools/generate-module-api.py --check
 run_stage api-contract python tools/check-module-api.py --require-jsonschema
 run_stage admin-api-generated python tools/generate-admin-api.py --check

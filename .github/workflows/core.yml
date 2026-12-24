@@ -23,6 +23,7 @@ jobs:
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+      - run: python3 tests/integration/policy-observation-query.py
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
