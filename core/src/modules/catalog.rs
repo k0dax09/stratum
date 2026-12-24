@@ -1,16 +1,14 @@
 //! A server-controlled catalog. No network lookups or arbitrary client paths.
+use crate::catalog_fs::{real_directory, safe_read, visit_releases};
 use crate::module_bundle::{self, Release, SignedRelease, MAX_ARTIFACT};
 use crate::publisher_trust::TrustStore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
-pub(crate) const MAX_RELEASES: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AdmissionSource {
@@ -91,38 +89,6 @@ pub(crate) struct Catalog {
     entries: BTreeMap<(String, String), Entry>,
 }
 
-pub(crate) fn real_directory(path: &Path) -> Result<(), &'static str> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "catalog directory unavailable")?;
-    if !meta.is_dir()
-        || meta.permissions().mode() & 0o022 != 0
-        || path
-            .canonicalize()
-            .map_err(|_| "catalog directory unavailable")?
-            != path
-    {
-        return Err("unsafe catalog directory");
-    }
-    Ok(())
-}
-pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
-    let first = fs::symlink_metadata(path).map_err(|_| "catalog file unavailable")?;
-    if !first.is_file() || first.permissions().mode() & 0o022 != 0 || first.len() > limit as u64 {
-        return Err("unsafe or oversized catalog file");
-    }
-    let file = fs::File::open(path).map_err(|_| "catalog file unavailable")?;
-    let metadata = file.metadata().map_err(|_| "catalog file unavailable")?;
-    if !metadata.is_file() || metadata.dev() != first.dev() || metadata.ino() != first.ino() {
-        return Err("catalog file changed while opening");
-    }
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "cannot read catalog file")?;
-    if bytes.len() > limit {
-        return Err("oversized catalog file");
-    }
-    Ok(bytes)
-}
 impl Catalog {
     #[cfg(test)]
     pub(crate) fn open(
@@ -133,58 +99,35 @@ impl Catalog {
         Self::open_with_trust(root, TrustStore::single(publisher, key)?)
     }
     pub(crate) fn open_with_trust(root: &Path, trust: TrustStore) -> Result<Self, &'static str> {
-        real_directory(root)?;
         let mut entries = BTreeMap::new();
-        let mut directories = 0;
-        for id_entry in fs::read_dir(root).map_err(|_| "catalog unavailable")? {
-            let id_entry = id_entry.map_err(|_| "catalog unavailable")?;
-            let id = id_entry
-                .file_name()
-                .into_string()
-                .map_err(|_| "invalid catalog ID")?;
-            directories += 1;
-            if directories > MAX_RELEASES || !module_bundle::valid_id(&id) {
-                return Err("invalid or excessive catalog IDs");
+        visit_releases(root, |id, version, directory| {
+            let signed: SignedRelease =
+                serde_json::from_slice(&safe_read(&directory.join("release.json"), 16384)?)
+                    .map_err(|_| "invalid signed module release")?;
+            if signed.release.id != id || signed.release.version != version {
+                return Err("catalog path differs from signed release");
             }
-            real_directory(&id_entry.path())?;
-            for version_entry in fs::read_dir(id_entry.path()).map_err(|_| "catalog unavailable")? {
-                let version_entry = version_entry.map_err(|_| "catalog unavailable")?;
-                let version = version_entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| "invalid catalog version")?;
-                if entries.len() >= MAX_RELEASES || !module_bundle::valid_version(&version) {
-                    return Err("invalid or excessive catalog releases");
-                }
-                let directory = version_entry.path();
-                real_directory(&directory)?;
-                let signed: SignedRelease =
-                    serde_json::from_slice(&safe_read(&directory.join("release.json"), 16384)?)
-                        .map_err(|_| "invalid signed module release")?;
-                if signed.release.id != id || signed.release.version != version {
-                    return Err("catalog path differs from signed release");
-                }
-                let executable = directory.join("module");
-                let bytes = safe_read(&executable, MAX_ARTIFACT)?;
-                let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
-                module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
-                let admission = AdmissionRecord::read(&directory, &signed.release)?;
-                if entries
-                    .insert(
-                        (id.clone(), version),
-                        Entry {
-                            signed,
-                            executable,
-                            admission,
-                            revoked: trust.is_revoked(&id),
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err("duplicate module release");
-                }
+            let executable = directory.join("module");
+            let bytes = safe_read(&executable, MAX_ARTIFACT)?;
+            let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
+            module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
+            let admission = AdmissionRecord::read(directory, &signed.release)?;
+            if entries
+                .insert(
+                    (id.to_owned(), version.to_owned()),
+                    Entry {
+                        signed,
+                        executable,
+                        admission,
+                        revoked: trust.is_revoked(id),
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate module release");
             }
-        }
+            Ok(())
+        })?;
         Ok(Self {
             root: root.to_path_buf(),
             trust,

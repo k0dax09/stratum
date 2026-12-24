@@ -1,8 +1,9 @@
 //! Global offline admission of an already-signed module. This command never
 //! appoints a publisher, dispatches a task, runs an artifact, or edits trust.
 use crate::{
+    catalog_fs::{self, MAX_RELEASES},
     module_bundle::{self, SignedRelease, MAX_ARTIFACT},
-    module_catalog::{self, AdmissionRecord, AdmissionSource, Catalog, MAX_RELEASES},
+    module_catalog::{AdmissionRecord, AdmissionSource, Catalog},
     publisher_trust::TrustStore,
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -91,12 +92,10 @@ fn receipt(signed: &SignedRelease, status: &'static str) -> Admission {
 }
 
 fn read_bundle(path: &Path) -> Result<(SignedRelease, Vec<u8>), &'static str> {
-    module_catalog::real_directory(path)?;
-    let signed: SignedRelease = serde_json::from_slice(&module_catalog::safe_read(
-        &path.join("release.json"),
-        16384,
-    )?)
-    .map_err(|_| "invalid signed module release")?;
+    catalog_fs::real_directory(path)?;
+    let signed: SignedRelease =
+        serde_json::from_slice(&catalog_fs::safe_read(&path.join("release.json"), 16384)?)
+            .map_err(|_| "invalid signed module release")?;
     if path.file_name().and_then(|name| name.to_str()) != Some(&signed.release.version)
         || path
             .parent()
@@ -115,7 +114,7 @@ fn read_bundle(path: &Path) -> Result<(SignedRelease, Vec<u8>), &'static str> {
     if names != ["module", "release.json"] {
         return Err("staged release must contain exactly module and release.json");
     }
-    let artifact = module_catalog::safe_read(&path.join("module"), MAX_ARTIFACT)?;
+    let artifact = catalog_fs::safe_read(&path.join("module"), MAX_ARTIFACT)?;
     Ok((signed, artifact))
 }
 
@@ -127,7 +126,7 @@ impl Drop for Staging {
 }
 
 fn staging(parent: &Path) -> Result<Staging, &'static str> {
-    module_catalog::real_directory(parent)?;
+    catalog_fs::real_directory(parent)?;
     let rng = SystemRandom::new();
     for _ in 0..4 {
         let mut random = [0u8; 16];
@@ -196,7 +195,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> Result<(), AdmissionFailure> {
 }
 
 fn lock_catalog_classified(root: &Path) -> Result<File, AdmissionFailure> {
-    module_catalog::real_directory(root).map_err(AdmissionFailure::unavailable)?;
+    catalog_fs::real_directory(root).map_err(AdmissionFailure::unavailable)?;
     let file = File::open(root).map_err(|_| {
         AdmissionFailure::unavailable("cannot open catalog directory for admission lock")
     })?;
@@ -230,9 +229,9 @@ fn publish_staged(
     sync: impl Fn(&Path) -> Result<(), &'static str>,
 ) -> Result<(), AdmissionFailure> {
     // Any concurrent writer must win create, never overwrite an existing release.
-    module_catalog::real_directory(root).map_err(AdmissionFailure::unavailable)?;
+    catalog_fs::real_directory(root).map_err(AdmissionFailure::unavailable)?;
     if id.exists() {
-        module_catalog::real_directory(id).map_err(AdmissionFailure::unavailable)?;
+        catalog_fs::real_directory(id).map_err(AdmissionFailure::unavailable)?;
         rename_noreplace(staged_version, destination)?;
         sync(id).map_err(AdmissionFailure::uncertain)?;
     } else {
@@ -312,7 +311,7 @@ pub(crate) fn admit_signed(
     let id = root.join(&release.id);
     let destination = id.join(&release.version);
     match fs::symlink_metadata(&id) {
-        Ok(_) => module_catalog::real_directory(&id).map_err(AdmissionFailure::unavailable)?,
+        Ok(_) => catalog_fs::real_directory(&id).map_err(AdmissionFailure::unavailable)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if fs::read_dir(root)
                 .map_err(|_| AdmissionFailure::unavailable("catalog unavailable"))?

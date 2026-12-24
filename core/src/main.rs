@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod catalog_fs;
 mod contract;
 mod db;
 mod host;

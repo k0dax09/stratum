@@ -146,9 +146,9 @@ pub(crate) fn check(id: &str, version: &str) -> Result<Envelope, &'static str> {
         .ok_or("local script directory not configured")?;
     let dir = root.join(id).join(version);
     for p in [&root, &root.join(id), &dir] {
-        crate::module_catalog::real_directory(p)?;
+        crate::catalog_fs::real_directory(p)?;
     }
-    let signed: SignedScript = serde_json::from_slice(&crate::module_catalog::safe_read(
+    let signed: SignedScript = serde_json::from_slice(&crate::catalog_fs::safe_read(
         &dir.join("script.json"),
         16384,
     )?)
@@ -157,7 +157,7 @@ pub(crate) fn check(id: &str, version: &str) -> Result<Envelope, &'static str> {
     {
         return Err("script ID, version or schema mismatch");
     }
-    let data = crate::module_catalog::safe_read(&dir.join("script"), MAX_SCRIPT)?;
+    let data = crate::catalog_fs::safe_read(&dir.join("script"), MAX_SCRIPT)?;
     let request = Envelope::ping(id);
     let mut input = Vec::new();
     request

@@ -1,16 +1,14 @@
 //! Independent script catalog: source artifacts, not installed modules.
 use crate::publisher_trust::TrustStore;
 use crate::{
-    module_bundle::{self, MAX_SCRIPT},
-    module_catalog::{real_directory, safe_read},
+    catalog_fs::{real_directory, safe_read, visit_releases},
+    module_bundle::MAX_SCRIPT,
     script_release::{self, ScriptRelease, SignedScript},
 };
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
-const MAX_RELEASES: usize = 64;
 struct Entry {
     signed: SignedScript,
     executable: PathBuf,
@@ -30,49 +28,29 @@ impl Catalog {
     }
     pub(crate) fn open_with_trust(root: &Path, trust: TrustStore) -> Result<Self, &'static str> {
         trust.require_script_policy()?;
-        real_directory(root)?;
         let mut entries = BTreeMap::new();
-        let mut directories = 0;
-        for id_entry in fs::read_dir(root).map_err(|_| "catalog unavailable")? {
-            let id_entry = id_entry.map_err(|_| "catalog unavailable")?;
-            let id = id_entry
-                .file_name()
-                .into_string()
-                .map_err(|_| "invalid catalog ID")?;
-            directories += 1;
-            if directories > MAX_RELEASES || !module_bundle::valid_id(&id) {
-                return Err("invalid or excessive catalog IDs");
+        visit_releases(root, |id, version, directory| {
+            let signed: SignedScript =
+                serde_json::from_slice(&safe_read(&directory.join("script.json"), 16384)?)
+                    .map_err(|_| "invalid signed script release")?;
+            if signed.script.id != id || signed.script.version != version {
+                return Err("catalog path differs from signed release");
             }
-            real_directory(&id_entry.path())?;
-            for version_entry in fs::read_dir(id_entry.path()).map_err(|_| "catalog unavailable")? {
-                let version_entry = version_entry.map_err(|_| "catalog unavailable")?;
-                let version = version_entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| "invalid catalog version")?;
-                if entries.len() >= MAX_RELEASES || !module_bundle::valid_version(&version) {
-                    return Err("invalid or excessive catalog releases");
-                }
-                let directory = version_entry.path();
-                real_directory(&directory)?;
-                let signed: SignedScript =
-                    serde_json::from_slice(&safe_read(&directory.join("script.json"), 16384)?)
-                        .map_err(|_| "invalid signed script release")?;
-                if signed.script.id != id || signed.script.version != version {
-                    return Err("catalog path differs from signed release");
-                }
-                let executable = directory.join("script");
-                let bytes = safe_read(&executable, MAX_SCRIPT)?;
-                let (publisher, key) = trust.select(&id, Some(&signed.script.publisher))?;
-                script_release::verify(&signed, &publisher, &key, &bytes)?;
-                if entries
-                    .insert((id.clone(), version), Entry { signed, executable })
-                    .is_some()
-                {
-                    return Err("duplicate script release");
-                }
+            let executable = directory.join("script");
+            let bytes = safe_read(&executable, MAX_SCRIPT)?;
+            let (publisher, key) = trust.select(id, Some(&signed.script.publisher))?;
+            script_release::verify(&signed, &publisher, &key, &bytes)?;
+            if entries
+                .insert(
+                    (id.to_owned(), version.to_owned()),
+                    Entry { signed, executable },
+                )
+                .is_some()
+            {
+                return Err("duplicate script release");
             }
-        }
+            Ok(())
+        })?;
         Ok(Self { trust, entries })
     }
     pub(crate) fn list(&self) -> Vec<ScriptRelease> {
@@ -115,6 +93,7 @@ impl Catalog {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::fs;
     #[test]
     fn valid_signature_from_other_script_publisher_does_not_transfer_id() {
         let tmp = tempfile::tempdir().unwrap();
