@@ -71,6 +71,7 @@ run_stage() {
 manifest=core/Cargo.toml
 run_stage workspace python tests/check_workspace.py
 run_stage layout python tests/check_layout.py
+run_stage layout-regressions python tests/test_check_layout.py
 run_stage rustfmt cargo fmt --manifest-path "$manifest" --all -- --check
 run_stage rust-default cargo test --manifest-path "$manifest" --workspace --locked --offline
 run_stage rust-postgres-feature cargo test --manifest-path "$manifest" --workspace --locked --offline --features postgres-storage

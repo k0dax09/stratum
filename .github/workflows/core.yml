@@ -110,6 +110,7 @@ jobs:
           bash -n tools/verify-local.sh
           tools/verify-local.sh --help >/dev/null
           if tools/verify-local.sh --invalid-option >/dev/null 2>&1; then exit 1; fi
+          python3 tests/test_check_layout.py
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
       - run: bash deploy/build.sh
