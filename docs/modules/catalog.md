@@ -101,6 +101,52 @@ stratumctl module-report classroom capacity-01 capacity-report 0.1.0 "$ARTIFACT_
 Офлайн-тест сборки и подписи: `python3 tests/integration/capacity-module.py
 --artifact "$artifact"` (собранный debug stratum-core нужен для инспектора).
 
+## Проверка состояния служб: service-health {#service-health}
+
+Отдельный Rust-модуль `modules/service-health/` версии 0.1.0 использует
+`read_report` и только `service.read`. Он получает от агента состояния
+от одной до четырёх **явно выбранных** systemd-служб. Никаких собственных
+вызовов systemctl, D-Bus, сетевых запросов или изменения служб.
+
+| Состояние наблюдений | Статус отчёта |
+| --- | --- |
+| Все активны | `ok` |
+| Есть неактивные, неизвестные или ошибки чтения | `warning` |
+| Есть отсутствующие или завершившиеся с ошибкой службы | `critical` |
+
+При одновременных проблемах возвращается наиболее строгий статус.
+Семь метрик содержат число запрошенных служб и отдельные количества
+`active`, `inactive`, `failed`, `missing`, `unknown`, `query_error`.
+Это оценка ожидаемо активных служб, а не проверка их прикладной
+работоспособности. Для точной диагностики отдельной службы запросите
+её одну; длинные имена не повторяются в ответе, ограниченном 512 байтами.
+Запрос без служб или с несвязанными наблюдениями отклоняется.
+
+Сборка и подпись по аналогии с capacity-report:
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --offline \
+  -p stratum-service-health --release --target x86_64-unknown-linux-gnu
+artifact="$PWD/core/target/x86_64-unknown-linux-gnu/release/stratum-service-health"
+python3 sdk/stratum_module.py check --directory modules/service-health --artifact "$artifact"
+python3 sdk/stratum_module.py pack --directory modules/service-health \
+  --artifact "$artifact" --key "$PUBLISHER_KEY" --output /absolute/staging/service-health-0.1.0.stratummod
+```
+
+После явного доверия издателю, установки и выдачи локальных прав
+`module.run`, `service.read` и соответствующей политики ID:
+
+```sh
+stratumctl module-report classroom services-01 service-health 0.1.0 "$ARTIFACT_SHA256" --service sshd.service
+```
+
+Используйте существующие имена служб целевой системы. Пока агент
+поддерживает наблюдение systemd, но не runit; на неподдерживаемой машине
+вызов не должен выдаваться за успешную проверку. Никакой автоперезапуск
+не включается. Офлайн-контракт и подпись проверяются через
+`python3 tests/integration/service-health-module.py --artifact "$artifact"`.
+Публичный релиз и полноценная приёмка на ALT p11 не выполнены.
+
 ## Концепции модулей {#module-concepts}
 
 В текущем ядре испытан внешний модуль [сбора версии Linux](/architecture/modules#os-release-contract). Ниже перечислены проектные применения общей очереди, групп и журнала.

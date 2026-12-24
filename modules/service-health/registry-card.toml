@@ -1,0 +1,4 @@
+# Optional unsigned registry metadata; reviewed separately from the release.
+title = "Service health"
+description = "Read-only report of requested systemd services: active, inactive, failed, missing, unknown and query errors."
+source_repo = "https://github.com/k0dax09/stratum"

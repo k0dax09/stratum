@@ -1,0 +1,9 @@
+# Example publisher ID; sign with a local key explicitly trusted by the operator.
+id = "service-health"
+version = "0.1.0"
+publisher = "stratum-local"
+author = "Stratum contributors"
+license = "AGPL-3.0-only"
+schema = "read_report"
+platform = "linux-x86_64-static"
+permissions = ["service.read"]
