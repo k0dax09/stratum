@@ -14,24 +14,42 @@ Stratum. Управление группами компьютеров
   modules                          Общий каталог подписанных модулей (admin, JSON)
   module-search [--query TEXT] [--id ID] [--version VERSION] [--publisher ID]
                 [--schema SCHEMA] [--platform PLATFORM] [--capability PERMISSION]  Поиск (admin, JSON)
-  module-import КАТАЛОГ            Подключить подписанный релиз к каталогу (admin, HTTPS)
+  module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]  Офлайн метаданные и проверка пакета (JSON)
+  module-import FILE.stratummod|КАТАЛОГ  Подключить подписанный релиз к каталогу (admin, HTTPS)
+  module-registry-list             Сохранённый публичный индекс (admin, JSON)
+  module-registry-refresh          Обновить подписанный индекс (admin, HTTPS)
+  module-registry-import SEQUENCE ID VERSION PACKAGE_SHA256  Подключить точный релиз (admin, HTTPS)
   module-admissions                Квитанции приёма подписанных релизов (admin, JSON)
+  module-admission-errors          Ограниченная история ошибок импорта (admin, JSON)
   module-revoked                   Отозванные релизы общего каталога (admin, JSON)
   module-trust-history             История действующей файловой политики (admin, JSON)
   module-trust-status GROUP        Последние наблюдения политики модулей (JSON)
+  module-observations GROUP ID     Последние квитанции жизненного цикла модуля (JSON)
+  module-update-candidates GROUP ID DEVICE  Доступные версии локального каталога (admin, JSON)
+  module-update-overview GROUP ID  Обзор обновлений полной группы до 64 устройств (admin, JSON)
+  module-transition-plan GROUP ID installed|removed VERSION SHA256  Проверить точную квитанцию всей группы (admin, JSON)
+  module-install-preview GROUP ID VERSION SHA256  Проверить план установки без назначения (admin, HTTPS)
   module-install ГРУППА ЗАПРОС ID ВЕРСИЯ [SHA256]   Установить точный модуль (admin, JSON)
   module-update ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA   Заменить точный релиз (admin)
   module-restore ГРУППА ЗАПРОС ID OLD_VER OLD_SHA NEW_VER NEW_SHA  Восстановить удалённый релиз (admin)
   module-remove ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256    Удалить точный релиз (admin)
+    Для module-install/update/restore/remove можно добавить --expect-device ID ...,
+    чтобы закрепить проверенный полный состав (для установки — с явным SHA256).
   module-status ГРУППА ЗАПРОС ID   Запросить фактическое состояние на группе (admin)
   module-invoke ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256     Запустить точную ping-схему модуля
   module-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ RPM_VER  Вызвать точную package_assess-схему
-  module-report ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 [--inventory] [--os-release] [--package NAME]...  Получить отчёт
+  module-report ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 [--inventory] [--os-release] [--package NAME]... [--service UNIT]...  Получить отчёт
   module-results ГРУППА BATCH_ID   Результаты установки для всего назначения (JSON)
   rollouts [BEFORE_AT BEFORE_ID]  Список планов обновления и курсор (admin, JSON)
   rollout ID                       Просмотр плана обновления (admin, JSON)
   rollout-recovery ID              Состояние остановленных заданий (admin, JSON)
   rollout-proof ID TASK_ID         Проверенное доказательство восстановления (admin, JSON)
+  rollout-health-challenge ID TASK_ID  Свежий challenge восстановления (экспериментальный v6, admin, JSON)
+  service-operation-epoch --lab-only  Явно активировать эпоху стенда (admin, HTTPS)
+  service-operation-submit FILE --lab-only  Создать точную операцию из JSON (admin, HTTPS)
+  service-operation-inspect ID   Просмотр квитанции стенда (admin, HTTPS)
+  reconciliation-fences GROUP service|rollout [--device ID] [--after CURSOR]  Блокировки (HTTPS, JSON)
+  support-export GROUP /absolute/private/new.json  Локальная сводка без идентификаторов
   groups                           Показать доступные группы
   group-create ГРУППА              Создать группу (администратор)
   invite ГРУППА УСТРОЙСТВО [СЕК]    Выдать приглашение (администратор)
@@ -66,11 +84,12 @@ Stratum. Управление группами компьютеров
 
 На стороне оператора задайте STRATUM_CORE_URL и STRATUM_CORE_TOKEN.
 Для собственного центра сертификации задайте STRATUM_CORE_CA_CERT.
+Удалённые операции с модулями и сценариями требуют HTTPS.
 Для enroll задайте HTTPS-адрес, STRATUM_CORE_CA_CERT и STRATUM_CORE_AGENT_DB.
 Для module-check ID задайте STRATUM_MODULE_DIR и STRATUM_TRUSTED_MODULES (ID через запятую).
 Для module-check без ID задайте STRATUM_CORE_OS_RELEASE_MODULE_DIR
 и STRATUM_CORE_OS_RELEASE_GRANT=os_release.read. Право задаётся явно.
-Для enroll и module-check путь к stratum-core задаётся через STRATUM_CORE_BIN,
+Для enroll, module-check, module-package-inspect и module-import FILE.stratummod путь к stratum-core задаётся через STRATUM_CORE_BIN,
 если команда отсутствует в PATH.
 
 Используйте прежний ID запроса при повторе того же назначения.
@@ -92,12 +111,90 @@ if [[ $# == 0 || $1 == --help || $1 == -h || $1 == help || ${2:-} == --help ]]; 
 fi
 
 package_pattern='^[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,127}$'
+service_pattern='^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,119}[.]service$'
 id_pattern='^[a-zA-Z0-9_-]{1,64}$'
 module_version_pattern='^[a-zA-Z0-9]([a-zA-Z0-9._+-]{0,62}[a-zA-Z0-9])?$'
 version_pattern='^[a-zA-Z0-9:._+~^-]{1,128}$'
 action=$1
 group=${2:-}
+# Optional explicit reviewed roster. Keep the original positional contract;
+# parse only a suffix on lifecycle writers, and never re-fetch this roster.
+reviewed_device_ids=()
 case "$action" in
+  module-install|module-update|module-restore|module-remove)
+    module_args=("$@")
+    # IDs in the existing positional grammar can themselves equal the new
+    # flag name. Only inspect the suffix after every required positional.
+    case "$action" in
+      module-update|module-restore) position=8 ;;
+      module-remove) position=6 ;;
+      module-install)
+        position=5
+        if [[ ${module_args[5]:-} && ${module_args[5]} != --expect-device ]]; then
+          position=6  # optional positional SHA256
+        fi
+        ;;
+    esac
+    if (( position < ${#module_args[@]} )); then
+      (( (${#module_args[@]} - position) % 2 == 0 )) || fail 'неполный --expect-device'
+      declare -A reviewed_seen=()
+      for (( i=position; i<${#module_args[@]}; i+=2 )); do
+        device=${module_args[i+1]}
+        [[ ${module_args[i]} == --expect-device && $device =~ $id_pattern ]] ||
+          fail 'укажите --expect-device и ID устройства'
+        [[ -z ${reviewed_seen[$device]+x} ]] || fail 'устройство повторено'
+        (( ${#reviewed_device_ids[@]} < 64 )) || fail 'максимум 64 устройства'
+        reviewed_seen[$device]=1
+        reviewed_device_ids+=("$device")
+      done
+      set -- "${module_args[@]:0:position}"
+    fi
+    ;;
+esac
+case "$action" in
+  module-package-inspect)
+    [[ $# == 2 || ( $# == 6 && $3 == --publisher && $4 =~ $id_pattern && $5 == --public-key && $6 =~ ^[0-9a-f]{64}$ ) ]] ||
+      fail 'укажите FILE.stratummod и при необходимости оба --publisher ID --public-key HEX'
+    bin=${STRATUM_CORE_BIN:-stratum-core}
+    command -v -- "$bin" >/dev/null || fail 'укажите путь к stratum-core в STRATUM_CORE_BIN'
+    unset STRATUM_CORE_TOKEN STRATUM_CORE_ADMIN_TOKEN STRATUM_CORE_AGENT_TOKEN
+    exec "$bin" "$@"
+    ;;
+  support-export)
+    [[ $# == 3 && $group =~ $id_pattern && $3 == /*.json ]] || fail 'укажите группу и абсолютный путь нового JSON'
+    bin=${STRATUM_CORE_BIN:-stratum-core}
+    command -v -- "$bin" >/dev/null || fail 'укажите путь к stratum-core в STRATUM_CORE_BIN'
+    exec "$bin" "$@"
+    ;;
+  service-operation-epoch)
+    [[ $# == 2 && $group == --lab-only ]] || fail 'укажите --lab-only'
+    ;;
+  service-operation-submit)
+    [[ $# == 3 && $3 == --lab-only && -f $group && ! -L $group ]] || fail 'укажите обычный JSON-файл и --lab-only'
+    ;;
+  service-operation-inspect)
+    [[ $# == 2 && $group =~ ^[0-9a-f]{32}$ ]] || fail 'укажите ID операции из 32 hex'
+    ;;
+  reconciliation-fences)
+    [[ $# -ge 3 && $# -le 7 && $group =~ $id_pattern && ($3 == service || $3 == rollout) ]] || fail 'укажите группу и service или rollout'
+    fence_query="group=$group&source=$3"
+    declare -A fence_seen=()
+    fence_args=("${@:4}")
+    (( ${#fence_args[@]} % 2 == 0 )) || fail 'неполный фильтр'
+    for (( i=0; i<${#fence_args[@]}; i+=2 )); do
+      name=${fence_args[i]} value=${fence_args[i+1]}
+      case "$name" in
+        --device) [[ $value =~ $id_pattern ]] || fail 'неверное устройство' ;;
+        --after)
+          if [[ $3 == service ]]; then [[ $value =~ ^[0-9a-f]{32}$ && $value != 00000000000000000000000000000000 ]] || fail 'неверный курсор'
+          else [[ $value =~ ^[1-9][0-9]{0,18}$ ]] || fail 'неверный курсор'; fi ;;
+        *) fail 'неизвестный фильтр' ;;
+      esac
+      [[ -z ${fence_seen[$name]+x} ]] || fail 'фильтр повторён'
+      fence_seen[$name]=1
+      fence_query+="&${name#--}=$value"
+    done
+    ;;
   module-results|script-results)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
     ;;
@@ -126,7 +223,7 @@ case "$action" in
           [[ $value == linux-x86_64-static || $value == linux-x86_64-python3 ]] || fail 'неизвестная платформа модуля'
           name=platform;;
         --capability)
-          [[ $value == inventory.read || $value == os_release.read || $value == package.read ]] || fail 'неизвестное право модуля'
+          [[ $value == inventory.read || $value == os_release.read || $value == package.read || $value == service.read ]] || fail 'неизвестное право модуля'
           name=capability;;
         *) fail 'неизвестный поисковый фильтр';;
       esac
@@ -139,11 +236,25 @@ case "$action" in
   module-trust-status)
     [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите группу'
     ;;
-  modules|scripts|module-admissions|module-revoked|module-trust-history)
+  module-update-candidates)
+    [[ $# == 4 && $group =~ $id_pattern && $3 =~ $id_pattern && $3 != os-release && $3 != os_release && $4 =~ $id_pattern ]] || fail 'укажите группу, ID модуля и устройство'
+    ;;
+  module-observations|module-update-overview)
+    [[ $# == 3 && $group =~ $id_pattern && $3 =~ $id_pattern && $3 != os-release && $3 != os_release ]] || fail 'укажите группу и ID управляемого модуля'
+    ;;
+  module-transition-plan)
+    [[ $# == 6 && $group =~ $id_pattern && $3 =~ $id_pattern && $3 != os-release && $3 != os_release &&
+       ( $4 == installed || $4 == removed ) && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ ]] ||
+      fail 'укажите группу, ID модуля, installed/removed, версию и SHA256 предыдущего релиза'
+    ;;
+  modules|scripts|module-admissions|module-admission-errors|module-revoked|module-trust-history|module-registry-list|module-registry-refresh)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
     ;;
+  module-registry-import)
+    [[ $# == 5 && $group =~ ^[1-9][0-9]{0,15}$ && $group -le 9007199254740991 && $3 =~ $id_pattern && $4 =~ $module_version_pattern && $4 != *..* && $5 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите номер индекса, ID, версию и SHA256 пакета'
+    ;;
   module-import)
-    [[ $# == 2 && -n $group ]] || fail 'укажите каталог с release.json и module'
+    [[ $# == 2 && -n $group ]] || fail 'укажите FILE.stratummod или каталог с release.json и module'
     ;;
   script-check)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ $module_version_pattern && $3 != *..* ]] || fail 'укажите ID сценария и версию'
@@ -157,12 +268,30 @@ case "$action" in
     ;;
   module-report)
     [[ $# -ge 7 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, версию, SHA256 и наблюдения'
-    report_inventory=false;report_os=false;report_packages=(); args=("${@:7}"); index=0
+    report_inventory=false
+    report_os=false
+    report_packages=()
+    report_services=()
+    args=("${@:7}")
+    index=0
     while (( index < ${#args[@]} )); do
       case "${args[index]}" in
-        --inventory) [[ $report_inventory == false ]] || fail 'повтор --inventory'; report_inventory=true;;
-        --os-release) [[ $report_os == false ]] || fail 'повтор --os-release'; report_os=true;;
-        --package) index=$((index+1)); [[ $index -lt ${#args[@]} && ${args[index]} =~ $package_pattern && ${#report_packages[@]} -lt 4 ]] || fail 'укажите до четырёх имён пакетов';for name in "${report_packages[@]}";do [[ $name != "${args[index]}" ]] || fail 'пакет повторён';done;report_packages+=("${args[index]}");;
+        --inventory)
+          [[ $report_inventory == false ]] || fail 'повтор --inventory'
+          report_inventory=true;;
+        --os-release)
+          [[ $report_os == false ]] || fail 'повтор --os-release'
+          report_os=true;;
+        --package)
+          index=$((index+1))
+          [[ $index -lt ${#args[@]} && ${args[index]} =~ $package_pattern && ${#report_packages[@]} -lt 4 ]] || fail 'укажите до четырёх имён пакетов'
+          for name in "${report_packages[@]}"; do [[ $name != "${args[index]}" ]] || fail 'пакет повторён'; done
+          report_packages+=("${args[index]}");;
+        --service)
+          index=$((index+1))
+          [[ $index -lt ${#args[@]} && ${args[index]} =~ $service_pattern && ${args[index]} != *..* && ${#report_services[@]} -lt 4 ]] || fail 'укажите до четырёх имён .service'
+          for name in "${report_services[@]}"; do [[ $name != "${args[index]}" ]] || fail 'служба повторена'; done
+          report_services+=("${args[index]}");;
         *) fail 'неизвестное наблюдение';;
       esac
       index=$((index+1))
@@ -178,10 +307,16 @@ case "$action" in
   module-remove)
     [[ $# == 6 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern && $5 =~ $module_version_pattern && $5 != *..* && $6 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, запрос, ID, ожидаемую версию и SHA256'
     ;;
+  module-install-preview)
+    [[ $# == 5 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $module_version_pattern && $4 != *..* && $5 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите группу, ID, версию и SHA256'
+    ;;
   module-install)
     [[ $# -ge 5 && $# -le 6 && $group =~ $id_pattern && $3 =~ $id_pattern && $4 =~ $id_pattern &&
        $5 =~ $module_version_pattern && $5 != *..* && ( $# == 5 || $6 =~ ^[0-9a-f]{64}$ ) ]] ||
       fail 'укажите группу, ID запроса, ID модуля, версию и необязательный SHA256'
+    if (( ${#reviewed_device_ids[@]} > 0 && $# != 6 )); then
+      fail 'закреплённый состав требует явный SHA256 устанавливаемого релиза'
+    fi
     ;;
   rollouts)
     [[ $# == 1 || ( $# == 3 && $group =~ ^[0-9]{1,19}$ && $3 =~ $id_pattern ) ]] ||
@@ -190,7 +325,7 @@ case "$action" in
   rollout|rollout-recovery)
     [[ $# == 2 && $group =~ $id_pattern ]] || fail 'укажите ID плана'
     ;;
-  rollout-proof)
+  rollout-proof|rollout-health-challenge)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] ||
       fail 'укажите ID плана и положительный числовой ID задания'
     ;;
@@ -280,17 +415,48 @@ elif [[ ! $url =~ $loopback_pattern ]]; then
   fail 'задайте STRATUM_CORE_URL (HTTPS или HTTP на 127.0.0.1 либо [::1])'
 fi
 
+# Managed module/script operations always use HTTPS; the HTTP loopback mode
+# remains available for ordinary prototype inventory and package checks.
+case "$action" in
+  modules|module-*|scripts|script-*|service-operation-*|reconciliation-fences)
+    [[ $url =~ $https_pattern ]] || fail 'модули и сценарии требуют HTTPS'
+    ;;
+esac
+
 request() {
   printf 'Authorization: Bearer %s\n' "$token" |
     env -u STRATUM_CORE_TOKEN -u STRATUM_CORE_ADMIN_TOKEN -u STRATUM_CORE_AGENT_TOKEN curl -q --noproxy '*' --silent --show-error \
       --fail-with-body --max-time 10 --header @- "${tls[@]}" "$@"
 }
 
+# Package preflight is offline and must finish before any HTTP request.
+# Capture the exact validated bytes in a private temporary file rather than
+# rereading the input path or piping an unsuccessful validator into curl.
+import_package() (
+  local package=$1 bin tmp
+  [[ $url =~ $https_pattern ]] || fail 'импорт модуля требует HTTPS'
+  bin=${STRATUM_CORE_BIN:-stratum-core}
+  command -v -- "$bin" >/dev/null || fail 'для .stratummod укажите путь к stratum-core в STRATUM_CORE_BIN'
+  umask 077
+  tmp=$(mktemp -d) || fail 'не удалось создать временный каталог'
+  trap 'rm -f -- "$tmp/envelope"; rmdir -- "$tmp"' EXIT
+  env -u STRATUM_CORE_TOKEN -u STRATUM_CORE_ADMIN_TOKEN -u STRATUM_CORE_AGENT_TOKEN \
+    "$bin" module-package-envelope "$package" >"$tmp/envelope" || fail 'некорректный пакет .stratummod'
+  env -u STRATUM_CORE_TOKEN -u STRATUM_CORE_ADMIN_TOKEN -u STRATUM_CORE_AGENT_TOKEN curl -q --noproxy '*' --silent --show-error \
+    --fail-with-body --max-time 30 --header '@/dev/fd/3' "${tls[@]}" \
+    --header 'Content-Type: application/json' --data-binary @- "$url/v1/modules/import" \
+    3< <(printf 'Authorization: Bearer %s\n' "$token") <"$tmp/envelope"
+)
+
 # Stream large inputs through stdin, keeping the bearer header in a separate
 # inherited file descriptor. Neither token nor artifact becomes argv data.
 import_module() {
   local directory=$1 manifest artifact manifest_size artifact_size expected actual
   [[ $url =~ $https_pattern ]] || fail 'импорт модуля требует HTTPS'
+  if [[ $directory == *.stratummod ]];then
+    import_package "$directory"
+    return
+  fi
   manifest="$directory/release.json"
   artifact="$directory/module"
   [[ -f $manifest && ! -L $manifest && -f $artifact && ! -L $artifact ]] ||
@@ -326,6 +492,81 @@ post() {
   request "$url/v1/$endpoint" --header 'Content-Type: application/json' --data "$payload" "$@"
 }
 
+reviewed_roster() {
+  if (( ${#reviewed_device_ids[@]} > 0 )); then
+    jq -nc '$ARGS.positional | sort' --args -- "${reviewed_device_ids[@]}"
+  else
+    request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)'
+  fi
+}
+
+transition_plan() {
+  local module=$1 state=$2 version=$3 digest=$4 overview plan
+  if ! overview=$(request "$url/v1/modules/update-overview?group=$group&id=$module"); then
+    if [[ -n $overview ]]; then
+      jq -ae 'if type=="object" and (.error|type=="string") then {error:.error} else empty end' <<<"$overview" || :
+    fi
+    fail 'не удалось получить полный обзор группы'
+  fi
+  # Reuse the server's exact task ordering and database-clock freshness
+  # classification. Do not compare i64 task IDs or infer semantic versions
+  # in jq; its JSON number representation is not an exact i64 clock.
+  plan=$(jq -ce --arg group "$group" --arg module_id "$module" --arg state "$state" --arg version "$version" --arg digest "$digest" '
+    def known: ["unobserved","missing","removed","invalid_report","stale","current_release_unverified","publisher_mismatch","unsupported_version","candidates","no_comparable_later","no_later_local_release"];
+    def installed_status: ["current_release_unverified","publisher_mismatch","unsupported_version","candidates","no_comparable_later","no_later_local_release"];
+    def valid_item:
+      . as $item |
+      ($item.device|type=="string" and test("^[A-Za-z0-9_-]{1,64}$")) and
+      ($item.status|type=="string") and (known|index($item.status)!=null) and
+      (if $item.status=="unobserved" then $item.observation==null
+       elif $item.status=="stale" then ($item.observation|type=="object")
+       else
+         ($item.observation|type=="object") and ($item.latest_task|type=="object") and
+         $item.latest_task.status=="applied" and
+         ($item.latest_task.id|type=="number" and .>=1 and floor==.) and
+         ($item.observation.task_id|type=="number" and .>=1 and floor==.) and
+         ($item.observation.received_at|type=="number" and .>=0 and floor==.) and
+         ($item.observation|has("source")) and
+         (if $item.status=="invalid_report" and $item.observation.source==null then true
+          else ($item.observation.source|type=="string") and
+               (["module_install","module_replace","module_remove","module_status"]|index($item.observation.source)!=null)
+          end) and
+         (if (installed_status|index($item.status)!=null) then $item.observation.state=="installed"
+          else $item.observation.state==$item.status end)
+       end);
+    def reason:
+      if .status=="stale" then "stale"
+      elif .status=="unobserved" then "unobserved"
+      elif .status=="invalid_report" then "invalid_report"
+      elif .status=="missing" then "missing"
+      elif .observation.state!=$state then "state_mismatch"
+      elif .observation.version!=$version or .observation.sha256!=$digest then "pin_mismatch"
+      else "receipt_matched" end;
+    . as $overview |
+    if .group!=$group or .module!=$module_id or .catalog_scope!="local_verified_catalog_only" or .roster_limit!=64 or
+       ((.observed_at|type=="number" and .>=0 and floor==.)|not) or
+       ((.items|type=="array" and length<=64)|not) or
+       ((.items|map(.device)|length)==(.items|map(.device)|unique|length)|not) or
+       ((.items|all(valid_item))|not) or
+       ((.counts|type=="object")|not) or (.counts|keys)!=(known|sort) or
+       (.counts|[.[]]|add)!=(.items|length) or
+       (all(known[]; . as $status | $overview.counts[$status]==([$overview.items[]|select(.status==$status)]|length))|not)
+    then error("invalid complete module overview") else
+      (.items|sort_by(.device)|map({device,reason:reason,catalog_status:.status,
+          observed_state:.observation.state,observed_version:.observation.version,observed_sha256:.observation.sha256,
+          receipt_received_at:.observation.received_at})) as $items |
+      (if ($items|length)==0 then "empty_group"
+       elif ($items|all(.reason=="receipt_matched")) then "ready_at_receipt_snapshot"
+       else "not_ready" end) as $status |
+      {group:$group,module:$module_id,expected_state:$state,previous:{version:$version,sha256:$digest},
+       observed_at:$overview.observed_at,roster_limit:$overview.roster_limit,status:$status,
+       expected_devices:(if $status=="ready_at_receipt_snapshot" then [$items[].device] else null end),
+       items:$items,local_grants:"not_checked",target_compatibility:"not_checked"}
+    end' <<<"$overview") || fail 'неполный или недостоверный обзор группы'
+  jq -a . <<<"$plan"
+  jq -e '.status=="ready_at_receipt_snapshot"' <<<"$plan" >/dev/null || exit 2
+}
+
 render_tasks() {
   table 'if length == 0 then ["No tasks"] else
     (["TASK","DEVICE","ACTION","STATUS","RESULT"], (.[] | [.id,.device,.action.type,.status,(.detail // "-")]))
@@ -333,6 +574,28 @@ render_tasks() {
 }
 
 case "$action" in
+  service-operation-epoch)
+    request "$url/v1/service-operations/epoch" --request POST | jq -ae .
+    ;;
+  service-operation-submit)
+    # Read at most one bounded JSON body; don't allow a jq conversion to alter
+    # a 64-bit monotonic timestamp. The server validates exact wire types.
+    (
+      umask 077
+      tmp=$(mktemp)
+      trap 'rm -f -- "$tmp"' EXIT
+      head -c 2049 -- "$group" > "$tmp"
+      size=$(wc -c < "$tmp")
+      [[ $size -gt 0 && $size -le 2048 ]] || fail 'JSON превышает 2048 байтов или пуст'
+      request "$url/v1/service-operations" --header 'Content-Type: application/json' --data-binary @"$tmp" | jq -ae .
+    )
+    ;;
+  service-operation-inspect)
+    request "$url/v1/service-operations/$group" | jq -ae .
+    ;;
+  reconciliation-fences)
+    request "$url/v1/reconciliation/fences?$fence_query" | jq -ae .
+    ;;
   module-results|script-results)
     request "$url/v1/tasks?group=$group&batch_id=$3" | jq -ae .
     ;;
@@ -363,8 +626,21 @@ case "$action" in
   module-import)
     import_module "$group" | jq -ae .
     ;;
+  module-registry-list)
+    request "$url/v1/module-registry/releases" | jq -ae .
+    ;;
+  module-registry-refresh)
+    request "$url/v1/module-registry/refresh" --request POST --max-time 25 | jq -ae .
+    ;;
+  module-registry-import)
+    payload=$(jq -nc --argjson sequence "$group" --arg id "$3" --arg version "$4" --arg sha "$5" '{sequence:$sequence,id:$id,version:$version,package_sha256:$sha}')
+    post module-registry/import "$payload" --max-time 25 | jq -ae .
+    ;;
   module-admissions)
     request "$url/v1/modules/admissions" | jq -ae .
+    ;;
+  module-admission-errors)
+    request "$url/v1/modules/admission-errors" | jq -ae .
     ;;
   module-revoked)
     request "$url/v1/modules/revoked" | jq -ae .
@@ -374,6 +650,18 @@ case "$action" in
     ;;
   module-trust-status)
     request "$url/v1/modules/trust-status?group=$group" | jq -ae .
+    ;;
+  module-update-candidates)
+    request "$url/v1/modules/update-candidates?group=$group&id=$3&device=$4" | jq -ae .
+    ;;
+  module-update-overview)
+    request "$url/v1/modules/update-overview?group=$group&id=$3" | jq -ae .
+    ;;
+  module-transition-plan)
+    transition_plan "$3" "$4" "$5" "$6"
+    ;;
+  module-observations)
+    request "$url/v1/modules/observations?group=$group&id=$3" | jq -ae .
     ;;
   module-status)
     roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
@@ -388,7 +676,11 @@ case "$action" in
     elif [[ $action == module-report ]];then
       jq -e '.schema=="read_report"' <<<"$selected" >/dev/null || fail 'ожидался read_report-модуль'
       packages=$(jq -nc '$ARGS.positional' --args "${report_packages[@]}")
-      input=$(jq -nc --argjson inventory "$report_inventory" --argjson os "$report_os" --argjson packages "$packages" '{kind:"read_report",inventory:$inventory,os_release:$os,packages:$packages}')
+      services=$(jq -nc '$ARGS.positional' --args "${report_services[@]}")
+      if (( ${#report_services[@]} > 0 )); then
+        jq -e '.permissions | index("service.read") != null' <<<"$selected" >/dev/null || fail 'релиз не объявляет service.read'
+      fi
+      input=$(jq -nc --argjson inventory "$report_inventory" --argjson os "$report_os" --argjson packages "$packages" --argjson services "$services"         '{kind:"read_report",inventory:$inventory,os_release:$os,packages:$packages} + (if ($services|length)>0 then {services:$services} else {} end)')
     else jq -e '.schema=="package_assess"' <<<"$selected" >/dev/null || fail 'ожидался package_assess-модуль'; input=$(jq -nc --arg package "$7" --arg version "$8" '{kind:"package_assess",package:$package,desired_version:$version}');fi
     roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
     payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$digest" --argjson roster "$roster" --argjson input "$input" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster,input:$input}')
@@ -399,21 +691,26 @@ case "$action" in
     digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
     [[ $8 == "$digest" ]] || fail 'SHA256 целевого релиза изменился'
     restore=false;[[ $action == module-restore ]] && restore=true
-    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    roster=$(reviewed_roster)
     payload=$(jq -nc --arg group "$group" --arg id "$4" --arg previous_version "$5" --arg previous_sha "$6" --arg version "$7" --arg digest "$digest" --argjson restore "$restore" --argjson roster "$roster" '{group:$group,id:$id,version:$version,sha256:$digest,previous:{version:$previous_version,sha256:$previous_sha},restore:$restore,expected_devices:$roster}')
     post modules/replace "$payload" --header "Idempotency-Key: $3" | jq -ae .
     ;;
   module-remove)
-    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    roster=$(reviewed_roster)
     payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$6" --argjson roster "$roster" '{group:$group,id:$id,previous:{version:$version,sha256:$digest},expected_devices:$roster}')
     post modules/remove "$payload" --header "Idempotency-Key: $3" | jq -ae .
+    ;;
+  module-install-preview)
+    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    payload=$(jq -nc --arg group "$group" --arg id "$3" --arg version "$4" --arg digest "$5" --argjson roster "$roster" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster}')
+    post modules/install-preview "$payload" | jq -ae .
     ;;
   module-install)
     selected=$(request "$url/v1/modules" | jq -ce --arg id "$4" --arg version "$5" '
         [.items[] | select(.id==$id and .version==$version)] | select(length==1) | .[0]')
     digest=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$selected")
     [[ $# == 5 || $6 == "$digest" ]] || fail 'SHA256 в каталоге изменился'
-    roster=$(request "$url/v1/devices?group=$group" | jq -ce '[.[].id] | select(length>0 and length<=64)')
+    roster=$(reviewed_roster)
     payload=$(jq -nc --arg group "$group" --arg id "$4" --arg version "$5" --arg digest "$digest" --argjson roster "$roster" '{group:$group,id:$id,version:$version,sha256:$digest,expected_devices:$roster}')
     post modules/install "$payload" --header "Idempotency-Key: $3" | jq -ae .
     ;;
@@ -430,6 +727,12 @@ case "$action" in
     ;;
   rollout-proof)
     request "$url/v1/rollouts/$group/recovery/proofs/$3" | jq -ae .
+    ;;
+  rollout-health-challenge)
+    # Decimal digits are validated above; preserve exact i64 without jq 1.6 rounding.
+    response=$(post "rollouts/$group/recovery/health-challenges" "$(printf '{"task_id":%s}' "$3")")
+    jq -e 'type == "object"' <<<"$response" >/dev/null
+    printf '%s\n' "$response"
     ;;
   groups)
     request "$url/v1/groups" | table '(["GROUP"], (.[] | [.])) | @tsv'

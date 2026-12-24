@@ -266,7 +266,9 @@ impl Catalog {
                 .parent()
                 .ok_or("invalid catalog directory")?,
         )?;
-        let artifact = safe_read(&entry.executable, MAX_ARTIFACT)?;
+        // The requested metadata equals the already verified catalog pin.
+        let limit = signed.release.size.min(MAX_ARTIFACT as u64) as usize;
+        let artifact = safe_read(&entry.executable, limit)?;
         let (publisher, key) = self.trust.resolve_module_for_verification(signed)?;
         module_bundle::verify_bundle(signed, &publisher, &key, &artifact)?;
         Ok(artifact)

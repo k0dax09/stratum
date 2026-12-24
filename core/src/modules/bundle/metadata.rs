@@ -60,6 +60,14 @@ pub(crate) struct Release {
     pub(crate) sha256: String,
 }
 
+impl Release {
+    pub(crate) fn requires_service_report(&self) -> bool {
+        self.permissions
+            .iter()
+            .any(|permission| permission == "service.read")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SignedRelease {
@@ -135,8 +143,12 @@ pub(crate) fn valid_author(author: &str) -> bool {
         && !author.chars().any(char::is_control)
 }
 
-pub(crate) const READ_CAPABILITIES: [&str; 3] =
-    ["inventory.read", "os_release.read", "package.read"];
+pub(crate) const READ_CAPABILITIES: [&str; 4] = [
+    "inventory.read",
+    "os_release.read",
+    "package.read",
+    "service.read",
+];
 pub(crate) fn valid_permissions(schema: &str, permissions: &[String]) -> bool {
     if schema != stratum_module_sdk::read_report::SCHEMA {
         return permissions.is_empty();
@@ -232,6 +244,15 @@ pub(crate) fn verify_bundle(
     artifact: &[u8],
 ) -> Result<(), &'static str> {
     verify_release(signed, publisher, key)?;
+    verify_artifact(signed, artifact)
+}
+
+/// Validate the artifact bound by the release independently of publisher trust.
+/// Local package transport preflights bytes; the server still verifies the signature.
+pub(crate) fn verify_artifact(signed: &SignedRelease, artifact: &[u8]) -> Result<(), &'static str> {
+    if !valid_signed_shape(signed) {
+        return Err("unsupported module release");
+    }
     if artifact.len() > MAX_ARTIFACT || artifact.len() as u64 != signed.release.size {
         return Err("module artifact size mismatch");
     }

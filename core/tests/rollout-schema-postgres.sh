@@ -25,7 +25,7 @@ if psql -qc "UPDATE rollout_plans SET phase='stopped' WHERE id='example'" >"$wor
 [[ $(psql -Atc 'SELECT phase FROM rollout_plans') == open ]]
 psql -qc "UPDATE rollout_plans SET phase='stopped',reason='test',stopped_at=1 WHERE id='example'"
 [[ $(psql -Atc "SELECT phase||':'||reason FROM rollout_plans") == stopped:test ]]
-if [[ ${2:-} == --stage || ${2:-} == --probe || ${2:-} == --recovery ]];then
+if [[ ${2:-} == --stage || ${2:-} == --probe || ${2:-} == --recovery || ${2:-} == --health ]];then
   psql -qf "$here/rollout-stage-schema-apply.sql"
   psql -qf "$here/rollout-stage-schema-apply.sql"
   [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 3 && $(psql -Atc 'SELECT id FROM rollout_plans') == example ]]
@@ -33,7 +33,7 @@ if [[ ${2:-} == --stage || ${2:-} == --probe || ${2:-} == --recovery ]];then
   if psql -qc "INSERT INTO rollout_stages(rollout_id,stage,batch_id) SELECT 'example','pilot',id FROM batches WHERE request_key='stage';" >"$work/bad.log" 2>&1;then exit 1;fi
   [[ $(psql -Atc 'SELECT count(*) FROM rollout_stages') == 1 ]]
   echo 'PASS: explicit PG18 v3 stage linkage, v2 data preserved'
-  if [[ ${2:-} == --probe || ${2:-} == --recovery ]];then
+  if [[ ${2:-} == --probe || ${2:-} == --recovery || ${2:-} == --health ]];then
     psql -qf "$here/rollout-probe-schema-apply.sql"
     psql -qf "$here/rollout-probe-schema-apply.sql"
     [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 4 && $(psql -Atc 'SELECT count(*) FROM rollout_stages') == 1 ]]
@@ -41,7 +41,7 @@ if [[ ${2:-} == --stage || ${2:-} == --probe || ${2:-} == --recovery ]];then
     if psql -qc "INSERT INTO rollout_probes(rollout_id,target_stage,prior_stage,batch_id) SELECT 'example','production','test',id FROM batches WHERE request_key='probe1'" >"$work/bad.log" 2>&1;then exit 1;fi
     [[ $(psql -Atc 'SELECT count(*) FROM rollout_probes') == 2 ]]
     echo 'PASS: explicit PG18 v4 append-only probe links, v3 data preserved'
-    if [[ ${2:-} == --recovery ]];then
+    if [[ ${2:-} == --recovery || ${2:-} == --health ]];then
       psql -qc 'CREATE TABLE recovery_provider_keys(device_id TEXT);'
       if psql -qf "$here/recovery-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
       [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 4 ]]
@@ -61,6 +61,50 @@ if [[ ${2:-} == --stage || ${2:-} == --probe || ${2:-} == --recovery ]];then
       [[ $(psql -Atc "SELECT has_table_privilege('stratum_app','recovery_proofs','SELECT,INSERT') AND NOT has_table_privilege('stratum_app','recovery_proofs','UPDATE,DELETE')") == t ]]
       if psql -qf "$here/rollout-probe-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
       [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]
+      if [[ ${2:-} == --health ]];then
+        health="$here/recovery-health-schema-apply.sql"
+        psql -qc 'CREATE TABLE recovery_health_challenges(nonce TEXT);'
+        if psql -qf "$health" >"$work/bad.log" 2>&1;then exit 1;fi
+        [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]
+        psql -qc 'DROP TABLE recovery_health_challenges;'
+        # A real DB session with the server's application name blocks migration.
+        PGAPPNAME=stratum-core psql -qc 'SELECT pg_sleep(60)' >"$work/session.log" 2>&1 &
+        session=$!
+        for _ in {1..50};do
+          if [[ $(psql -Atc "SELECT count(*) FROM pg_stat_activity WHERE application_name='stratum-core'") == 1 ]];then break;fi
+          sleep .1
+        done
+        [[ $(psql -Atc "SELECT count(*) FROM pg_stat_activity WHERE application_name='stratum-core'") == 1 ]]
+        if psql -qf "$health" >"$work/bad.log" 2>&1;then exit 1;fi
+        [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]
+        psql -qc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='stratum-core'"
+        wait "$session" || :
+        psql -qf "$health"
+        psql -qf "$health"
+        [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 6 && $(psql -Atc 'SELECT count(*) FROM recovery_proofs') == 1 ]]
+        for table in recovery_health_challenges recovery_health_proofs;do
+          [[ $(psql -Atc "SELECT has_table_privilege('stratum_app','$table','SELECT,INSERT') AND NOT has_table_privilege('stratum_app','$table','UPDATE,DELETE')") == t ]]
+        done
+        hnonce=$(printf '12%.0s' {1..32})
+        hnonce2=$(printf '34%.0s' {1..32})
+        for bad in "'$hnonce','$nonce2',2,'{}',2,122" "'$hnonce','$nonce',3,'{}',3,123" "'$nonce','$nonce',2,'{}',2,122" "'$hnonce','$nonce',2,'{}',1,121" "'$hnonce','$nonce',2,'{}',2,123";do
+          if psql -qc "INSERT INTO recovery_health_challenges VALUES ($bad);" >"$work/bad.log" 2>&1;then exit 1;fi
+        done
+        psql -qc "INSERT INTO recovery_health_challenges VALUES ('$hnonce','$nonce',2,'{}',2,122);"
+        for bad in "'$hnonce2',2,122,'{}',3" "'$hnonce',3,122,'{}',3" "'$hnonce',2,122,'{}',1" "'$hnonce',2,122,'{}',123";do
+          if psql -qc "INSERT INTO recovery_health_proofs VALUES ($bad);" >"$work/bad.log" 2>&1;then exit 1;fi
+        done
+        psql -qc "INSERT INTO recovery_health_proofs VALUES ('$hnonce',2,122,'{}',122);"
+        if psql -qc "INSERT INTO recovery_health_proofs VALUES ('$hnonce',2,122,'{}',122);" >"$work/bad.log" 2>&1;then exit 1;fi
+        [[ $(psql -Atc 'SELECT count(*) FROM recovery_health_proofs') == 1 && $(psql -Atc 'SELECT status FROM tasks WHERE id=20') == leased ]]
+        if psql -qf "$here/recovery-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
+        [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 6 ]]
+        psql -qc 'DROP TABLE recovery_health_proofs;'
+        if psql -qf "$health" >"$work/bad.log" 2>&1;then exit 1;fi
+        [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 6 ]]
+        echo 'PASS: PG18 v6 explicit stopped-server migration, durable health constraints, replay refusal, runtime grant, no task mutation'
+        exit 0
+      fi
       psql -qc 'DROP TABLE recovery_proofs;'
       if psql -qf "$here/recovery-schema-apply.sql" >"$work/bad.log" 2>&1;then exit 1;fi
       [[ $(psql -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]

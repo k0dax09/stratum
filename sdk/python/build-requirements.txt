@@ -1,0 +1,3 @@
+# Build-only tooling for the local SDK wheel; no runtime dependencies.
+setuptools==84.2.1
+wheel==0.48.0

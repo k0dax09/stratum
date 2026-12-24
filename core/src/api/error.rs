@@ -77,6 +77,7 @@ impl From<storage::TaskError> for ApiError {
             storage::TaskError::MissingSnapshotTarget => {
                 Self::internal("missing snapshot target for task")
             }
+            storage::TaskError::InsecureTransport => Self::forbidden(),
             storage::TaskError::AttemptOverflow => Self::internal("attempt overflow"),
             storage::TaskError::InactiveKey => Self::unauthorized(),
             storage::TaskError::Missing => Self::missing(),

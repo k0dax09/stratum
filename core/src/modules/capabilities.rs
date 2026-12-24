@@ -54,6 +54,7 @@ pub(crate) fn authorize(id: &str, requested: &[&str]) -> Result<(), &'static str
             "inventory.read" => "STRATUM_CORE_INVENTORY_GRANT",
             "os_release.read" => "STRATUM_CORE_OS_RELEASE_GRANT",
             "package.read" => "STRATUM_CORE_PACKAGE_GRANT",
+            "service.read" => "STRATUM_CORE_SERVICE_GRANT",
             _ => return Err("unsupported module capability"),
         };
         if env::var(grant).as_deref() != Ok(*permission) {
@@ -65,6 +66,21 @@ pub(crate) fn authorize(id: &str, requested: &[&str]) -> Result<(), &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_read_is_explicit_per_module_and_never_a_control_grant() {
+        let policy = CapabilityPolicy::parse(
+            br#"{"modules":[{"id":"observe","permissions":["service.read"]}]}"#,
+        )
+        .unwrap();
+        assert!(policy.allows("observe", &["service.read"]));
+        assert!(!policy.allows("other", &["service.read"]));
+        assert!(!policy.allows("observe", &["service.write"]));
+        assert!(CapabilityPolicy::parse(
+            br#"{"modules":[{"id":"observe","permissions":["service.write"]}]}"#
+        )
+        .is_err());
+    }
+
     #[test]
     fn local_capability_bindings_deny_other_modules_and_unlisted_requests() {
         let p=CapabilityPolicy::parse(br#"{"modules":[{"id":"report","permissions":["inventory.read","package.read"]},{"id":"none","permissions":[]}]}"#).unwrap();

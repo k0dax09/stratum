@@ -1,4 +1,5 @@
-//! Shared module installation API; uses the ordinary transactional task queue.
+//! Managed module lifecycle requests and artifact delivery.
+use super::artifact_transfer::{ensure_assigned_action, read_assigned_action};
 use super::*;
 
 pub(super) const UNAVAILABLE: ApiError = ApiError(
@@ -22,104 +23,6 @@ fn pinned_release(
     Ok(selected.clone())
 }
 
-pub(super) const MAX_IMPORT_BODY: usize = 12 * 1024 * 1024;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ImportInput {
-    signed_release: crate::module_bundle::SignedRelease,
-    artifact_base64: String,
-}
-
-pub(super) async fn import(
-    actor: Actor,
-    State(app): State<App>,
-    Json(input): Json<ImportInput>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    actor.admin()?;
-    if !app.0.module_import_enabled {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "online catalog import not enabled",
-        ));
-    }
-
-    // Signature verification, catalog rescans, fsync and atomic publication
-    // can block on disk. Do not hold a reader lock or a Tokio worker.
-    let receipt = tokio::task::spawn_blocking(move || import_release(&app, input))
-        .await
-        .map_err(ApiError::internal)??;
-    let status = if receipt.status == "imported" {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok((status, Json(json!(receipt))))
-}
-
-fn import_release(
-    app: &App,
-    input: ImportInput,
-) -> Result<crate::modules::admission::Admission, ApiError> {
-    use base64::Engine;
-    use std::sync::TryLockError;
-    let state = app.module_state()?;
-    let _import = match state.import.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::WouldBlock) => {
-            return Err(ApiError::conflict("another catalog import is active"))
-        }
-        Err(TryLockError::Poisoned(_)) => {
-            return Err(ApiError::internal("module catalog import lock"))
-        }
-    };
-    let limit = crate::module_bundle::MAX_ARTIFACT.div_ceil(3) * 4;
-    if input.artifact_base64.len() > limit {
-        return Err(ApiError::bad("artifact too large"));
-    }
-    let artifact = base64::engine::general_purpose::STANDARD
-        .decode(input.artifact_base64)
-        .map_err(|_| ApiError::bad("invalid artifact encoding"))?;
-    if artifact.len() > crate::module_bundle::MAX_ARTIFACT {
-        return Err(ApiError::bad("artifact too large"));
-    }
-    let catalog = app.module_catalog()?;
-    let root = catalog.root().to_path_buf();
-    let trust = catalog.trust_store();
-    let mut receipt = crate::modules::admission::admit_signed(
-        &root,
-        trust.clone(),
-        input.signed_release,
-        artifact,
-        true,
-        crate::module_catalog::AdmissionSource::HttpsAdmin,
-    )
-    .map_err(|e| {
-        if e.contains("already registered")
-            || e.contains("another catalog import")
-            || e.contains("destination appeared")
-        {
-            ApiError::conflict(e)
-        } else {
-            ApiError::bad(e)
-        }
-    })?;
-    // Reopen and verify every catalog entry before publishing the new view.
-    // The old verified catalog remains usable if the refresh fails.
-    let refreshed = crate::module_catalog::Catalog::open_with_trust(&root, trust)
-        .map_err(ApiError::internal)?;
-    *state
-        .current
-        .write()
-        .map_err(|_| ApiError::internal("module catalog snapshot lock"))? = Arc::new(refreshed);
-    receipt.restart_required = false;
-    eprintln!(
-        "module catalog import: {} {} {} by {}",
-        receipt.status, receipt.id, receipt.version, receipt.publisher
-    );
-    Ok(receipt)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct InstallInput {
@@ -137,7 +40,7 @@ pub(super) async fn install(
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
     let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,
@@ -148,6 +51,58 @@ pub(super) async fn install(
         }),
     )
     .await
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct InstallPreview {
+    group: String,
+    expected_devices: Vec<String>,
+    release: crate::module_bundle::Release,
+    status: &'static str,
+    required_local_grant: &'static str,
+    local_grants: &'static str,
+    claim_capabilities: &'static str,
+}
+
+pub(super) async fn preview_install(
+    actor: Actor,
+    State(app): State<App>,
+    Json(input): Json<InstallInput>,
+) -> Result<Json<InstallPreview>, ApiError> {
+    actor.admin()?;
+    let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
+    let mut request = storage::DispatchRequest::new(storage::DispatchInput {
+        group: input.group,
+        action: Action::ModuleInstall {
+            release: release.clone(),
+        },
+        expected_devices: Some(input.expected_devices),
+    })?;
+    // Exact same trusted artifact and current inventory rules as dispatch,
+    // but no writer gate, idempotency reservation, batch, task or audit row.
+    super::task_routes::verify_install(&app, &release, request.input.expected_devices.as_deref())
+        .await?;
+    request.artifact_retry_required = app.0.artifact_limiter.is_some();
+    #[cfg(feature = "postgres-storage")]
+    if let Some(mut db) = app.pg().await? {
+        storage::postgres::preview_install(&mut db, &request).await?;
+    } else {
+        storage::sqlite_tasks::preview_install(&mut *app.db()?, &request)?;
+    }
+    #[cfg(not(feature = "postgres-storage"))]
+    storage::sqlite_tasks::preview_install(&mut *app.db()?, &request)?;
+    Ok(Json(InstallPreview {
+        group: request.input.group,
+        expected_devices: request
+            .input
+            .expected_devices
+            .ok_or_else(|| ApiError::bad("missing roster"))?,
+        release: release.release,
+        status: "checked_at_snapshot",
+        required_local_grant: "module.install",
+        local_grants: "not_checked",
+        claim_capabilities: "not_checked",
+    }))
 }
 
 #[derive(Deserialize)]
@@ -161,6 +116,7 @@ pub(super) async fn artifact(
     State(app): State<App>,
     Path(task_id): Path<i64>,
     Query(attempt): Query<Attempt>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (device, group, credential) = actor.agent()?;
     if task_id <= 0 || attempt.attempt <= 0 {
@@ -175,14 +131,43 @@ pub(super) async fn artifact(
         attempt.attempt,
     )
     .await?;
-    let release = match action {
-        Action::ModuleInstall { release } | Action::ModuleReplace { release, .. } => release,
+    let release = match &action {
+        Action::ModuleInstall { release } | Action::ModuleReplace { release, .. } => {
+            release.clone()
+        }
         _ => return Err(ApiError::missing()),
     };
-    let bytes = app
-        .module_catalog()?
-        .artifact(&release)
-        .map_err(ApiError::internal)?;
+    let slot = artifact_transfer::reserve(&app, &headers).await?;
+    let bounded = slot.is_some();
+    if bounded {
+        ensure_assigned_action(
+            &app,
+            device,
+            group,
+            credential.as_ref(),
+            task_id,
+            attempt.attempt,
+            &action,
+        )
+        .await?;
+    }
+    let catalog = app.module_catalog()?;
+    let bytes = artifact_transfer::read_verified(slot, move || {
+        catalog.artifact(&release).map_err(ApiError::internal)
+    })
+    .await?;
+    if bounded {
+        ensure_assigned_action(
+            &app,
+            device,
+            group,
+            credential.as_ref(),
+            task_id,
+            attempt.attempt,
+            &action,
+        )
+        .await?;
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
@@ -191,27 +176,6 @@ pub(super) async fn artifact(
         bytes,
     )
         .into_response())
-}
-
-pub(super) async fn read_assigned_action(
-    app: &App,
-    device: &str,
-    group: &str,
-    credential: &[u8],
-    task: i64,
-    attempt: i64,
-) -> Result<Action, ApiError> {
-    #[cfg(feature = "postgres-storage")]
-    if let Some(db) = app.pg().await? {
-        let row=db.query_opt("SELECT b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=$1 AND t.device_id=$2 AND b.group_id=$3 AND t.status='leased' AND t.attempt=$4 AND t.lease_until>floor(extract(epoch FROM clock_timestamp()))::bigint AND EXISTS(SELECT 1 FROM identities i WHERE i.digest=$5 AND i.role='agent' AND i.id=$2 AND i.group_id=$3 AND NOT EXISTS(SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest))",&[&task,&device,&group,&attempt,&credential]).await.map_err(ApiError::internal)?.ok_or_else(ApiError::missing)?;
-        return decode_action(&row.try_get::<_, String>(0).map_err(ApiError::internal)?);
-    }
-    let db = app.db()?;
-    let payload:String=db.query_row("SELECT b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3 AND t.status='leased' AND t.attempt=?4 AND t.lease_until>unixepoch() AND EXISTS(SELECT 1 FROM identities i WHERE i.digest=?5 AND i.role='agent' AND i.id=?2 AND i.group_id=?3 AND NOT EXISTS(SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest))",params![task,device,group,attempt,credential],|r|r.get(0)).optional()?.ok_or_else(ApiError::missing)?;
-    decode_action(&payload)
-}
-fn decode_action(payload: &str) -> Result<Action, ApiError> {
-    serde_json::from_str::<Action>(payload).map_err(ApiError::internal)
 }
 
 #[derive(Deserialize)]
@@ -233,7 +197,7 @@ pub(super) async fn replace(
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
     let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,
@@ -264,7 +228,7 @@ pub(super) async fn remove(
     Json(input): Json<RemoveInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,
@@ -294,7 +258,7 @@ pub(super) async fn status(
     Json(input): Json<StatusInput>,
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,
@@ -324,7 +288,7 @@ pub(super) async fn invoke(
 ) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
     actor.admin()?;
     let release = pinned_release(&app, &input.id, &input.version, &input.sha256)?;
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,

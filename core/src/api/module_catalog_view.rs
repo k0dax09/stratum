@@ -127,3 +127,37 @@ pub(super) async fn admissions(
     actor.admin()?;
     Ok(Json(json!({"items": app.module_catalog()?.admissions()})))
 }
+
+/// Authorized online error history, separate from successful signed receipts.
+pub(super) async fn admission_errors(
+    actor: Actor,
+    State(app): State<App>,
+) -> Result<Json<crate::modules::admission_journal::AdmissionErrorHistory>, ApiError> {
+    actor.admin()?;
+    if app.0.module_admission_journal.is_none() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "module admission error journal not configured",
+        ));
+    }
+    let history = tokio::task::spawn_blocking(move || {
+        app.0
+            .module_admission_journal
+            .as_ref()
+            .ok_or(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "module admission error journal not configured",
+            ))?
+            .history()
+            .map_err(|error| {
+                eprintln!("module admission error journal read failed: {error}");
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "module admission error journal unavailable",
+                )
+            })
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    Ok(Json(history))
+}

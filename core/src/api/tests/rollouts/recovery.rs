@@ -135,6 +135,15 @@ async fn recovery_key_is_admin_only_pinned_to_active_device_and_audited() {
         StatusCode::CONFLICT
     );
     drop(app);
+    // Upgrade explicitly; v5 recovery registration remains available at v6.
+    let upgrade = Connection::open(name).unwrap();
+    upgrade
+        .execute_batch(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/deploy/recovery-health-schema-sqlite.sql"
+        )))
+        .unwrap();
+    drop(upgrade);
     let app = App::open(name, ADMIN).unwrap();
     assert_eq!(
         request(&app, "PUT", url, ADMIN, key.clone(), None).await,

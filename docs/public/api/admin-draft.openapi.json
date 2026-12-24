@@ -1,10 +1,16 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Stratum administrator UI operations (draft)",
+    "title": "Stratum foundational administrator and enrollment API (draft)",
     "version": "0.1.0-draft",
-    "description": "Read and package-check subset of the current prototype HTTP API. Not a stable production API or an access-control boundary. Agents cannot use these operations. Use HTTPS; server HTTP is restricted to loopback."
+    "description": "Current registry, group package catalog, typed task queue, audit and credential lifecycle and agent claim/report. Not a stable production API or authorization boundary. The managed modules draft covers dedicated catalog routes. Rollout and recovery are described by a separate contract. Use HTTPS; ordinary developer HTTP is loopback-only. All example identities are synthetic."
   },
+  "servers": [
+    {
+      "url": "https://stratum.example:8092",
+      "description": "Use your configured server and trusted CA."
+    }
+  ],
   "security": [
     {
       "bearerAuth": []
@@ -14,57 +20,74 @@
     "/v1/groups": {
       "get": {
         "operationId": "listGroups",
-        "description": "Admin receives all group identifiers in ID order. Operator/viewer receives their assigned group only.",
+        "description": "Admin sees all groups; operator/viewer sees only its group.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
         "responses": {
           "200": {
-            "description": "OK.",
+            "description": "Group-scoped response.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
-                  }
+                  "$ref": "#/components/schemas/GroupList"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or invalid bearer credential.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string",
-                  "const": "Bearer"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Actor cannot access this group or operation.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
-            "description": "Internal error.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createGroup",
+        "description": "Create a globally unique group ID.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Created."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupInput"
               }
             }
           }
@@ -74,78 +97,34 @@
     "/v1/devices": {
       "get": {
         "operationId": "listDevices",
-        "description": "Admin or operator/viewer in the requested group. Devices ordered by identifier.",
+        "description": "Devices in the specified group, sorted by ID.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
         "responses": {
           "200": {
-            "description": "OK.",
+            "description": "Group-scoped response.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DeviceSummary"
-                  }
+                  "$ref": "#/components/schemas/DeviceList"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or invalid bearer credential.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string",
-                  "const": "Bearer"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Actor cannot access this group or operation.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
-            "description": "Internal error.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Internal"
           },
           "400": {
-            "description": "Malformed query (including missing group or an invalid optional value). Extractor error, not the JSON error envelope.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
-            "description": "Group or record not found within the allowed scope.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "parameters": [
@@ -153,15 +132,65 @@
             "$ref": "#/components/parameters/Group"
           }
         ]
+      },
+      "post": {
+        "operationId": "registerDevice",
+        "description": "Register a device and its fresh credential.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Created."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceInput"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/devices/{id}": {
       "get": {
         "operationId": "getDevice",
-        "description": "Admin or operator/viewer in the requested group. Inventory is the latest stored applied report, not a new inventory collection.",
+        "description": "Historical device card; inventory is not live attestation.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
         "responses": {
           "200": {
-            "description": "OK.",
+            "description": "Group-scoped response.",
             "content": {
               "application/json": {
                 "schema": {
@@ -171,210 +200,119 @@
             }
           },
           "401": {
-            "description": "Missing or invalid bearer credential.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string",
-                  "const": "Bearer"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Actor cannot access this group or operation.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
-            "description": "Internal error.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Internal"
           },
           "400": {
-            "description": "Malformed query, or invalid device identifier. Query errors are plain text; domain errors are JSON.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
-            "description": "Group or record not found within the allowed scope.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "parameters": [
           {
-            "$ref": "#/components/parameters/Group"
+            "$ref": "#/components/parameters/DeviceId"
           },
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{1,64}$"
-            }
+            "$ref": "#/components/parameters/Group"
           }
         ]
       }
     },
-    "/v1/tasks": {
-      "get": {
-        "operationId": "listTasks",
-        "description": "Admin or operator/viewer in the requested group. Exclusive after cursor defaults to 0. Normally up to 200 by ascending task ID; recent=true returns at most 5 by descending ID, with the same cursor and device filter. No rows is an empty array.",
+    "/v1/devices/{id}/key": {
+      "delete": {
+        "operationId": "revokeDeviceKey",
+        "description": "Revoke the current credential; repeated revocation is harmless.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
         "responses": {
-          "200": {
-            "description": "OK.",
+          "204": {
+            "description": "Key revoked."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DeviceId"
+          }
+        ]
+      }
+    },
+    "/v1/devices/{id}/key/reissue": {
+      "post": {
+        "operationId": "issueReplacementInvitation",
+        "description": "Require revoked device; preserve identity/group and invalidate superseded unredeemed invitations.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Confidential invitation created.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Task"
-                  }
+                  "$ref": "#/components/schemas/Invitation"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or invalid bearer credential.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string",
-                  "const": "Bearer"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Actor cannot access this group or operation.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
-            "description": "Internal error.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
           },
           "400": {
-            "description": "Malformed query, or invalid device identifier. Query errors are plain text; domain errors are JSON.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
-            "description": "Group or record not found within the allowed scope.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "parameters": [
           {
-            "$ref": "#/components/parameters/Group"
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "default": 0
-            }
-          },
-          {
-            "name": "device",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{1,64}$"
-            }
-          },
-          {
-            "name": "recent",
-            "in": "query",
-            "schema": {
-              "type": "boolean",
-              "default": false
-            }
-          }
-        ]
-      },
-      "post": {
-        "operationId": "submitPackageCheck",
-        "description": "Admin for any group; operator for the assigned group; viewer and agent denied. Schedules single-package read-only observation for all currently registered devices of the group. Same actor + Idempotency-Key + group + action returns original task IDs (200), not a new batch. A different group/action or incompatible expected device set is a conflict. The server accepts additional actions on this shared route; this draft intentionally does not document them. Device package.read configuration is required for a successful agent report.",
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{1,64}$"
-            }
+            "$ref": "#/components/parameters/DeviceId"
           }
         ],
         "requestBody": {
@@ -382,132 +320,654 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PackageDispatch"
+                "$ref": "#/components/schemas/ReissueInput"
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/v1/invitations": {
+      "post": {
+        "operationId": "createInvitation",
+        "description": "Issue a short-lived token for enrollment of an unregistered device.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
         "responses": {
-          "200": {
-            "description": "Existing batch (idempotent replay).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Batch"
-                }
-              }
-            }
-          },
           "201": {
-            "description": "New batch and tasks.",
+            "description": "Confidential invitation created.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Batch"
+                  "$ref": "#/components/schemas/Invitation"
                 }
               }
-            }
-          },
-          "400": {
-            "description": "Missing/invalid idempotency key or invalid group/action/device set (JSON), or malformed JSON syntax (plain text).",
-            "content": {
-              "application/json": {
+            },
+            "headers": {
+              "Cache-Control": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Group or record not found within the allowed scope.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflicting request key or expected device set, or no registered devices.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request exceeds body limit (16 KiB).",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Missing or unsupported JSON Content-Type.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "JSON data does not match the request shape (including unrecognised fields).",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
+                  "const": "no-store"
                 }
               }
             }
           },
           "401": {
-            "description": "Missing or invalid bearer credential.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string",
-                  "const": "Bearer"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Actor cannot access this group or operation.",
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operators": {
+      "post": {
+        "operationId": "registerOperator",
+        "description": "Register one scoped operator or viewer credential.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Created."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/packages": {
+      "get": {
+        "operationId": "getPackageCatalog",
+        "description": "Canonical package list scoped to group.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Group-scoped response.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/PackageCatalog"
                 }
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "500": {
-            "description": "Internal error.",
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replacePackageCatalog",
+        "description": "Replace group package list with normalized unique names. Does not install packages or assign actions.",
+        "x-stratum-role": "group-writer",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Normalized list.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/PackageCatalog"
                 }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageCatalog"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "description": "Ascending IDs after cursor, up to 200; recent=true gives five descending. Optional exact batch or device filter.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Group-scoped response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "$ref": "#/components/parameters/After"
+          },
+          {
+            "name": "batch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "recent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "dispatchTask",
+        "description": "Operator may dispatch ordinary actions in own group. All managed module/script types require admin, actual HTTPS and exact roster. Reuse idempotency key only for the same action, group and roster. A receipt proves queue acceptance, not execution. Optional bounded artifact verification can return 503 before queue mutation; retry the same request/key.",
+        "x-stratum-role": "group-writer-or-admin",
+        "x-stratum-requires-https": "conditional",
+        "responses": {
+          "201": {
+            "description": "New batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact idempotent batch replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDispatch"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batches/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBatch",
+        "description": "Atomically cancel only a batch before any claim. Tasks receive failed/attempt=0 with a cancellation detail; exact repeated cancellation returns the same receipt. Already issued task blocks cancellation.",
+        "x-stratum-role": "group-writer",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Cancelled or already cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BatchId"
+          },
+          {
+            "$ref": "#/components/parameters/Group"
+          }
+        ]
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "listEvents",
+        "description": "Group audit ordered by ID, at most 200 after cursor.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Group-scoped response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "$ref": "#/components/parameters/After"
+          }
+        ]
+      }
+    },
+    "/v1/agent/enroll": {
+      "post": {
+        "operationId": "enrollAgent",
+        "description": "Authenticate with a one-time invitation bearer (not admin). Actual HTTPS required. Body supplies the fresh device credential; identical successful redemption can be replayed under the same active key.",
+        "x-stratum-role": "invitation-holder",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "description": "Device enrolled or credential reissued."
+          },
+          "200": {
+            "description": "Identical accepted redemption."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/claim": {
+      "post": {
+        "operationId": "claimTask",
+        "description": "Device credential only. Claim the earliest eligible assigned task; a live lease prevents duplicate delivery. 204 may mean no task, live lease, incompatible capability, revoked trust or a stopped rollout fence. Managed task delivery requires actual TLS. Capability headers advertise fresh support only and never grant host permissions. Repeated capability headers return 400 before a lease is issued. Optional bounded artifact policy requires the retry capability for install/replace/script, not other actions. Lease: 30 seconds ordinary, 150 seconds managed and package-list checks, 1800 seconds installation/exact update. No request body.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": "conditional",
+        "responses": {
+          "200": {
+            "description": "Single-device assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No assignment currently available."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "parameters": [
+          {
+            "name": "x-stratum-module-install",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Native managed install support."
+          },
+          {
+            "name": "x-stratum-script-run",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Signed automation source support."
+          },
+          {
+            "name": "x-stratum-module-lifecycle",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Lifecycle/status/invoke support."
+          },
+          {
+            "name": "x-stratum-module-read-report",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Read-report wire support."
+          },
+          {
+            "name": "x-stratum-module-service-report",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Read-only service observation support."
+          },
+          {
+            "name": "x-stratum-artifact-retry",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Can defer temporary artifact fetch failure before execution; required for artifact claims when the optional bounded transfer policy is active."
+          }
+        ]
+      }
+    },
+    "/v1/agent/tasks/{id}/report": {
+      "post": {
+        "operationId": "reportTask",
+        "description": "Only the task's active device credential and current live attempt. An identical terminal report is acknowledged again without another audit event. Different attempt, outcome or detail after completion conflicts. Other devices cannot report; invalid managed applied receipts are rejected. Managed task reports require actual TLS even for identical replay.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": "conditional",
+        "responses": {
+          "204": {
+            "description": "Report accepted or exact terminal replay."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Report"
               }
             }
           }
@@ -520,7 +980,8 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Authorization: Bearer followed by exactly 64 hexadecimal characters."
+        "bearerFormat": "64 hex characters",
+        "description": "Credential role depends on the operation; enrollment uses an invitation. Send exactly one Authorization field; repetition returns 401."
       }
     },
     "parameters": {
@@ -529,141 +990,1751 @@
         "in": "query",
         "required": true,
         "schema": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "description": "Explicit device group."
+      },
+      "After": {
+        "name": "after",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "description": "Exclusive ID cursor; default zero."
+      },
+      "DeviceId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "BatchId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      },
+      "TaskId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "description": "Unique per authenticated actor and request. Send exactly one field; repetition returns 400."
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid bearer credential.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "const": "Bearer"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Role, group scope or HTTPS transport denied.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "Invalid request, identifier, query or payload.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          },
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Requested group, device, batch or catalog entry not found.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflicting identifier, credential, roster, catalog, or current state.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Required catalog or runtime data unavailable.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "Internal storage or verification error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InvalidJson": {
+        "description": "JSON does not deserialize to the declared request.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "Request exceeds its body limit.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "Request must be application/json.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
         }
       }
     },
     "schemas": {
-      "Error": {
+      "Identifier": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      },
+      "ModuleId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          {
+            "not": {
+              "enum": [
+                "os_release",
+                "os-release"
+              ]
+            }
+          }
+        ]
+      },
+      "PackageName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9@._+-]{0,127}$"
+      },
+      "RpmVersion": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9:._+~^-]{1,128}$"
+      },
+      "SignedRelease": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "error": {
-            "type": "string"
+          "release": {
+            "$ref": "#/components/schemas/ModuleRelease"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/Signature"
           }
         },
+        "required": [
+          "release",
+          "signature"
+        ]
+      },
+      "ModuleRelease": {
+        "type": "object",
         "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "license": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "protocol": {
+            "type": "integer",
+            "const": 1
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/Platform"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "inventory.read",
+                "os_release.read",
+                "package.read",
+                "service.read"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "publisher",
+          "author",
+          "license",
+          "sha256",
+          "protocol",
+          "schema",
+          "platform",
+          "permissions",
+          "size"
+        ],
+        "description": "Canonical signed metadata; permissions must also be sorted and exactly match supported schema. Cryptographic and byte-size checks remain server/agent responsibilities. JSON Schema property order is not the signing encoding; use the SDK canonical release serializer.",
+        "examples": [
+          {
+            "id": "health-report",
+            "version": "4.0.0",
+            "protocol": 1,
+            "schema": "read_report",
+            "platform": "linux-x86_64-static",
+            "publisher": "lab",
+            "author": "Example author",
+            "license": "Apache-2.0",
+            "permissions": [
+              "inventory.read",
+              "service.read"
+            ],
+            "size": 1024,
+            "sha256": "abababababababababababababababababababababababababababababababab"
+          }
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "schema": {
+                  "const": "read_report"
+                }
+              },
+              "required": [
+                "schema"
+              ]
+            },
+            "then": {
+              "properties": {
+                "permissions": {
+                  "minItems": 1
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "permissions": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "platform": {
+                  "const": "linux-x86_64-static"
+                }
+              },
+              "required": [
+                "platform"
+              ]
+            },
+            "then": {
+              "properties": {
+                "size": {
+                  "minimum": 64
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "size": {
+                  "maximum": 1048576
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Version": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,62}[A-Za-z0-9])?$",
+        "not": {
+          "pattern": "\\.\\."
+        }
+      },
+      "Author": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "UTF-8 byte limit 128, no edge whitespace/control characters."
+      },
+      "Digest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "not": {
+          "const": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "Schema": {
+        "type": "string",
+        "enum": [
+          "ping",
+          "package_assess",
+          "read_report"
+        ]
+      },
+      "Platform": {
+        "type": "string",
+        "enum": [
+          "linux-x86_64-static",
+          "linux-x86_64-python3"
+        ]
+      },
+      "Signature": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{128}$",
+        "description": "Ed25519 signature hex, checked cryptographically by the server."
+      },
+      "ReleasePin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "version",
+          "sha256"
+        ]
+      },
+      "ModuleInput": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PingInput"
+          },
+          {
+            "$ref": "#/components/schemas/PackageAssessInput"
+          },
+          {
+            "$ref": "#/components/schemas/ReadReportInput"
+          }
+        ]
+      },
+      "PingInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "ping"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "PackageAssessInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "package_assess"
+          },
+          "package": {
+            "$ref": "#/components/schemas/PackageName"
+          },
+          "desired_version": {
+            "$ref": "#/components/schemas/RpmVersion"
+          }
+        },
+        "required": [
+          "kind",
+          "package",
+          "desired_version"
+        ]
+      },
+      "ReadReportInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "read_report"
+          },
+          "inventory": {
+            "type": "boolean"
+          },
+          "os_release": {
+            "type": "boolean"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageName"
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceName"
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "kind",
+          "inventory",
+          "os_release",
+          "packages"
+        ],
+        "anyOf": [
+          {
+            "properties": {
+              "inventory": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "os_release": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "packages": {
+                "minItems": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "services"
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "kind": "read_report",
+            "inventory": false,
+            "os_release": false,
+            "packages": [],
+            "services": [
+              "sshd.service"
+            ]
+          },
+          {
+            "kind": "read_report",
+            "inventory": true,
+            "os_release": false,
+            "packages": [
+              "bash"
+            ]
+          }
+        ],
+        "description": "At least one observation; services omitted for legacy clients. Every requested capability must be declared and explicitly granted locally."
+      },
+      "ServiceName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\\.service$",
+        "not": {
+          "pattern": "\\.\\."
+        },
+        "description": "Explicit unit name only, no paths, glob or command-line options."
+      },
+      "ScriptRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "license": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "bash",
+              "lua54"
+            ]
+          },
+          "schema": {
+            "type": "string",
+            "enum": [
+              "ping",
+              "package_assess"
+            ]
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 0,
+            "maxItems": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "publisher",
+          "author",
+          "license",
+          "sha256",
+          "engine",
+          "schema",
+          "permissions",
+          "size"
+        ],
+        "examples": [
+          {
+            "id": "probe",
+            "version": "1.0.0",
+            "publisher": "lab",
+            "author": "Example author",
+            "license": "Apache-2.0",
+            "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+            "engine": "lua54",
+            "schema": "ping",
+            "permissions": [],
+            "size": 123
+          }
+        ],
+        "description": "Separate signed automation source; not an installed module and no module protocol field."
+      },
+      "ScriptInput": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PingInput"
+          },
+          {
+            "$ref": "#/components/schemas/PackageAssessInput"
+          }
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "required": [
           "error"
         ]
       },
-      "DeviceSummary": {
+      "Token": {
+        "type": "string",
+        "pattern": "^[0-9A-Fa-f]{64}$",
+        "description": "64 hex characters; credentials are never public examples."
+      },
+      "GroupList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "minItems": 0,
+        "uniqueItems": true
+      },
+      "GroupInput": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
-          },
-          "last_seen_at": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Unix seconds, null before first contact."
+            "$ref": "#/components/schemas/Identifier"
           }
         },
-        "additionalProperties": false,
         "required": [
-          "id",
-          "last_seen_at"
+          "id"
+        ],
+        "examples": [
+          {
+            "id": "lab"
+          }
         ]
       },
-      "DeviceDetail": {
+      "DeviceInput": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "$ref": "#/components/schemas/Identifier"
           },
           "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "token"
+        ],
+        "description": "Administrator supplies a fresh unique device credential."
+      },
+      "OperatorInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "role": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
-          },
-          "last_seen_at": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Unix seconds, null before first contact."
-          },
-          "last_known_os": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Stored detail string of latest applied os_release, or null. It may contain encoded JSON."
-          },
-          "last_inventory": {
-            "description": "Parsed JSON from the latest applied inventory detail by task ID; null for no report or unparseable JSON. Router does not require an object or validate its fields.",
-            "examples": [
-              {
-                "distribution": "altlinux",
-                "version": "11",
-                "architecture": "x86_64",
-                "logical_cpus": 2,
-                "cpu_model": null,
-                "ram_bytes": 2064838656,
-                "root_total_bytes": 950996992,
-                "root_available_bytes": 480710656,
-                "block_devices": [],
-                "network_interfaces": [],
-                "usb_devices": []
-              },
-              null
+            "enum": [
+              "operator",
+              "viewer"
             ]
           }
         },
+        "required": [
+          "id",
+          "group",
+          "token",
+          "role"
+        ]
+      },
+      "DeviceSummary": {
+        "type": "object",
         "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted heartbeat; idle polls coalesce writes for up to 10 seconds, while issued leases and accepted reports update exact time. Not a live connectivity guarantee."
+          }
+        },
+        "required": [
+          "id",
+          "last_seen_at"
+        ],
+        "examples": [
+          {
+            "id": "pc-a",
+            "last_seen_at": null
+          }
+        ]
+      },
+      "DeviceList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/DeviceSummary"
+        },
+        "minItems": 0
+      },
+      "DeviceDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted heartbeat; idle polls coalesce writes for up to 10 seconds, while issued leases and accepted reports update exact time. Not a live connectivity guarantee."
+          },
+          "last_known_os": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Stored successful OS report detail, not an authoritative live reading."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_inventory": {
+            "description": "Parsed JSON from the latest applied inventory task, or null. The server does not require an object or validate every field."
+          }
+        },
         "required": [
           "id",
           "group",
           "last_seen_at",
           "last_known_os",
           "last_inventory"
+        ],
+        "examples": [
+          {
+            "id": "pc-a",
+            "group": "lab",
+            "last_seen_at": null,
+            "last_known_os": null,
+            "last_inventory": null
+          }
         ]
       },
-      "PackageDispatch": {
+      "PackageCatalog": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "group": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageName"
+            },
+            "minItems": 0,
+            "maxItems": 8,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "packages"
+        ],
+        "examples": [
+          {
+            "packages": [
+              "bash",
+              "coreutils"
+            ]
+          }
+        ],
+        "description": "Sorted unique names, at most eight. Empty clears the group list."
+      },
+      "InvitationInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
           },
-          "action": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "device",
+          "group",
+          "ttl_seconds"
+        ],
+        "examples": [
+          {
+            "device": "pc-a",
+            "group": "lab",
+            "ttl_seconds": 600
+          }
+        ]
+      },
+      "ReissueInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "ttl_seconds"
+        ],
+        "examples": [
+          {
+            "ttl_seconds": 600
+          }
+        ]
+      },
+      "Invitation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "description": "Confidential one-time enrollment token."
+      },
+      "EnrollInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "description": "New device credential supplied by the agent."
+      },
+      "SignedScript": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "script": {
+            "$ref": "#/components/schemas/ScriptRelease"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/Signature"
+          }
+        },
+        "required": [
+          "script",
+          "signature"
+        ]
+      },
+      "OrdinaryRoster": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      },
+      "PackagePin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      },
+      "ExactPackageName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,126}[A-Za-z0-9])?$"
+      },
+      "ExactPackageVersion": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._+:~-]{0,127}$"
+      },
+      "SnapshotId": {
+        "type": "string",
+        "pattern": "^[0-9A-Fa-f]{32}$"
+      },
+      "SnapshotTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/SnapshotId"
+          }
+        },
+        "required": [
+          "device_id",
+          "snapshot_id"
+        ]
+      },
+      "PackageUpdatePin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/SnapshotId"
+          }
+        },
+        "required": [
+          "name",
+          "from_version",
+          "version",
+          "snapshot_id"
+        ],
+        "description": "From and target versions must differ; snapshot receipt must be exact."
+      },
+      "PackageGroupUpdatePin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotTarget"
+            },
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "name",
+          "from_version",
+          "version",
+          "targets"
+        ],
+        "description": "Device IDs and snapshot IDs (case-insensitive) must be unique; device targets must match the exact group roster."
+      },
+      "Action": {
+        "oneOf": [
+          {
             "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "module_install"
+              },
+              "release": {
+                "$ref": "#/components/schemas/SignedRelease"
+              }
+            },
+            "required": [
+              "type",
+              "release"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "module_replace"
+              },
+              "release": {
+                "$ref": "#/components/schemas/SignedRelease"
+              },
+              "previous": {
+                "$ref": "#/components/schemas/ReleasePin"
+              },
+              "restore": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "type",
+              "release",
+              "previous",
+              "restore"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "module_remove"
+              },
+              "id": {
+                "$ref": "#/components/schemas/ModuleId"
+              },
+              "previous": {
+                "$ref": "#/components/schemas/ReleasePin"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "previous"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "module_status"
+              },
+              "id": {
+                "$ref": "#/components/schemas/ModuleId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "module_invoke"
+              },
+              "release": {
+                "$ref": "#/components/schemas/SignedRelease"
+              },
+              "input": {
+                "$ref": "#/components/schemas/ModuleInput"
+              }
+            },
+            "required": [
+              "type",
+              "release",
+              "input"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "script_run"
+              },
+              "script": {
+                "$ref": "#/components/schemas/SignedScript"
+              },
+              "input": {
+                "$ref": "#/components/schemas/ScriptInput"
+              }
+            },
+            "required": [
+              "type",
+              "script",
+              "input"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "device_label"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
+                "description": "Maximum 80 UTF-8 bytes, no control characters, not blank."
+              }
+            },
+            "required": [
+              "type",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "os_release"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "inventory"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
             "properties": {
               "type": {
                 "type": "string",
                 "const": "package_check"
               },
               "package": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9@._+\\-]{0,127}$"
+                "$ref": "#/components/schemas/PackageName"
               }
             },
+            "required": [
+              "type",
+              "package"
+            ]
+          },
+          {
+            "type": "object",
             "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_assess"
+              },
+              "package": {
+                "$ref": "#/components/schemas/PackageName"
+              },
+              "desired_version": {
+                "$ref": "#/components/schemas/RpmVersion"
+              }
+            },
+            "required": [
+              "type",
+              "package",
+              "desired_version"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_list_check"
+              },
+              "packages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PackageName"
+                },
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "type",
+              "packages"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_list_install"
+              },
+              "packages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PackageName"
+                },
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "type",
+              "packages"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_list_install_exact"
+              },
+              "packages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PackagePin"
+                },
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "type",
+              "packages"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_update_exact"
+              },
+              "update": {
+                "$ref": "#/components/schemas/PackageUpdatePin"
+              }
+            },
+            "required": [
+              "type",
+              "update"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_update_group_exact"
+              },
+              "update": {
+                "$ref": "#/components/schemas/PackageGroupUpdatePin"
+              }
+            },
+            "required": [
+              "type",
+              "update"
+            ]
+          }
+        ],
+        "description": "All current typed task actions. The server additionally checks cross-field constraints, signature/catalog trust, permissions, exact group contents and agent compatibility. A schema-valid request does not authorize execution. Example signatures and digests are illustrative, not usable artifacts.",
+        "examples": [
+          {
+            "type": "module_install",
+            "release": {
+              "release": {
+                "id": "health-report",
+                "version": "4.0.0",
+                "protocol": 1,
+                "schema": "read_report",
+                "platform": "linux-x86_64-static",
+                "publisher": "lab",
+                "author": "Example author",
+                "license": "Apache-2.0",
+                "permissions": [
+                  "inventory.read",
+                  "service.read"
+                ],
+                "size": 1024,
+                "sha256": "abababababababababababababababababababababababababababababababab"
+              },
+              "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            }
+          },
+          {
+            "type": "module_replace",
+            "release": {
+              "release": {
+                "id": "health-report",
+                "version": "4.0.0",
+                "protocol": 1,
+                "schema": "read_report",
+                "platform": "linux-x86_64-static",
+                "publisher": "lab",
+                "author": "Example author",
+                "license": "Apache-2.0",
+                "permissions": [
+                  "inventory.read",
+                  "service.read"
+                ],
+                "size": 1024,
+                "sha256": "abababababababababababababababababababababababababababababababab"
+              },
+              "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            },
+            "previous": {
+              "version": "3.0.0",
+              "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "restore": false
+          },
+          {
+            "type": "module_remove",
+            "id": "probe",
+            "previous": {
+              "version": "3.0.0",
+              "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            }
+          },
+          {
+            "type": "module_status",
+            "id": "probe"
+          },
+          {
+            "type": "module_invoke",
+            "release": {
+              "release": {
+                "id": "health-report",
+                "version": "4.0.0",
+                "protocol": 1,
+                "schema": "read_report",
+                "platform": "linux-x86_64-static",
+                "publisher": "lab",
+                "author": "Example author",
+                "license": "Apache-2.0",
+                "permissions": [
+                  "inventory.read",
+                  "service.read"
+                ],
+                "size": 1024,
+                "sha256": "abababababababababababababababababababababababababababababababab"
+              },
+              "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            },
+            "input": {
+              "kind": "read_report",
+              "inventory": true,
+              "os_release": false,
+              "packages": []
+            }
+          },
+          {
+            "type": "script_run",
+            "script": {
+              "script": {
+                "id": "probe-script",
+                "version": "1.0.0",
+                "engine": "bash",
+                "schema": "ping",
+                "publisher": "lab",
+                "author": "Example",
+                "license": "Apache-2.0",
+                "permissions": [],
+                "size": 64,
+                "sha256": "abababababababababababababababababababababababababababababababab"
+              },
+              "signature": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "input": {
+              "kind": "ping"
+            }
+          },
+          {
+            "type": "device_label",
+            "label": "Class A"
+          },
+          {
+            "type": "os_release"
+          },
+          {
+            "type": "inventory"
+          },
+          {
+            "type": "package_check",
+            "package": "bash"
+          },
+          {
+            "type": "package_assess",
+            "package": "bash",
+            "desired_version": "5.2.15-alt1"
+          },
+          {
+            "type": "package_list_check",
+            "packages": [
+              "bash"
+            ]
+          },
+          {
+            "type": "package_list_install",
+            "packages": [
+              "bash"
+            ]
+          },
+          {
+            "type": "package_list_install_exact",
+            "packages": [
+              {
+                "name": "bash",
+                "version": "5.2.15-alt1"
+              }
+            ]
+          },
+          {
+            "type": "package_update_exact",
+            "update": {
+              "name": "bash",
+              "from_version": "5.2.14-alt1",
+              "version": "5.2.15-alt1",
+              "snapshot_id": "11111111111111111111111111111111"
+            }
+          },
+          {
+            "type": "package_update_group_exact",
+            "update": {
+              "name": "bash",
+              "from_version": "5.2.14-alt1",
+              "version": "5.2.15-alt1",
+              "targets": [
+                {
+                  "device_id": "pc-a",
+                  "snapshot_id": "11111111111111111111111111111111"
+                },
+                {
+                  "device_id": "pc-b",
+                  "snapshot_id": "22222222222222222222222222222222"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "TaskDispatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "expected_devices": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrdinaryRoster"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "action"
+        ],
+        "description": "Omitted/null roster means use current group only for ordinary actions. When supplied, it must equal the current group (order-independent), or the original batch on idempotent retry. Managed actions and exact update require an explicit roster. Typed package lists must match group catalog.",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "module_install",
+                        "module_replace",
+                        "module_remove",
+                        "module_status",
+                        "module_invoke",
+                        "script_run"
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "expected_devices": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Identifier"
+                  },
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "expected_devices"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "package_update_exact"
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "expected_devices": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Identifier"
+                  },
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "expected_devices"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "package_update_group_exact"
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "expected_devices": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Identifier"
+                  },
+                  "minItems": 1,
+                  "maxItems": 200,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "expected_devices"
+              ]
+            }
+          }
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "action": {
+              "type": "inventory"
+            }
+          },
+          {
+            "group": "lab",
+            "action": {
+              "type": "package_check",
+              "package": "bash"
+            },
+            "expected_devices": [
+              "pc-a"
+            ]
+          },
+          {
+            "group": "lab",
+            "action": {
+              "type": "module_status",
+              "id": "probe"
+            },
+            "expected_devices": [
+              "pc-a"
+            ]
+          }
+        ]
+      },
+      "PackageDispatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "action": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "package_check"
+              },
+              "package": {
+                "$ref": "#/components/schemas/PackageName"
+              }
+            },
             "required": [
               "type",
               "package"
             ]
           },
           "expected_devices": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{1,64}$"
-            },
-            "description": "Optional exact target set, compared ignoring order. Null/omitted disables this guard. Nonempty if supplied."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrdinaryRoster"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
-        "additionalProperties": false,
         "required": [
           "group",
           "action"
@@ -671,53 +2742,66 @@
       },
       "Batch": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "batch_id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 1
           },
           "task_ids": {
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int64"
+              "format": "int64",
+              "minimum": 1
             },
-            "minItems": 1
+            "minItems": 1,
+            "uniqueItems": true
           }
         },
-        "additionalProperties": false,
         "required": [
           "batch_id",
           "task_ids"
+        ],
+        "examples": [
+          {
+            "batch_id": 42,
+            "task_ids": [
+              51
+            ]
+          }
         ]
       },
       "Task": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 1
           },
           "batch_id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 1
           },
           "device": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "$ref": "#/components/schemas/Identifier"
           },
           "action": {
             "type": "object",
+            "required": [
+              "type"
+            ],
             "properties": {
               "type": {
                 "type": "string"
               }
             },
             "additionalProperties": true,
-            "required": [
-              "type"
-            ],
-            "description": "Stored typed action. Reads may include other actions outside this draft."
+            "description": "Stored typed action projected per device; group update becomes a single-device exact update. See Action."
           },
           "status": {
             "type": "string",
@@ -730,25 +2814,33 @@
           },
           "attempt": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "lease_until": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Unix seconds, nullable."
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "detail": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Raw report text, never a JSON object on this endpoint. For an applied package_check, the stock agent normally encodes an object with package, installed and nullable version. The server does not validate the contents of this string; clients should parse and validate it. Failures may contain plain text."
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Raw report string or null; may encode typed JSON."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
-        "additionalProperties": false,
         "required": [
           "id",
           "batch_id",
@@ -758,6 +2850,183 @@
           "attempt",
           "lease_until",
           "detail"
+        ],
+        "examples": [
+          {
+            "id": 51,
+            "batch_id": 42,
+            "device": "pc-a",
+            "action": {
+              "type": "inventory"
+            },
+            "status": "failed",
+            "attempt": 0,
+            "lease_until": null,
+            "detail": "cancelled before first claim"
+          }
+        ]
+      },
+      "TaskList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Task"
+        },
+        "minItems": 0,
+        "maxItems": 200
+      },
+      "AuditRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "actor": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "actor",
+          "event",
+          "object",
+          "attempt",
+          "at"
+        ],
+        "examples": [
+          {
+            "id": 1,
+            "actor": "admin",
+            "event": "group.created",
+            "object": "lab",
+            "attempt": null,
+            "at": 123
+          }
+        ]
+      },
+      "AuditList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/AuditRecord"
+        },
+        "minItems": 0,
+        "maxItems": 200
+      },
+      "AssignedAction": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Action"
+          },
+          {
+            "not": {
+              "properties": {
+                "type": {
+                  "const": "package_update_group_exact"
+                }
+              }
+            }
+          }
+        ],
+        "description": "A single device's action. Aggregate update targets are projected to package_update_exact, never shared with other devices."
+      },
+      "Assignment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "lease_until": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "action": {
+            "$ref": "#/components/schemas/AssignedAction"
+          }
+        },
+        "required": [
+          "id",
+          "attempt",
+          "lease_until",
+          "action"
+        ],
+        "examples": [
+          {
+            "id": 51,
+            "attempt": 1,
+            "lease_until": 130,
+            "action": {
+              "type": "inventory"
+            }
+          }
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "failed"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "At most 4096 UTF-8 bytes, raw text or typed JSON string. Successful managed receipts also undergo action-specific validation."
+          }
+        },
+        "required": [
+          "attempt",
+          "outcome",
+          "detail"
+        ],
+        "examples": [
+          {
+            "attempt": 1,
+            "outcome": "failed",
+            "detail": "fixture error"
+          }
         ]
       }
     }

@@ -13,6 +13,31 @@ data="$work/btrfs.raw";[[ ! -e $data ]];truncate -s 4G "$data";mkfs.btrfs -f -K 
 exchange="$work/exchange.ext4";truncate -s 8M "$exchange";mkfs.ext4 -q -F "$exchange"
 artifact=stratum-rollout-fixture-2.0-alt1.noarch.rpm
 pkg="$fixture/noarch/RPMS.classic/$artifact";sha256sum "$pkg"|cut -d' ' -f1 >"$work/rpm-sha256";cp -- "$fixture/FINGERPRINT" "$work/fingerprint"
+# Old disposable fleet images contain one-day fixture certificates. Refresh
+# this test's trust deliberately instead of reusing expired TLS or bypassing it.
+tls="$work/tls-fixture";mkdir -m 0700 "$tls"
+clear_fixture_keys(){ rm -f -- "$tls/ca.key" "$tls/server.key" "$tls/server.csr" "$tls/ca.srl" "$work/injected-copy"; }
+trap clear_fixture_keys EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Stratum connected recovery fixture CA' \
+  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+  -keyout "$tls/ca.key" -out "$tls/ca.pem" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -subj '/CN=stratum-fleet.test' \
+  -addext 'subjectAltName=DNS:stratum-fleet.test' -addext 'extendedKeyUsage=serverAuth' \
+  -keyout "$tls/server.key" -out "$tls/server.csr" >/dev/null 2>&1
+openssl x509 -req -days 1 -copy_extensions copy -in "$tls/server.csr" \
+  -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -out "$tls/server.pem" >/dev/null 2>&1
+openssl verify -CAfile "$tls/ca.pem" "$tls/server.pem"
+openssl x509 -in "$tls/server.pem" -checkend 600 -noout
+put(){
+  local file=$1 from=$2 to=$3 mode=$4 gid=${5:-0}
+  debugfs -w -R "rm $to" "$file" 2>/dev/null || :
+  debugfs -w -R "write \"$from\" $to" "$file" >/dev/null
+  debugfs -w -R "set_inode_field $to mode $mode" "$file" >/dev/null
+  debugfs -w -R "set_inode_field $to uid 0" "$file" >/dev/null
+  debugfs -w -R "set_inode_field $to gid $gid" "$file" >/dev/null
+  debugfs -R "dump $to \"$work/injected-copy\"" "$file" >/dev/null
+  cmp -s "$from" "$work/injected-copy";rm -f -- "$work/injected-copy"
+}
 cat >"$work/poweroff" <<'GUEST'
 #!/usr/bin/env bash
 printf 'BTRFS_CONNECTED_EXIT=%s\n' "${EXIT_STATUS:-unknown}"
@@ -22,28 +47,39 @@ GUEST
 for role in builder rescue server;do
   file="$work/$role.ext4";base=test;[[ $role != server ]]||base=server
   cp --reflink=auto --sparse=always "$seed/$base.ext4" "$file";chmod 600 "$file"
-  for item in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "rm $item" "$file";done
   case $role in builder)casefile=alt-p11-btrfs-root-build-case.sh;;rescue)casefile=alt-p11-btrfs-root-rescue-case.sh;;server)casefile=alt-p11-btrfs-connected-server-case.sh;;esac
-  debugfs -w -R "write $repo/core/tests/$casefile /opt/fleet-case" "$file"
-  debugfs -w -R "write $work/poweroff /opt/fleet-poweroff" "$file"
-  for item in /opt/fleet-case /opt/fleet-poweroff;do debugfs -w -R "set_inode_field $item mode 0100755" "$file";done
+  put "$file" "$repo/core/tests/$casefile" /opt/fleet-case 0100755
+  put "$file" "$work/poweroff" /opt/fleet-poweroff 0100755
   if [[ $role == server ]];then
-    debugfs -w -R "write $corebin /opt/connected-core" "$file"
-    debugfs -w -R "mkdir /opt/registry-schema" "$file"
-    for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql rollout-stage-schema-apply.sql 0003_rollout_stages_body.sql rollout-probe-schema-apply.sql 0004_rollout_probes_body.sql recovery-schema-apply.sql 0005_recovery_body.sql;do
-      debugfs -w -R "write $repo/core/deploy/postgres/$sql /opt/registry-schema/$sql" "$file"
-      debugfs -w -R "set_inode_field /opt/registry-schema/$sql mode 0100644" "$file"
+    # Retain the seed's demonstrated non-root service group access to its
+    # TLS private key; obtain file metadata only, not prior key contents.
+    key_gid=$(debugfs -R 'stat /etc/stratum/tls/server.key' "$file" 2>/dev/null|awk '/User:/{print $4;exit}')
+    [[ $key_gid =~ ^[1-9][0-9]*$ ]]
+    put "$file" "$tls/ca.pem" /etc/stratum/ca.pem 0100644
+    put "$file" "$tls/server.pem" /etc/stratum/tls/server.pem 0100644
+    put "$file" "$tls/server.key" /etc/stratum/tls/server.key 0100640 "$key_gid"
+    put "$file" "$corebin" /opt/connected-core 0100755
+    put "$file" "$repo/core/bin/stratumctl" /opt/connected-ctl 0100755
+    debugfs -R "stat /opt/registry-schema" "$file" 2>/dev/null |grep -q "Type: directory" || debugfs -w -R "mkdir /opt/registry-schema" "$file"
+    for sql in schema-check.sql rollout-schema-check.sql rollout-schema-apply.sql 0002_rollout_body.sql rollout-stage-schema-apply.sql 0003_rollout_stages_body.sql rollout-probe-schema-apply.sql 0004_rollout_probes_body.sql recovery-schema-apply.sql 0005_recovery_body.sql recovery-health-schema-apply.sql 0006_recovery_health_body.sql;do
+      put "$file" "$repo/core/deploy/postgres/$sql" "/opt/registry-schema/$sql" 0100644
     done
     continue
   fi
-  debugfs -w -R "write $repo/core/tests/btrfs_snapshot_experiment.py /opt/btrfs_snapshot_experiment.py" "$file"
+  put "$file" "$repo/core/tests/btrfs_snapshot_experiment.py" /opt/btrfs_snapshot_experiment.py 0100644
   if [[ $role == builder ]];then
-    for pair in "$repo/tests/alt-p11/rollout/alt-p11-btrfs-connected-agent-case.sh:/opt/root-update-case" "$corebin:/opt/preflight-core" "$pkg:/opt/root-update-rpm" "$fixture/public.asc:/opt/root-update-public" "$work/fingerprint:/opt/root-update-fingerprint" "$work/rpm-sha256:/opt/root-update-sha256" "$helper:/opt/btrfs-helper" "$issuer:/opt/btrfs-receipt-fixture";do
-      debugfs -w -R "write ${pair%:*} ${pair##*:}" "$file"
-    done
-    for item in /opt/preflight-core /opt/btrfs-helper /opt/btrfs-receipt-fixture;do debugfs -w -R "set_inode_field $item mode 0100755" "$file";done
+    put "$file" "$tls/ca.pem" /etc/stratum/ca.pem 0100644
+    put "$file" "$repo/tests/alt-p11/rollout/alt-p11-btrfs-connected-agent-case.sh" /opt/root-update-case 0100755
+    put "$file" "$corebin" /opt/preflight-core 0100755
+    put "$file" "$pkg" /opt/root-update-rpm 0100644
+    put "$file" "$fixture/public.asc" /opt/root-update-public 0100644
+    put "$file" "$work/fingerprint" /opt/root-update-fingerprint 0100644
+    put "$file" "$work/rpm-sha256" /opt/root-update-sha256 0100644
+    put "$file" "$helper" /opt/btrfs-helper 0100755
+    put "$file" "$issuer" /opt/btrfs-receipt-fixture 0100755
   fi
 done
+clear_fixture_keys;trap - EXIT
 cd "$work"
 boot=(-machine accel=tcg -cpu max -display none -serial stdio -monitor none -no-reboot -kernel "$kernel")
 base='console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet stratum_d3_helper_fixture=1 stratum_btrfs_helper_fixture=1'
@@ -86,4 +122,13 @@ grep -aFq 'PASS: offline rescue created' rescue.serial.log
 pair restored 'stratum_connected_restored=1' 'stratum_btrfs_phase=restored' -drive file=challenge.ext4,if=virtio,format=raw,readonly=on
 grep -aFq 'PASS: actual restored Btrfs root signed server challenge' agent-restored.serial.log
 grep -aFq 'PASS: real Btrfs recovery proof accepted' server-restored.serial.log
-echo "PASS: connected ALT p11 Btrfs exact update, proof on restored boot, fence remains: $work"
+grep -aFq 'PASS: administrator stock CLI issued fresh V6 health challenge' server-restored.serial.log
+debugfs -R 'dump /opt/connected-health-challenge.json health-challenge.json' server.ext4
+jq -e --slurpfile challenge challenge.json '.recovery_nonce==$challenge[0].nonce and .task_id==$challenge[0].task_id and .device==$challenge[0].device and .expires_at-.issued_at==120 and (has("credential")|not)' health-challenge.json >/dev/null
+mkdir health-disk;cp health-challenge.json health-disk/health-challenge.json
+truncate -s 8M health.ext4;FAKEROOTDONTTRYCHOWN=1 fakeroot -- bash -euc 'chown -hR 0:0 -- "$1";mkfs.ext4 -q -F -d "$1" "$2"' _ "$PWD/health-disk" "$PWD/health.ext4"
+chmod 400 health.ext4
+pair health 'stratum_connected_restored=1 stratum_connected_health=1' 'stratum_btrfs_phase=restored stratum_connected_health=1' -drive file=health.ext4,if=virtio,format=raw,readonly=on
+grep -aFq 'PASS: fresh restored Btrfs boot observed kernel/RPM' agent-health.serial.log
+grep -aFq 'PASS: PG18 accepted fresh health proof from same restored root on distinct boot' server-health.serial.log
+echo "PASS: connected ALT p11 Btrfs exact update, restored proof, fresh health on distinct boot, fence remains: $work"

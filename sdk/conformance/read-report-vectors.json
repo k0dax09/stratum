@@ -130,5 +130,89 @@
     "kind": "response",
     "input": "{\"id\": \"report\", \"protocol\": 1, \"schema\": \"read_report\", \"status\": \"ok\", \"summary\": \"\\u0413\\u043e\\u0442\\u043e\\u0432\\u043e\", \"metrics\": [{\"name\": \"packages\", \"value\": 2, \"value\": 2}], \"labels\": []}",
     "valid": false
+  },
+  {
+    "name": "service_observation",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"sshd.service\",\"state\":\"active\"},{\"name\":\"getty@tty1.service\",\"state\":\"inactive\"}]}",
+    "valid": true
+  },
+  {
+    "name": "service_mixed_with_os",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[],\"services\":[{\"name\":\"network.service\",\"state\":\"query_error\"}]}",
+    "valid": true
+  },
+  {
+    "name": "service_terminal_states",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"missing.service\",\"state\":\"missing\"},{\"name\":\"failed.service\",\"state\":\"failed\"},{\"name\":\"changing.service\",\"state\":\"unknown\"}]}",
+    "valid": true
+  },
+  {
+    "name": "service_duplicate",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"sshd.service\",\"state\":\"active\"},{\"name\":\"sshd.service\",\"state\":\"inactive\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_empty_explicit",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[],\"services\":[]}",
+    "valid": false
+  },
+  {
+    "name": "service_null_explicit",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":{\"id\":\"altlinux\",\"version_id\":null},\"packages\":[],\"services\":null}",
+    "valid": false
+  },
+  {
+    "name": "service_path",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"/etc/sshd.service\",\"state\":\"active\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_option",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"--foo.service\",\"state\":\"active\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_wrong_type",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"foo.socket\",\"state\":\"active\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_bad_state",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"a.service\",\"state\":\"running\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_bad_name",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"bad..service\",\"state\":\"active\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_five",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"svc0.service\",\"state\":\"active\"},{\"name\":\"svc1.service\",\"state\":\"active\"},{\"name\":\"svc2.service\",\"state\":\"active\"},{\"name\":\"svc3.service\",\"state\":\"active\"},{\"name\":\"svc4.service\",\"state\":\"active\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_unknown_field",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"a.service\",\"state\":\"active\",\"command\":\"status\"}]}",
+    "valid": false
+  },
+  {
+    "name": "service_null_state",
+    "kind": "request",
+    "input": "{\"id\":\"report\",\"protocol\":1,\"schema\":\"read_report\",\"inventory\":null,\"os_release\":null,\"packages\":[],\"services\":[{\"name\":\"a.service\",\"state\":null}]}",
+    "valid": false
   }
 ]

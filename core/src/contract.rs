@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+/// An agent can defer a transient artifact fetch before starting execution.
+pub(crate) const ARTIFACT_RETRY_HEADER: &str = "x-stratum-artifact-retry";
+
 /// Actions describe a typed operation that is safe to repeat.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -126,6 +129,25 @@ impl Action {
         }
     }
 
+    pub fn requires_artifact_download(&self) -> bool {
+        matches!(
+            self,
+            Self::ModuleInstall { .. } | Self::ModuleReplace { .. } | Self::ScriptRun { .. }
+        )
+    }
+
+    pub fn requires_managed_https(&self) -> bool {
+        matches!(
+            self,
+            Self::ModuleInstall { .. }
+                | Self::ModuleReplace { .. }
+                | Self::ModuleRemove { .. }
+                | Self::ModuleStatus { .. }
+                | Self::ModuleInvoke { .. }
+                | Self::ScriptRun { .. }
+        )
+    }
+
     pub fn requires_read_report(&self) -> bool {
         match self {
             Self::ModuleInstall { release }
@@ -133,6 +155,14 @@ impl Action {
             | Self::ModuleInvoke { release, .. } => {
                 release.release.schema == stratum_module_sdk::read_report::SCHEMA
             }
+            _ => false,
+        }
+    }
+    pub fn requires_service_report(&self) -> bool {
+        match self {
+            Self::ModuleInstall { release }
+            | Self::ModuleReplace { release, .. }
+            | Self::ModuleInvoke { release, .. } => release.release.requires_service_report(),
             _ => false,
         }
     }

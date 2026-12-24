@@ -3,7 +3,7 @@ name: Deploy documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'README.md', 'README.ru.md', 'core/src/contract.rs', 'tools/check-docs.py', 'tools/test_check_docs.py', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'README.md', 'README.ru.md', 'core/src/contract.rs', 'tools/check-docs.py', 'tools/test_check_docs.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/openapi_common.py', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,16 @@ jobs:
         uses: actions/configure-pages@v5
       - run: python3 tools/check-docs.py
       - run: python3 -B tools/test_check_docs.py
+      - run: python3 tools/generate-module-api.py --check
+      - run: python3 tools/check-module-api.py
+      - run: python3 tools/generate-admin-api.py --check
+      - run: python3 tools/check-admin-api.py
+      - run: python3 tools/generate-rollout-api.py --check
+      - run: python3 tools/check-rollout-api.py
+      - run: python3 tools/generate-service-api.py --check
+      - run: python3 tools/check-api-coverage.py
+      - run: python3 -m unittest discover -s tools -p test_api_diff.py -v
+      - run: python3 tools/api_diff.py docs/public/api docs/public/api --strict
       - run: npm ci --prefix docs
       - run: ./docs/node_modules/.bin/vitepress build docs
         env:

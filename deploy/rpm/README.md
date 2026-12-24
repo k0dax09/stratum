@@ -140,3 +140,9 @@ Bash `5.2.15-alt1`, запись результата в аудит. APT пок�
 Тестовая подпись имеет срок один день и не предназначена для распространения.
 Для реального выпуска нужен отдельный управляемый ключ и подтверждение
 его отпечатка у администратора; ключи хоста и рабочие машины не использовались.
+
+The current native archive additionally contains `THIRD-PARTY/` with a
+source-based dependency inventory and upstream notices. The RPM spec includes
+that directory as documentation; the refreshed package must still be verified
+with the native ALT acceptance procedure. This inventory does not assert legal
+clearance or exact binary linkage.

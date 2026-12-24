@@ -64,3 +64,20 @@ func TestSharedReadReportVectors(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceObservationOptInPreservesLegacyJSON(t *testing.T) {
+	legacy := `{"id":"report","protocol":1,"schema":"read_report","inventory":null,"os_release":{"id":"altlinux","version_id":null},"packages":[]}`
+	req, err := ReadReportRequest(strings.NewReader(legacy), "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(req)
+	if err != nil || bytes.Contains(encoded, []byte("services")) {
+		t.Fatalf("legacy wire changed: %s %v", encoded, err)
+	}
+	extended := `{"id":"report","protocol":1,"schema":"read_report","inventory":null,"os_release":null,"packages":[],"services":[{"name":"sshd.service","state":"active"}]}`
+	req, err = ReadReportRequest(strings.NewReader(extended), "report")
+	if err != nil || len(req.Services) != 1 || req.Services[0].State != ServiceActive {
+		t.Fatalf("service observation: %+v %v", req, err)
+	}
+}

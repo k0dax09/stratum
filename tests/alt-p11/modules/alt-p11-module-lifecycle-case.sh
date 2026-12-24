@@ -5,10 +5,14 @@ role=${1:?};[[ $role == server || $role == test || $role == control ]]
 [[ $EUID == 0 && $(cat /proc/1/comm) == systemd ]]
 grep -Eq '^ALT_BRANCH_ID="?p11"?$' /etc/os-release
 [[ $(findmnt -n -o SOURCE,FSTYPE /|xargs) == '/dev/vda ext4' ]]
+rc_marker=0
+if grep -qw 'stratum_rc_module_fixture=1' /proc/cmdline;then rc_marker=1;fi
+if [[ -f /opt/rc.stratummod ]];then [[ $rc_marker == 1 && $role == server ]];fi
 trap 'printf "MODULE_LIFECYCLE_FAIL=%s:line-%s\n" "$role" "$LINENO" >&2' ERR
 if [[ ! -d /sys/module/e1000 ]];then /opt/fleet-fixture/insmod /opt/fleet-fixture/e1000.ko;fi
 ip link set lo up
 if [[ $role == server ]];then
+  if (( rc_marker ));then [[ $(ls /sys/class/net|grep -Fxv lo|wc -l) == 2 ]];fi
   ip addr add 192.168.231.1/32 dev lo
   for idx in 0 3;do
     mac=$(printf '52:54:00:44:00:%02x' "$((idx+1))")
@@ -26,22 +30,37 @@ install -m 0755 /opt/module-core /usr/local/bin/stratum-core
 install -m 0755 /opt/module-ctl /usr/local/bin/stratumctl
 publisher=$(cat /opt/module-publisher);digest=$(cat /opt/module-sha256)
 if [[ $role == server ]];then
-  root=/opt/module-catalog/package-assess/1.0.0
-  install -d -m 0755 "$root"
-  install -m 0644 /opt/module-artifact "$root/module"
-  install -m 0644 /opt/module-release.json "$root/release.json"
-  next=/opt/module-catalog/package-assess/2.0.0;install -d -m0755 "$next"
+  catalog_base=/opt/module-catalog
+  rc_package=0
+  if [[ -f /opt/rc.stratummod ]]; then
+    rc_package=1
+    [[ -f /opt/tampered.stratummod && ! -f /opt/module-publishers.json ]]
+    catalog_base=/var/lib/stratum-server/module-catalog
+    install -d -o stratum-server -g stratum-server -m0700 /var/lib/stratum-server "$catalog_base"
+  else
+    root="$catalog_base/package-assess/1.0.0"
+    install -d -m 0755 "$root"
+    install -m 0644 /opt/module-artifact "$root/module"
+    install -m 0644 /opt/module-release.json "$root/release.json"
+  fi
+  next="$catalog_base/package-assess/2.0.0";install -d -m0755 "$next"
   install -m0644 /opt/module-v2 "$next/module";install -m0644 /opt/module-v2.json "$next/release.json"
   next_sha=$(jq -er '.release.sha256' /opt/module-v2.json)
-  probe=/opt/module-catalog/probe/1.0.0;install -d -m0755 "$probe"
+  probe="$catalog_base/probe/1.0.0";install -d -m0755 "$probe"
   install -m0644 /opt/module-rust "$probe/module";install -m0644 /opt/module-rust.json "$probe/release.json"
   probe_sha=$(jq -er '.release.sha256' /opt/module-rust.json)
   catalog_count=3
   if [[ -f /opt/report-v1 ]];then
-    for v in 1 2 3;do dir=/opt/module-catalog/health-report/$v.0.0;install -d -m0755 "$dir";install -m0644 "/opt/report-v$v" "$dir/module";install -m0644 "/opt/report-v$v.json" "$dir/release.json";done
-    catalog_count=6
+    for v in 1 2 3 4;do dir="$catalog_base/health-report/$v.0.0";install -d -m0755 "$dir";install -m0644 "/opt/report-v$v" "$dir/module";install -m0644 "/opt/report-v$v.json" "$dir/release.json";done
+    catalog_count=7
   fi
-  printf '%s\n' 'STRATUM_CORE_MODULE_CATALOG_DIR=/opt/module-catalog' >>/etc/stratum/server.env
+  printf '%s\n' "STRATUM_CORE_MODULE_CATALOG_DIR=$catalog_base" >>/etc/stratum/server.env
+  if (( rc_package )); then
+    chown -R stratum-server:stratum-server "$catalog_base"
+    audit=/var/lib/stratum-server/admission-errors.json
+    runuser -u stratum-server -- /usr/local/bin/stratum-core catalog-admission-audit-init "$audit"
+    printf '%s\n' 'STRATUM_CORE_MODULE_IMPORT=1' "STRATUM_CORE_MODULE_IMPORT_AUDIT_FILE=$audit" >>/etc/stratum/server.env
+  fi
   if [[ -f /opt/module-publishers.json ]];then
     printf '%s\n' 'STRATUM_CORE_MODULE_TRUST_FILE=/opt/module-publishers.json' >>/etc/stratum/server.env
   else
@@ -58,6 +77,17 @@ if [[ $role == server ]];then
     jq -R --arg id "module-$name" '{id:$id,group:"module-lab",token:.}' "/opt/module-$name.key" > "$tmp/register.json"
     api /v1/devices -H 'Content-Type: application/json' --data-binary @"$tmp/register.json" >/dev/null
   done
+  if (( rc_package )); then
+    # Scope is the server guest only. Reject before any task or valid import.
+    if stratumctl module-import /opt/tampered.stratummod >"$tmp/tampered" 2>&1; then exit 1; fi
+    stratumctl modules | jq -e 'all(.items[]; .id!="package-assess" or .version!="1.0.0")' >/dev/null
+    stratumctl module-admission-errors | jq -e '.sequence==1 and .items[-1].kind=="rejected"' >/dev/null
+    stratumctl module-import /opt/rc.stratummod | jq -e --arg sha "$digest" '.status=="imported" and .sha256==$sha' >/dev/null
+    stratumctl module-import /opt/rc.stratummod | jq -e '.status=="already_present"' >/dev/null
+    stratumctl module-admissions | jq -e --arg sha "$digest" '.items|length==1 and .[0].sha256==$sha and .[0].source=="https_admin"' >/dev/null
+    [[ $(api '/v1/tasks?group=module-lab' | jq -er length) == 0 ]]
+    echo 'PASS: signed single-file module imported over HTTPS; tampered signature rejected; exact admission'
+  fi
   stratumctl modules|jq -e --arg sha "$digest" --argjson count "$catalog_count" '.items|length==$count and any(.[];.id=="package-assess" and .version=="1.0.0" and .sha256==$sha)' >/dev/null
   if stratumctl module-install module-lab too-early package-assess 1.0.0 "$digest" >"$tmp/too-early" 2>&1;then exit 1;fi
   stratumctl inventory module-lab caps >/dev/null
@@ -147,6 +177,14 @@ if [[ $role == server ]];then
     updated=$(stratumctl module-update module-lab report-rust health-report 2.0.0 "$report2" 3.0.0 "$report3"|batch_of);wait_batch "$updated" applied failed
     check_report 3.0.0 "$report3"
     echo 'PASS: Python, Go and Rust read-report modules received only explicitly permitted observations'
+    report4=$(jq -er '.release.sha256' /opt/report-v4.json)
+    updated=$(stratumctl module-update module-lab report-service-release health-report 3.0.0 "$report3" 4.0.0 "$report4"|batch_of);wait_batch "$updated" applied failed
+    check_service=$(stratumctl module-report module-lab report-service health-report 4.0.0 "$report4" --service stratum-agent.service|batch_of);wait_batch "$check_service" applied failed
+    stratumctl module-results module-lab "$check_service"|jq -e --arg sha "$report4" 'any(.[];.device=="module-test" and (.detail|fromjson|.current.sha256==$sha and .result.report.status=="ok" and
+      (.result.report.metrics|any(.[];.name=="services_observed" and .value==1)) and
+      (.result.report.metrics|any(.[];.name=="services_active" and .value==1))))' >/dev/null
+    echo 'PASS: signed module observed active systemd service without control permission'
+
   fi
   sleep 3;systemctl stop stratum-server
 else
@@ -164,7 +202,7 @@ else
   fi
   if [[ -f /opt/module-capabilities.json ]];then printf '%s\n' 'STRATUM_MODULE_CAPABILITY_FILE=/opt/module-capabilities.json' >>/etc/stratum/agent.env;fi
   if [[ $role == test ]];then
-    printf '%s\n' 'STRATUM_CORE_MODULE_INSTALL_GRANT=module.install' 'STRATUM_TRUSTED_MODULES=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_UPDATE_GRANT=module.update' 'STRATUM_CORE_MODULE_UPDATE_ALLOWLIST=package-assess,health-report' 'STRATUM_CORE_MODULE_REMOVE_GRANT=module.remove' 'STRATUM_CORE_MODULE_REMOVE_ALLOWLIST=package-assess' 'STRATUM_CORE_MODULE_READ_GRANT=module.read' 'STRATUM_CORE_MODULE_READ_ALLOWLIST=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_RUN_GRANT=module.run' 'STRATUM_CORE_MODULE_RUN_ALLOWLIST=package-assess,probe,health-report' >>/etc/stratum/agent.env
+    printf '%s\n' 'STRATUM_CORE_MODULE_INSTALL_GRANT=module.install' 'STRATUM_TRUSTED_MODULES=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_UPDATE_GRANT=module.update' 'STRATUM_CORE_MODULE_UPDATE_ALLOWLIST=package-assess,health-report' 'STRATUM_CORE_MODULE_REMOVE_GRANT=module.remove' 'STRATUM_CORE_MODULE_REMOVE_ALLOWLIST=package-assess' 'STRATUM_CORE_MODULE_READ_GRANT=module.read' 'STRATUM_CORE_MODULE_READ_ALLOWLIST=package-assess,probe,health-report' 'STRATUM_CORE_MODULE_RUN_GRANT=module.run' 'STRATUM_CORE_MODULE_RUN_ALLOWLIST=package-assess,probe,health-report' 'STRATUM_CORE_SERVICE_GRANT=service.read' >>/etc/stratum/agent.env
   fi
   chmod 0600 /etc/stratum/agent.env
   [[ ! -e /var/lib/stratum-agent/modules/package-assess && ! -e /opt/module-artifact ]]

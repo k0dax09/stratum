@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CLI request contract; network and mutations are deliberately unavailable.
+# CLI request contract; network is deliberately unavailable.
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 work=$(mktemp -d "$repo/core/target/cli-rollout.XXXXXX")
@@ -12,6 +12,12 @@ set -eu
 [[ -z ${STRATUM_CORE_TOKEN+x} ]]
 read -r header
 [[ $header == 'Authorization: Bearer '* ]]
+if [[ $* == *"/v1/rollouts/plan-a/recovery/health-challenges"* ]]; then
+  [[ "$*" == *'--data {"task_id":9007199254740993}'* ]]
+  printf '%s\n' health >>"$REQUESTS"
+  printf '%s' '{"task_id":9007199254740993,"nonce":"test"}'
+  exit 0
+fi
 for arg; do
   [[ $arg != --data* && $arg != --request && $arg != -X ]]
 done
@@ -41,4 +47,10 @@ for bad in 'rollouts 123' 'rollouts -1 plan-a' 'rollouts 123 ../plan' 'rollout .
   if cli "${args[@]}" >"$work/failed" 2>&1;then exit 1;fi
 done
 [[ $(wc -l <"$REQUESTS") == 6 ]]
-printf '%s\n' 'PASS: read-only rollout views, stable cursor, proof fence, HTTP failure and invalid arguments'
+[[ $(cli rollout-health-challenge plan-a 9007199254740993) == '{"task_id":9007199254740993,"nonce":"test"}' ]]
+for bad in 'rollout-health-challenge plan-a 0' 'rollout-health-challenge ../plan-a 42' 'rollout-health-challenge plan-a 42/stop';do
+  read -ra args <<<"$bad"
+  if cli "${args[@]}" >"$work/failed" 2>&1;then exit 1;fi
+done
+[[ $(wc -l <"$REQUESTS") == 7 ]]
+printf '%s\n' 'PASS: rollout views, stable cursor, proof fence, experimental health challenge exact i64, HTTP failure and invalid arguments'
