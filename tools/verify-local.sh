@@ -133,6 +133,8 @@ if $live; then
   run_stage local-update-candidates python tests/integration/module-update-candidates.py
   run_stage local-module-transition-plan python tests/integration/module-transition-plan.py
   run_stage local-agent-reconnect python tests/integration/agent-reconnect.py
+  run_stage local-sqlite-restore-stage python tests/integration/sqlite-restore-stage.py
+  run_stage local-alpha-restore-rehearsal python tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal
   run_stage local-admin-api python tests/integration/admin-api.py
   run_stage local-rollout-api python tests/integration/rollout-api.py
   run_stage local-service-api python tests/integration/service-operations-api.py
