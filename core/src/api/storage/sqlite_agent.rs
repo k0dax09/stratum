@@ -1,11 +1,12 @@
 //! SQLite agent claim/report transactions and heartbeat persistence.
 //! Policy decisions live in the task domain; this adapter owns transactions.
 use super::{
-    agent_key_active, lease_seconds, write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent,
-    TaskError, ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR,
-    MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+    agent_key_active, write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent, TaskError,
+    ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
+    MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
+use crate::tasks::claim::{prepare_claim, ClaimBlock};
 use crate::tasks::report::{decide, Decision, ReportSnapshot};
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
 
@@ -84,39 +85,42 @@ pub(in crate::api) fn claim_task_verified(
         return finish_idle_claim(tx, &agent, now);
     }
     let action: Action = serde_json::from_str(&payload)?;
-    if action.requires_managed_https() && !capabilities.secure_transport {
-        return finish_idle_claim(tx, &agent, now);
-    }
-    if !policy.permits(&action) {
-        // Do not allocate a lease or disclose the signed action. An expired
-        // previous attempt remains in the audit and is never reissued here.
-        tx.execute(
-            "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
-            params![MODULE_TRUST_DENIED, id],
-        )?;
-        write_event(
-            &tx,
-            agent.group,
-            MODULE_TRUST_ACTOR,
-            MODULE_TRUST_EVENT,
-            &id.to_string(),
-            Some(previous_attempt),
-        )?;
-        persist_heartbeat(&tx, &agent, now, true)?;
-        tx.commit()?;
-        return Ok(None);
-    }
-    if !capabilities.permits(&action) {
-        return finish_idle_claim(tx, &agent, now);
-    }
-
-    let action = action
-        .for_device(agent.device)
-        .ok_or(TaskError::MissingSnapshotTarget)?;
-    let attempt = previous_attempt
-        .checked_add(1)
-        .ok_or(TaskError::AttemptOverflow)?;
-    let lease_until = now + lease_seconds(&action);
+    let prepared = match prepare_claim(
+        id,
+        previous_attempt,
+        now,
+        agent.device,
+        action,
+        capabilities,
+        policy,
+    ) {
+        Ok(prepared) => prepared,
+        Err(ClaimBlock::Idle) => return finish_idle_claim(tx, &agent, now),
+        Err(ClaimBlock::TrustDenied) => {
+            // Do not allocate a lease or disclose the signed action. An expired
+            // previous attempt remains in the audit and is never reissued here.
+            tx.execute(
+                "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
+                params![MODULE_TRUST_DENIED, id],
+            )?;
+            write_event(
+                &tx,
+                agent.group,
+                MODULE_TRUST_ACTOR,
+                MODULE_TRUST_EVENT,
+                &id.to_string(),
+                Some(previous_attempt),
+            )?;
+            persist_heartbeat(&tx, &agent, now, true)?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        Err(ClaimBlock::MissingSnapshotTarget) => return Err(TaskError::MissingSnapshotTarget),
+        Err(ClaimBlock::AttemptOverflow) => return Err(TaskError::AttemptOverflow),
+    };
+    let assignment = prepared.assignment;
+    let attempt = assignment.attempt;
+    let lease_until = assignment.lease_until;
     persist_heartbeat(&tx, &agent, now, true)?;
     tx.execute(
         "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
@@ -130,7 +134,7 @@ pub(in crate::api) fn claim_task_verified(
         &id.to_string(),
         Some(attempt),
     )?;
-    if capabilities.artifact_retry_required && action.requires_artifact_download() {
+    if prepared.artifact_retry_audit {
         write_event(
             &tx,
             agent.group,
@@ -141,12 +145,7 @@ pub(in crate::api) fn claim_task_verified(
         )?;
     }
     tx.commit()?;
-    Ok(Some(Assignment {
-        id,
-        attempt,
-        lease_until,
-        action,
-    }))
+    Ok(Some(assignment))
 }
 
 pub(in crate::api) fn report_task(

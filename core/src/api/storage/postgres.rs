@@ -1,9 +1,9 @@
 //! PostgreSQL v1 implementation of server storage.
 //! HTTP authorization, validation and JSON interpretation belong to the API.
 use super::{
-    lease_seconds, ClaimCapabilities, DeviceCard, DeviceSummary, ModuleClaimPolicy,
-    ModuleObservationRow, PolicyObservationRow, ScopedIdentity, TaskAgent, TaskError,
-    MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+    ClaimCapabilities, DeviceCard, DeviceSummary, ModuleClaimPolicy, ModuleObservationRow,
+    PolicyObservationRow, ScopedIdentity, TaskAgent, TaskError, MODULE_TRUST_ACTOR,
+    MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
 use tokio_postgres::{Client, Error, Transaction};

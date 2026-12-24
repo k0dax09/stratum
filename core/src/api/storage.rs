@@ -307,8 +307,8 @@ impl From<crate::tasks::report::ReportRejection> for TaskError {
 }
 
 pub(super) use crate::tasks::claim::{
-    lease_seconds, ClaimCapabilities, ModuleClaimPolicy, ARTIFACT_RETRY_LEASE_EVENT,
-    IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+    ClaimCapabilities, ModuleClaimPolicy, ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS,
+    MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
 };
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! Pure assignment eligibility and lease duration shared by both backends.
 //! The adapters retain authoritative clocks, claim transactions and audit.
-use crate::contract::Action;
+use crate::contract::{Action, Assignment};
 
-pub(crate) fn lease_seconds(action: &Action) -> i64 {
+fn lease_seconds(action: &Action) -> i64 {
     match action {
         Action::PackageListInstall { .. }
         | Action::PackageListInstallExact { .. }
@@ -81,6 +81,61 @@ impl ClaimCapabilities {
             _ => true,
         }
     }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ClaimBlock {
+    Idle,
+    TrustDenied,
+    MissingSnapshotTarget,
+    AttemptOverflow,
+}
+
+pub(crate) struct PreparedClaim {
+    pub(crate) assignment: Assignment,
+    pub(crate) artifact_retry_audit: bool,
+}
+
+/// Decide what can leave the transaction's selected queue head. Adapters
+/// have already checked the credential, active lease and stopped rollout.
+/// HTTPS must precede the trust denial so an insecure poll cannot mutate
+/// a managed task; trust denial precedes protocol capability negotiation.
+pub(crate) fn prepare_claim(
+    id: i64,
+    previous_attempt: i64,
+    now: i64,
+    device: &str,
+    action: Action,
+    capabilities: ClaimCapabilities,
+    policy: &ModuleClaimPolicy<'_>,
+) -> Result<PreparedClaim, ClaimBlock> {
+    if action.requires_managed_https() && !capabilities.secure_transport {
+        return Err(ClaimBlock::Idle);
+    }
+    if !policy.permits(&action) {
+        return Err(ClaimBlock::TrustDenied);
+    }
+    if !capabilities.permits(&action) {
+        return Err(ClaimBlock::Idle);
+    }
+    let action = action
+        .for_device(device)
+        .ok_or(ClaimBlock::MissingSnapshotTarget)?;
+    let attempt = previous_attempt
+        .checked_add(1)
+        .ok_or(ClaimBlock::AttemptOverflow)?;
+    let lease_until = now + lease_seconds(&action);
+    let artifact_retry_audit =
+        capabilities.artifact_retry_required && action.requires_artifact_download();
+    Ok(PreparedClaim {
+        assignment: Assignment {
+            id,
+            attempt,
+            lease_until,
+            action,
+        },
+        artifact_retry_audit,
+    })
 }
 
 /// Idle polls may coalesce the persisted heartbeat; actual leases and
@@ -325,8 +380,75 @@ mod tests {
                 let expected =
                     bits & mask == mask && !(artifact && bits & 128 != 0 && bits & 64 == 0);
                 assert_eq!(caps.permits(&action), expected, "{action:?} bits={bits}");
+                let decision = prepare_claim(7, 2, 100, "pc", action.clone(), caps, &policy);
+                match decision {
+                    Err(ClaimBlock::Idle) => {
+                        assert!((mask & 1 != 0 && bits & 1 == 0) || (!needs_catalog && !expected));
+                    }
+                    Err(ClaimBlock::TrustDenied) => {
+                        assert!(needs_catalog && bits & 1 != 0);
+                    }
+                    Ok(prepared) => {
+                        assert!(!needs_catalog && expected);
+                        assert_eq!(prepared.assignment.id, 7);
+                        assert_eq!(prepared.assignment.attempt, 3);
+                        assert_eq!(prepared.assignment.lease_until, 100 + seconds);
+                        assert_eq!(prepared.assignment.action, action);
+                        assert_eq!(prepared.artifact_retry_audit, artifact && bits & 128 != 0);
+                    }
+                    Err(_) => panic!("unexpected claim rejection: {action:?} bits={bits}"),
+                }
             }
         }
         assert_eq!(IDLE_HEARTBEAT_SECONDS, 10);
+    }
+
+    #[test]
+    fn claim_projects_only_own_snapshot_and_rejects_invalid_attempt() {
+        use crate::contract::{PackageGroupUpdatePin, PackageUpdatePin, SnapshotTarget};
+        let action = Action::PackageUpdateGroupExact {
+            update: PackageGroupUpdatePin {
+                name: "bash".into(),
+                from_version: "1".into(),
+                version: "2".into(),
+                targets: vec![
+                    SnapshotTarget {
+                        device_id: "pc".into(),
+                        snapshot_id: "ab".repeat(16),
+                    },
+                    SnapshotTarget {
+                        device_id: "other".into(),
+                        snapshot_id: "cd".repeat(16),
+                    },
+                ],
+            },
+        };
+        let caps = ClaimCapabilities {
+            secure_transport: true,
+            ..ClaimCapabilities::default()
+        };
+        let policy = ModuleClaimPolicy::new(None);
+        let prepared = prepare_claim(8, 1, 100, "pc", action.clone(), caps, &policy).unwrap();
+        assert_eq!(
+            prepared.assignment.action,
+            Action::PackageUpdateExact {
+                update: PackageUpdatePin {
+                    name: "bash".into(),
+                    from_version: "1".into(),
+                    version: "2".into(),
+                    snapshot_id: "ab".repeat(16)
+                },
+            }
+        );
+        assert_eq!(prepared.assignment.attempt, 2);
+        assert_eq!(prepared.assignment.lease_until, 1900);
+        assert!(matches!(
+            prepare_claim(8, 1, 100, "missing", action, caps, &policy),
+            Err(ClaimBlock::MissingSnapshotTarget)
+        ));
+        assert!(matches!(
+            prepare_claim(8, i64::MAX, 100, "pc", Action::Inventory {}, caps, &policy),
+            Err(ClaimBlock::AttemptOverflow)
+        ));
     }
 }
