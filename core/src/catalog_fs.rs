@@ -4,7 +4,7 @@ use crate::module_bundle;
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -28,10 +28,27 @@ pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static s
     if !first.is_file() || first.permissions().mode() & 0o022 != 0 || first.len() > limit as u64 {
         return Err("unsafe or oversized catalog file");
     }
-    let file = fs::File::open(path).map_err(|_| "catalog file unavailable")?;
+    read_catalog_file(path, limit, &first)
+}
+
+fn read_catalog_file(
+    path: &Path,
+    limit: usize,
+    first: &fs::Metadata,
+) -> Result<Vec<u8>, &'static str> {
+    // A catalog path may change after lstat: never follow a replacement
+    // symlink or wait for a writer on a substituted FIFO.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| "catalog file unavailable")?;
     let metadata = file.metadata().map_err(|_| "catalog file unavailable")?;
     if !metadata.is_file() || metadata.dev() != first.dev() || metadata.ino() != first.ino() {
         return Err("catalog file changed while opening");
+    }
+    if metadata.permissions().mode() & 0o022 != 0 || metadata.len() > limit as u64 {
+        return Err("unsafe or oversized catalog file");
     }
     let mut bytes = Vec::new();
     file.take((limit + 1) as u64)
@@ -89,6 +106,55 @@ mod tests {
         os::unix::fs::{symlink, PermissionsExt},
         path::Path,
     };
+
+    #[test]
+    fn catalog_file_rejects_changes_between_metadata_and_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("module");
+        let original = tmp.path().join("original");
+        fs::write(&path, b"test").unwrap();
+        let first = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(safe_read(&path, 4).unwrap(), b"test");
+        assert!(safe_read(&path, 3).is_err());
+
+        // Even a symlink to the original inode violates catalog policy.
+        fs::rename(&path, &original).unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(read_catalog_file(&path, 4, &first).is_err());
+    }
+
+    #[test]
+    fn catalog_file_rejects_permissions_changed_before_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("module");
+        fs::write(&path, b"test").unwrap();
+        let first = fs::symlink_metadata(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_catalog_file(&path, 4, &first).is_err());
+    }
+
+    #[test]
+    fn catalog_file_replaced_by_fifo_returns_without_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("module");
+        fs::write(&path, b"test").unwrap();
+        let first = fs::symlink_metadata(&path).unwrap();
+        fs::rename(&path, tmp.path().join("original")).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = read_catalog_file(&path, 4, &first);
+            let _ = send.send(result);
+        });
+        assert!(receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("catalog open must not block on a substituted FIFO")
+            .is_err());
+    }
 
     fn scan(root: &Path) -> Result<Vec<(String, String)>, &'static str> {
         let mut pairs = Vec::new();
