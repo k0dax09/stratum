@@ -121,9 +121,9 @@ def scenario(stand):
         # cutoff. No source is executed; IDs/details must not enter report.
         for i in range(51):
             name=f"private-rollout-{i}"
-            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at) VALUES(?,'{}','stopped','private-reason',1)",(name,))
+            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at,created_at) VALUES(?,'{}','stopped','private-reason',1,1)",(name,))
             batch=db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES('admin',?,?,'{}') RETURNING id",(name,group)).fetchone()[0]
-            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES(?,'test',?)",(name,batch))
+            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id,approved_at) VALUES(?,'test',?,1)",(name,batch))
             db.execute("INSERT INTO tasks(batch_id,device_id,status,attempt) VALUES(?,?,'queued',1)",(batch,names[1]))
     stand.env["STRATUM_CORE_SERVICE_OPERATIONS_EXPERIMENT"]="1"
     stand.start()
