@@ -1,5 +1,8 @@
 """Offline fixtures for the public GitHub module discovery boundary."""
 import json
+from pathlib import Path
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -189,11 +192,86 @@ class TransportTests(unittest.TestCase):
                     discovery.GitHubAPI()("/search/repositories?q=topic%3Astratum-modules")
             r.read1.assert_not_called()
 
+    def test_late_missing_release_is_not_a_successful_empty_result(self):
+        connection = unittest.mock.MagicMock()
+        connection.getresponse.return_value.status = 404
+        with patch.object(discovery.time, "monotonic", side_effect=[0, 0, 46]), \
+                patch.object(discovery.http.client, "HTTPSConnection", return_value=connection):
+            with self.assertRaisesRegex(discovery.DiscoveryError, "time budget"):
+                discovery.GitHubAPI()("/repos/alice/mod/releases/latest", allow_missing=True)
+        connection.close.assert_called_once()
+
+    def test_late_eof_is_not_a_successful_result(self):
+        connection = unittest.mock.MagicMock()
+        r = connection.getresponse.return_value
+        r.status = 200
+        payload = b'{"items":[],"total_count":0,"incomplete_results":false}'
+        r.getheader.return_value = str(len(payload))
+        now = [0]
+        def read(*args):
+            if r.read1.call_count == 1:
+                return payload
+            now[0] = 46
+            return b""
+        r.read1.side_effect = read
+        with patch.object(discovery.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(discovery.http.client, "HTTPSConnection", return_value=connection):
+            with self.assertRaisesRegex(discovery.DiscoveryError, "time budget"):
+                discovery.GitHubAPI()("/search/repositories?q=topic%3Astratum-modules")
+        connection.close.assert_called_once()
+
     def test_host_fixed_and_unsafe_path_refused(self):
         with patch.object(discovery.http.client, "HTTPSConnection") as connection:
             with self.assertRaises(discovery.DiscoveryError):
                 discovery.GitHubAPI()("https://evil.invalid")
             connection.assert_not_called()
+
+
+class CliDeadlineTests(unittest.TestCase):
+    def test_real_worker_entrypoint_with_offline_search_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "worker.py"
+            sdk = str(Path(discovery.__file__).resolve().parent)
+            script.write_text("import sys\n"
+                              f"sys.path.insert(0, {sdk!r})\n"
+                              "import discover_github as discovery\n"
+                              "discovery.GitHubAPI = lambda: lambda *a, **kw: "
+                              "{'items': [], 'total_count': 0, 'incomplete_results': False}\n"
+                              "discovery.main()\n")
+            with patch.object(discovery, "__file__", str(script)):
+                result = discovery.run_bounded(3, timeout=3)
+            self.assertEqual(result["repositories"], [])
+            self.assertEqual(result["verification"], "unverified")
+            self.assertFalse(result["incomplete"])
+
+    def test_stalled_worker_is_killed_without_returning_partial_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "worker.py"
+            finished = Path(tmp) / "finished"
+            script.write_text("import time\nfrom pathlib import Path\n"
+                              "print('{', flush=True)\n"
+                              "time.sleep(5)\n"
+                              f"Path({str(finished)!r}).touch()\n")
+            start = time.monotonic()
+            with patch.object(discovery, "__file__", str(script)):
+                with self.assertRaisesRegex(discovery.DiscoveryError, "time budget"):
+                    discovery.run_bounded(10, timeout=0.25)
+            self.assertLess(time.monotonic() - start, 3)
+            self.assertFalse(finished.exists())
+
+    def test_finished_worker_result_and_failed_worker_are_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "worker.py"
+            script.write_text("import sys\nassert sys.argv[1:] == ['--limit', '7', '--worker']\n"
+                              "print('{\"repositories\": []}')\n")
+            with patch.object(discovery, "__file__", str(script)):
+                self.assertEqual(discovery.run_bounded(7, timeout=3), {"repositories": []})
+            script.write_text("import sys\nprint('{}')\n"
+                              "print('Discovery worker: GitHub HTTP 403', file=sys.stderr)\n"
+                              "sys.exit(1)\n")
+            with patch.object(discovery, "__file__", str(script)):
+                with self.assertRaisesRegex(discovery.DiscoveryError, "403"):
+                    discovery.run_bounded(7, timeout=3)
 
 
 if __name__ == "__main__":

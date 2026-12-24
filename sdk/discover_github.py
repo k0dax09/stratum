@@ -4,8 +4,10 @@
 import argparse
 import http.client
 import json
+from pathlib import Path
 import re
 import ssl
+import subprocess
 import sys
 import time
 from urllib.parse import urlencode
@@ -89,6 +91,7 @@ class GitHubAPI:
                 "User-Agent": "Stratum-module-discovery/1",
             })
             response = connection.getresponse()
+            self.remaining()
             if response.status == 404 and allow_missing and release:
                 return None
             require(response.status == 200, f"GitHub HTTP {response.status}")
@@ -101,13 +104,16 @@ class GitHubAPI:
             while True:
                 self.remaining()
                 chunk = response.read1(min(65536, MAX_RESPONSE + 1 - len(chunks)))
+                self.remaining()
                 if not chunk:
                     break
                 chunks.extend(chunk)
                 require(len(chunks) <= MAX_RESPONSE, "GitHub response exceeds size limit")
             if length is not None:
                 require(len(chunks) == int(length), "truncated GitHub response")
-            return decode_json(chunks)
+            result = decode_json(chunks)
+            self.remaining()
+            return result
         except (OSError, http.client.HTTPException):
             raise DiscoveryError("GitHub HTTPS request failed or timed out") from None
         finally:
@@ -220,15 +226,44 @@ def discover(request, limit=10):
     }
 
 
+def run_bounded(limit, *, timeout=MAX_TOTAL_SECONDS):
+    """Enforce an outer command deadline, even during DNS or HTTP header reads.
+
+    Socket timeouts only bound individual blocking operations. A disposable
+    worker adds a wall-clock limit for the entire read-only discovery, without
+    accepting stdout until the worker exits successfully.
+    """
+    require(type(limit) is int and 1 <= limit <= MAX_REPOSITORIES,
+            f"repository limit must be 1–{MAX_REPOSITORIES}")
+    command = [sys.executable, str(Path(__file__).resolve()),
+               "--limit", str(limit), "--worker"]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise DiscoveryError("GitHub discovery time budget exceeded") from None
+    except OSError:
+        raise DiscoveryError("cannot start GitHub discovery worker") from None
+    if result.returncode:
+        # A controlled worker failure has one short diagnostic; do not forward
+        # a traceback or partial output from a crashed process.
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        if len(detail) <= 512 and detail.startswith("Discovery worker: ") and detail.isprintable():
+            raise DiscoveryError(detail.removeprefix("Discovery worker: "))
+        raise DiscoveryError("GitHub discovery worker failed")
+    return decode_json(result.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=10,
                         help=f"maximum repository search results (1–{MAX_REPOSITORIES})")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        result = discover(GitHubAPI(), args.limit)
+        result = discover(GitHubAPI(), args.limit) if args.worker else run_bounded(args.limit)
     except DiscoveryError as error:
-        parser.exit(1, f"Discovery failed: {error}\n")
+        parser.exit(1, f"Discovery worker: {error}\n" if args.worker else f"Discovery failed: {error}\n")
     print(json.dumps(result, indent=2, ensure_ascii=True))
 
 
