@@ -21,8 +21,8 @@ pub(crate) async fn connect(application_name: &str) -> Result<Client, Box<dyn Er
         Err(_) => return Err("invalid PostgreSQL port".into()),
     };
     if port == 0
-        || !crate::api::valid_id(&db)
-        || !crate::api::valid_id(&user)
+        || !crate::identity::valid_id(&db)
+        || !crate::identity::valid_id(&user)
         || password.is_empty()
         || !socket.is_absolute()
         || !socket

@@ -158,6 +158,7 @@ pub(in crate::api) fn dispatch_for(
         },
         expected_devices: Some(target.targets.iter().map(|t| t.device_id.clone()).collect()),
     })
+    .map_err(Into::into)
 }
 pub(in crate::api) fn stage_key() -> Result<String, ApiError> {
     use ring::rand::{SecureRandom, SystemRandom};

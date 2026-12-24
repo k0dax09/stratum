@@ -54,7 +54,7 @@ pub(in crate::api) async fn dispatch(
     key: &str,
     request: &DispatchRequest,
 ) -> Result<(bool, DispatchResult), DispatchError> {
-    if !crate::api::valid_id(key) {
+    if !crate::identity::valid_id(key) {
         return Err(DispatchError::InvalidKey);
     }
     let tx = db.transaction().await?;
