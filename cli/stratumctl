@@ -511,7 +511,7 @@ transition_plan() {
   # Reuse the server's exact task ordering and database-clock freshness
   # classification. Do not compare i64 task IDs or infer semantic versions
   # in jq; its JSON number representation is not an exact i64 clock.
-  plan=$(jq -ce --arg group "$group" --arg module "$module" --arg state "$state" --arg version "$version" --arg digest "$digest" '
+  plan=$(jq -ce --arg group "$group" --arg module_id "$module" --arg state "$state" --arg version "$version" --arg digest "$digest" '
     def known: ["unobserved","missing","removed","invalid_report","stale","current_release_unverified","publisher_mismatch","unsupported_version","candidates","no_comparable_later","no_later_local_release"];
     def installed_status: ["current_release_unverified","publisher_mismatch","unsupported_version","candidates","no_comparable_later","no_later_local_release"];
     def valid_item:
@@ -543,7 +543,7 @@ transition_plan() {
       elif .observation.version!=$version or .observation.sha256!=$digest then "pin_mismatch"
       else "receipt_matched" end;
     . as $overview |
-    if .group!=$group or .module!=$module or .catalog_scope!="local_verified_catalog_only" or .roster_limit!=64 or
+    if .group!=$group or .module!=$module_id or .catalog_scope!="local_verified_catalog_only" or .roster_limit!=64 or
        ((.observed_at|type=="number" and .>=0 and floor==.)|not) or
        ((.items|type=="array" and length<=64)|not) or
        ((.items|map(.device)|length)==(.items|map(.device)|unique|length)|not) or
@@ -558,7 +558,7 @@ transition_plan() {
       (if ($items|length)==0 then "empty_group"
        elif ($items|all(.reason=="receipt_matched")) then "ready_at_receipt_snapshot"
        else "not_ready" end) as $status |
-      {group:$group,module:$module,expected_state:$state,previous:{version:$version,sha256:$digest},
+      {group:$group,module:$module_id,expected_state:$state,previous:{version:$version,sha256:$digest},
        observed_at:$overview.observed_at,roster_limit:$overview.roster_limit,status:$status,
        expected_devices:(if $status=="ready_at_receipt_snapshot" then [$items[].device] else null end),
        items:$items,local_grants:"not_checked",target_compatibility:"not_checked"}
