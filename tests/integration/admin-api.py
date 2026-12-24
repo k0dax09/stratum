@@ -175,7 +175,7 @@ def scenario(client, work):
     assert expired["id"] in expired_batch["task_ids"] and expired["attempt"] == 1
     expired_path = f"/v1/agent/tasks/{expired['id']}/report"
     with sqlite3.connect(work / "server.sqlite") as db:
-        assert db.execute("UPDATE tasks SET lease_until=unixepoch() WHERE id=? AND status='leased'",
+        assert db.execute("UPDATE tasks SET lease_until=CAST(strftime('%s','now') AS INTEGER) WHERE id=? AND status='leased'",
                           (expired["id"],)).rowcount == 1
     expired_detail = {"attempt":1,"outcome":"applied","detail":"deadline"}
     api("POST", report, 409, path=expired_path, token=pc, body=expired_detail)

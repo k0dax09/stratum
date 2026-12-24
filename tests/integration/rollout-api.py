@@ -142,7 +142,7 @@ class Stand:
             assert self.psql("-c",f"UPDATE tasks SET lease_until=floor(extract(epoch FROM clock_timestamp()))::bigint-1 WHERE id={task} AND status='leased' AND attempt=1 RETURNING id") == str(task)
             return
         with sqlite3.connect(self.db) as db:
-            changed = db.execute("UPDATE tasks SET lease_until=unixepoch()-1 "
+            changed = db.execute("UPDATE tasks SET lease_until=CAST(strftime('%s','now') AS INTEGER)-1 "
                                  "WHERE id=? AND status='leased' AND attempt=1", (task,)).rowcount
             assert changed == 1
 
