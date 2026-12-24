@@ -56,6 +56,51 @@ ID назначения в последней команде берётся из
 Поддержка в локальной панели использует тот же API, не отдельный
 установщик. Она не опубликована. [Контракт API](/api/#единая-установка-модулеи).
 
+## Проверка заполнения диска: capacity-report {#capacity-report}
+
+В исходниках есть отдельный Rust-модуль `modules/capacity-report/`
+версии 0.1.0. Он использует существующую схему `read_report`, требует
+только `inventory.read` и не обращается к файловой системе сам.
+Он возвращает количество логических CPU, общий объём RAM и ёмкость
+корневой файловой системы в МиБ, доступное место в МиБ и базисных
+пунктах (100 = 1%), а также архитектуру. Это не измерение свободной
+оперативной памяти, нагрузки CPU или всех подключённых дисков.
+
+Статус `critical` означает доступное место ≤ 5%, `warning` — более 5%,
+но ≤ 10%, `ok` — более 10%. Статусы информационные; модуль ничего
+не удаляет, не устанавливает и не меняет на устройстве. Если
+инвентаризация отсутствует, модуль завершает вызов с ошибкой.
+
+Сборка и локальная подпись из корня репозитория (нужен существующий
+локальный Ed25519 ключ издателя, находящийся вне проекта):
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --offline \
+  -p stratum-capacity-report --release --target x86_64-unknown-linux-gnu
+artifact="$PWD/core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report"
+python3 sdk/stratum_module.py check --directory modules/capacity-report --artifact "$artifact"
+python3 sdk/stratum_module.py pack --directory modules/capacity-report \
+  --artifact "$artifact" --key "$PUBLISHER_KEY" --output /absolute/staging/capacity-report-0.1.0.stratummod
+```
+
+Проверьте SHA-256 и подпись пакета, затем импортируйте его явным
+административным действием. Издатель `stratum-local` в манифесте —
+пример локального ID; его ключ не доверен автоматически. После
+доверенной установки на тестовой группе и явного разрешения
+`module.install`, `module.run`, `inventory.read` и локальной
+политики модуля можно вызвать:
+
+```sh
+stratumctl module-report classroom capacity-01 capacity-report 0.1.0 "$ARTIFACT_SHA256" --inventory
+```
+
+Хеш берётся из установленного и проверенного релиза, а не из имени
+файла. Для группы действуют существующие правила назначения и
+квитанций. Готовый подписанный релиз публично не распространяется;
+пригодность для реального агента проверяется на целевом стенде.
+Офлайн-тест сборки и подписи: `python3 tests/integration/capacity-module.py
+--artifact "$artifact"` (собранный debug stratum-core нужен для инспектора).
+
 ## Концепции модулей {#module-concepts}
 
 В текущем ядре испытан внешний модуль [сбора версии Linux](/architecture/modules#os-release-contract). Ниже перечислены проектные применения общей очереди, групп и журнала.

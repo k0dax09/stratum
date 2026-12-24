@@ -1,0 +1,4 @@
+# Optional unsigned registry metadata; reviewed separately from the release.
+title = "Capacity report"
+description = "Root filesystem free space, total RAM, CPU count and architecture; read-only capacity warnings."
+source_repo = "https://github.com/k0dax09/stratum"
