@@ -121,18 +121,7 @@ pub(super) fn policy_observations(
     Ok(exists.then_some(result))
 }
 
-/// Historical lifecycle receipt and latest assigned lifecycle task for one module.
-/// The rows are observations, not evidence that the on-device state is current.
-pub(super) struct ModuleObservationRow {
-    pub(super) id: String,
-    pub(super) last_seen_at: Option<i64>,
-    pub(super) latest_task_id: Option<i64>,
-    pub(super) latest_task_status: Option<String>,
-    pub(super) observed_task_id: Option<i64>,
-    pub(super) received_at: Option<i64>,
-    pub(super) action: Option<String>,
-    pub(super) detail: Option<String>,
-}
+pub(super) use crate::modules::observation::{ModuleObservationRow, MODULE_OVERVIEW_LIMIT};
 
 pub(super) fn module_observations(
     db: &Connection,
@@ -161,10 +150,6 @@ pub(super) fn module_observations(
     }
     Ok(exists.then_some(result))
 }
-
-/// Read a complete small group snapshot, or refuse before loading history.
-/// The cap matches the existing managed lifecycle roster contract.
-pub(super) const MODULE_OVERVIEW_LIMIT: i64 = 64;
 
 pub(super) fn module_overview(
     db: &mut Connection,

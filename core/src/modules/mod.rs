@@ -5,6 +5,7 @@ pub(crate) mod agent_trust_plan;
 pub(crate) mod bundle;
 pub(crate) mod capabilities;
 pub(crate) mod catalog;
+pub(crate) mod observation;
 pub(crate) mod package;
 pub(crate) mod trust_apply;
 pub(crate) mod trust_plan;
