@@ -1,13 +1,12 @@
 //! SQLite agent claim/report transactions and heartbeat persistence.
-//! Shared lease policy, capability validation and task DTOs live in the parent.
+//! Policy decisions live in the task domain; this adapter owns transactions.
 use super::{
-    agent_key_active, lease_seconds,
-    report_policy::{decide, Decision, ReportSnapshot},
-    write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent, TaskError,
-    ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
-    MODULE_TRUST_EVENT,
+    agent_key_active, lease_seconds, write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent,
+    TaskError, ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR,
+    MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
+use crate::tasks::report::{decide, Decision, ReportSnapshot};
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
 
 impl TaskAgent<'_> {

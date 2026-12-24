@@ -5,7 +5,11 @@ recheck the active credential and exact task/device/group, and obtain an
 authoritative lease observation from their own database clock. Neither the
 clock nor SQL transaction is moved into a common layer.
 
-Both then use one pure report decision:
+Both then use one pure report decision in `core/src/tasks/report.rs`.
+It consumes a `ReportSnapshot` and produces either a replay/commit decision
+or a typed `ReportRejection`. The storage adapters map the rejection to
+their existing task error; the pure layer has no SQL, credentials, HTTP,
+or clock dependency.
 
 | Observation | Result |
 | --- | --- |

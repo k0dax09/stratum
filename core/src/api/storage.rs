@@ -4,7 +4,6 @@ pub(super) mod compatibility;
 #[cfg(feature = "postgres-storage")]
 pub(super) mod postgres;
 pub(super) mod reconciliation;
-mod report_policy;
 pub(super) mod service_operations;
 mod sqlite_agent;
 pub(super) mod sqlite_tasks;
@@ -245,7 +244,7 @@ pub(super) fn write_event(
     Ok(())
 }
 
-use crate::contract::{Action, Report};
+use crate::contract::Action;
 
 #[derive(Serialize)]
 pub(super) struct TaskSummary {
@@ -308,74 +307,18 @@ impl From<serde_json::Error> for TaskError {
     }
 }
 
-fn validate_report_transport(payload: &str, secure: bool) -> Result<(), TaskError> {
-    if !secure && serde_json::from_str::<Action>(payload)?.requires_managed_https() {
-        return Err(TaskError::InsecureTransport);
-    }
-    Ok(())
-}
-
-fn validate_module_report(payload: &str, input: &Report) -> Result<(), TaskError> {
-    if input.outcome == crate::contract::Outcome::Applied {
-        match serde_json::from_str::<Action>(payload)? {
-            Action::ModuleInstall { release }
-                if !crate::module_bundle::valid_install_receipt(
-                    &release.release,
-                    &input.detail,
-                ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleReplace {
-                release,
-                previous,
-                restore,
-            } if !crate::module_bundle::valid_replace_receipt(
-                &release.release,
-                &previous,
-                restore,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleRemove { id, previous }
-                if !crate::module_bundle::valid_remove_receipt(&id, &previous, &input.detail) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleStatus { id }
-                if !crate::module_bundle::valid_status_receipt(&id, &input.detail) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleInvoke {
-                release,
-                input: module_input,
-            } if !crate::module_bundle::valid_invoke_receipt(
-                &release.release,
-                &module_input,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ScriptRun {
-                script,
-                input: script_input,
-            } if !crate::script_release::valid_receipt(
-                &script.script,
-                &script_input,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            _ => {}
+impl From<crate::tasks::report::ReportRejection> for TaskError {
+    fn from(error: crate::tasks::report::ReportRejection) -> Self {
+        use crate::tasks::report::ReportRejection;
+        match error {
+            ReportRejection::InvalidAction(error) => Self::InvalidAction(error),
+            ReportRejection::InvalidModuleReceipt => Self::InvalidModuleReceipt,
+            ReportRejection::InsecureTransport => Self::InsecureTransport,
+            ReportRejection::LeaseConflict => Self::LeaseConflict,
         }
     }
-    Ok(())
 }
+
 pub(super) use crate::tasks::claim::{
     lease_seconds, ClaimCapabilities, ModuleClaimPolicy, ARTIFACT_RETRY_LEASE_EVENT,
     IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
@@ -384,6 +327,28 @@ pub(super) use crate::tasks::claim::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_rejections_map_back_to_existing_storage_errors() {
+        use crate::tasks::report::ReportRejection;
+        assert!(matches!(
+            TaskError::from(ReportRejection::InvalidModuleReceipt),
+            TaskError::InvalidModuleReceipt
+        ));
+        assert!(matches!(
+            TaskError::from(ReportRejection::InsecureTransport),
+            TaskError::InsecureTransport
+        ));
+        assert!(matches!(
+            TaskError::from(ReportRejection::LeaseConflict),
+            TaskError::LeaseConflict
+        ));
+        let error = serde_json::from_str::<Action>("malformed").unwrap_err();
+        assert!(matches!(
+            TaskError::from(ReportRejection::InvalidAction(error)),
+            TaskError::InvalidAction(_)
+        ));
+    }
 
     #[test]
     fn scoped_identity_and_admin_reservation_are_distinct() {

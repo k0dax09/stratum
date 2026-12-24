@@ -216,7 +216,7 @@ pub(in crate::api) async fn report_task_verified(
     let attempt: i64 = row.try_get(1)?;
     let detail: Option<&str> = row.try_get(2)?;
     let expiry: Option<i64> = row.try_get(3)?;
-    use super::super::report_policy::{decide, Decision, ReportSnapshot};
+    use crate::tasks::report::{decide, Decision, ReportSnapshot};
     let kind = match decide(
         ReportSnapshot {
             status,
