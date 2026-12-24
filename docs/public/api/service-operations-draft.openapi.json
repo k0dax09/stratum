@@ -1,0 +1,1251 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stratum experimental lab service operations (draft)",
+    "version": "0.1.0-draft",
+    "description": "Opt-in v7 HTTPS transport. Stock agent runs only an explicit numeric-loopback lab command with separate grant; no automatic dispatch, reconciliation or privilege deployment."
+  },
+  "servers": [
+    {
+      "url": "https://stratum.example:8092"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/reconciliation/fences": {
+      "get": {
+        "operationId": "listReconciliationFences",
+        "description": "Read-only group-scoped index of issued unresolved service operations (v7) or stopped rollout task fences (v3-v7). No mutation or reconciliation. Unsupported source is explicit supported:false. Derived uncertainty has no terminal_at; pagination is a changing snapshot.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": true,
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "service",
+                "rollout"
+              ]
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^([0-9a-f]{32}|[1-9][0-9]{0,18})$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded read-only page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/v1/service-operations/epoch": {
+      "post": {
+        "operationId": "activateServiceEpoch",
+        "description": "No body. Explicit lab opt-in plus v7. Generates a fresh random epoch once per server process. Restart requires explicit activation, which fences prior live operations.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Exact current receipt or assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceEpoch"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/service-operations": {
+      "post": {
+        "operationId": "admitServiceOperation",
+        "description": "Exact immutable lab request. Same binding replays current receipt. No ordinary task or host mutation.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Exact current receipt or assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceAdmission"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/service-operations/{id}": {
+      "get": {
+        "operationId": "inspectServiceOperation",
+        "description": "Read and settle exact stored record; no credential digest returned.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Exact current receipt or assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "not": {
+                "const": "00000000000000000000000000000000"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agent/service-operations/{id}/claim": {
+      "post": {
+        "operationId": "claimServiceOperation",
+        "description": "Authenticated active own device and epoch. Assignment contains exact device/group. Signed profile 2 requires explicit signed-v1 authorization_profile and returns canonical Ed25519 authorization only after committed issuance; profile 1 requires the field omitted and omits proof. At most one assignment; 90 seconds DB-clock deadline. Lost response is not retried.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Exact current receipt or assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAssignment"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Already issued or terminal; never send assignment twice."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "not": {
+                "const": "00000000000000000000000000000000"
+              }
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceClaim"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/service-operations/receipt": {
+      "post": {
+        "operationId": "reportServiceOperation",
+        "description": "Exact current device, epoch, issuance interval and typed result. Duplicate only while valid; no release of uncertain fence.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Exact current receipt or assignment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceReceiptInput"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "64 hex characters"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid bearer credential.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "const": "Bearer"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Wrong transport, role or device binding.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "Invalid ID or typed request.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          },
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Record not found.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflicting epoch, ID, precondition, receipt or permanent device fence.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Explicit opt-in, schema v7 or epoch activation required.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "Storage failure.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InvalidJson": {
+        "description": "Invalid JSON schema.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "Request body exceeds route size limit.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "Request must be application/json.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "ServiceEpoch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "required": [
+          "epoch"
+        ]
+      },
+      "ServiceClaim": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "authorization_profile": {
+            "const": "signed-v1"
+          }
+        },
+        "required": [
+          "epoch"
+        ]
+      },
+      "ServiceObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "boot": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ]
+          },
+          "invocation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$",
+                "not": {
+                  "const": "00000000000000000000000000000000"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          }
+        },
+        "required": [
+          "boot",
+          "state",
+          "invocation",
+          "changed"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "active"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "invocation": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{32}$",
+                  "not": {
+                    "const": "00000000000000000000000000000000"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ServiceCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "unit": {
+            "const": "stratum-service-control-fixture.service"
+          },
+          "verb": {
+            "type": "string",
+            "enum": [
+              "start",
+              "stop",
+              "restart"
+            ]
+          },
+          "before": {
+            "$ref": "#/components/schemas/ServiceObservation"
+          }
+        },
+        "required": [
+          "unit",
+          "verb",
+          "before"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "verb": {
+                  "const": "restart"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "before": {
+                  "properties": {
+                    "state": {
+                      "const": "active"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ServiceAdmission": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "device": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "command": {
+            "$ref": "#/components/schemas/ServiceCommand"
+          }
+        },
+        "required": [
+          "id",
+          "epoch",
+          "device",
+          "group",
+          "command"
+        ]
+      },
+      "ServiceAssignment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deadline": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "device": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "command": {
+            "$ref": "#/components/schemas/ServiceCommand"
+          },
+          "authorization": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 768,
+            "pattern": "^control-signed-v1\\t[^\\r\\n]+\\n$"
+          }
+        },
+        "required": [
+          "id",
+          "epoch",
+          "issued_at",
+          "deadline",
+          "device",
+          "group",
+          "command"
+        ]
+      },
+      "ServiceReport": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "outcome": {
+                "const": "applied"
+              },
+              "after": {
+                "$ref": "#/components/schemas/ServiceObservation"
+              }
+            },
+            "required": [
+              "outcome",
+              "after"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "outcome": {
+                "const": "denied"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "policy_denied",
+                  "stale_precondition",
+                  "invalid_precondition"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "outcome": {
+                "const": "uncertain"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          }
+        ]
+      },
+      "ServiceReceiptInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deadline": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "report": {
+            "$ref": "#/components/schemas/ServiceReport"
+          }
+        },
+        "required": [
+          "id",
+          "epoch",
+          "issued_at",
+          "deadline",
+          "report"
+        ]
+      },
+      "ServiceReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "agent"
+              },
+              "report": {
+                "$ref": "#/components/schemas/ServiceReport"
+              }
+            },
+            "required": [
+              "kind",
+              "report"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "fence"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "epoch_closed",
+                  "credential_inactive",
+                  "lease_expired",
+                  "clock_regressed"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "ServiceRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "not": {
+              "const": "00000000000000000000000000000000"
+            }
+          },
+          "device": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "command": {
+            "$ref": "#/components/schemas/ServiceCommand"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "issued",
+              "applied",
+              "denied",
+              "uncertain"
+            ]
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "issued_at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "deadline": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "issued_at",
+                  "deadline"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "receipt": {
+                    "$ref": "#/components/schemas/ServiceReceipt"
+                  }
+                },
+                "required": [
+                  "at",
+                  "receipt"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "epoch",
+          "device",
+          "group",
+          "command",
+          "created_at",
+          "phase",
+          "issue",
+          "terminal"
+        ]
+      },
+      "ReconciliationPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "service",
+              "rollout"
+            ]
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "source": {
+                      "const": "service"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$",
+                      "not": {
+                        "const": "00000000000000000000000000000000"
+                      }
+                    },
+                    "group": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "epoch": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$",
+                      "not": {
+                        "const": "00000000000000000000000000000000"
+                      }
+                    },
+                    "unit": {
+                      "const": "stratum-service-control-fixture.service"
+                    },
+                    "verb": {
+                      "type": "string",
+                      "enum": [
+                        "start",
+                        "stop",
+                        "restart"
+                      ]
+                    },
+                    "issued_at": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "deadline": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "terminal_at": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "issued_live",
+                        "uncertain_fenced"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "awaiting_receipt",
+                        "epoch_closed",
+                        "epoch_not_active",
+                        "clock_regressed",
+                        "credential_inactive",
+                        "lease_expired",
+                        "agent_uncertain"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "id",
+                    "group",
+                    "device",
+                    "epoch",
+                    "unit",
+                    "verb",
+                    "issued_at",
+                    "deadline",
+                    "terminal_at",
+                    "state",
+                    "reason"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "source": {
+                      "const": "rollout"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]{0,18}$"
+                    },
+                    "group": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "rollout_id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "test",
+                        "pilot",
+                        "production"
+                      ]
+                    },
+                    "attempt": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 1
+                    },
+                    "lease_until": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "issued_live",
+                        "uncertain_fenced"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "awaiting_receipt",
+                        "stopped_rollout"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "id",
+                    "group",
+                    "device",
+                    "rollout_id",
+                    "stage",
+                    "attempt",
+                    "lease_until",
+                    "state",
+                    "reason"
+                  ]
+                }
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 50
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32,
+                "pattern": "^([0-9a-f]{32}|[1-9][0-9]{0,18})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "source",
+          "schema_version",
+          "supported",
+          "observed_at",
+          "items",
+          "next_after"
+        ]
+      }
+    }
+  }
+}

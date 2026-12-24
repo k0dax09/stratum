@@ -1,6 +1,10 @@
 //! Public HTTP contract fixtures shared by scenario-focused integration tests.
 mod admin_openapi;
 mod authorization;
+mod headers;
+mod module_observations;
+mod module_observations_perf;
+mod module_registry;
 mod modules;
 mod packages;
 mod queue;

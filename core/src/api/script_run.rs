@@ -38,7 +38,7 @@ pub(super) async fn run(
         return Err(ApiError::conflict("script digest changed; refresh catalog"));
     }
     let script = selected.clone();
-    dispatch(
+    dispatch_checked(
         actor,
         State(app),
         headers,
@@ -63,13 +63,14 @@ pub(super) async fn artifact(
     State(app): State<App>,
     Path(task_id): Path<i64>,
     Query(attempt): Query<Attempt>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (device, group, credential) = actor.agent()?;
     if task_id <= 0 || attempt.attempt <= 0 {
         return Err(ApiError::bad("invalid script assignment"));
     }
-    let catalog = app.0.scripts.as_ref().ok_or(UNAVAILABLE)?;
-    let action = module_install::read_assigned_action(
+    app.0.scripts.as_ref().ok_or(UNAVAILABLE)?;
+    let action = artifact_transfer::read_assigned_action(
         &app,
         device,
         group,
@@ -78,10 +79,47 @@ pub(super) async fn artifact(
         attempt.attempt,
     )
     .await?;
-    let Action::ScriptRun { script, .. } = action else {
+    let Action::ScriptRun { script, .. } = &action else {
         return Err(ApiError::missing());
     };
-    let bytes = catalog.artifact(&script).map_err(ApiError::internal)?;
+    let script = script.clone();
+    let slot = artifact_transfer::reserve(&app, &headers).await?;
+    let bounded = slot.is_some();
+    if bounded {
+        artifact_transfer::ensure_assigned_action(
+            &app,
+            device,
+            group,
+            credential.as_ref(),
+            task_id,
+            attempt.attempt,
+            &action,
+        )
+        .await?;
+    }
+    let read_app = app.clone();
+    let bytes = artifact_transfer::read_verified(slot, move || {
+        read_app
+            .0
+            .scripts
+            .as_ref()
+            .ok_or(UNAVAILABLE)?
+            .artifact(&script)
+            .map_err(ApiError::internal)
+    })
+    .await?;
+    if bounded {
+        artifact_transfer::ensure_assigned_action(
+            &app,
+            device,
+            group,
+            credential.as_ref(),
+            task_id,
+            attempt.attempt,
+            &action,
+        )
+        .await?;
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),

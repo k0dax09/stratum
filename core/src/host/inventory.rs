@@ -70,7 +70,9 @@ fn inventory_summary() -> Result<Value, &'static str> {
         "module_install_protocol": if cfg!(all(target_os="linux",target_arch="x86_64")) { 1 } else { 0 },
         "module_install_platforms": crate::module_runtime::available(),
         "module_lifecycle_protocol":1,
+        "artifact_retry_protocol":1,
         "module_read_report_protocol":1,
+        "module_service_report_protocol":if crate::host::services::available(){1}else{0},
         "script_run_protocol": 1,
         "script_engines": crate::module_runtime::script_engines(),
         "cpu_model": cpu_model,
@@ -143,8 +145,33 @@ pub(crate) fn report_inventory() -> Result<stratum_module_sdk::read_report::Inve
     })
 }
 
-fn extend_hardware(mut summary: Value, sys: &std::path::Path) -> Result<String, &'static str> {
-    let original = encode(summary.clone())?;
+// Descriptive values are individually bounded, but JSON escaping plus the
+// protocol/policy fields can still exceed the wire limit. Keep exact
+// compatibility and policy observations; omit only optional descriptions.
+fn fit_base_summary(mut summary: Value) -> Result<(Value, String), &'static str> {
+    if !summary.is_object() {
+        return Err("invalid inventory summary");
+    }
+    let mut encoded = summary.to_string();
+    for key in ["cpu_model", "version"] {
+        if encoded.len() <= DETAIL_LIMIT {
+            break;
+        }
+        if let Some(field) = summary.get_mut(key) {
+            if !field.is_null() {
+                *field = Value::Null;
+                encoded = summary.to_string();
+            }
+        }
+    }
+    if encoded.len() > DETAIL_LIMIT {
+        return Err("inventory report exceeds size limit");
+    }
+    Ok((summary, encoded))
+}
+
+fn extend_hardware(summary: Value, sys: &std::path::Path) -> Result<String, &'static str> {
+    let (mut summary, original) = fit_base_summary(summary)?;
     let fields = ["block_devices", "network_interfaces", "usb_devices"];
     for key in fields {
         summary[key] = json!([]);
@@ -221,5 +248,70 @@ mod policy_tests {
             ),
             json!({"status":"unavailable"})
         );
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn pathological(distribution: &str) -> Value {
+        json!({
+            "distribution": distribution,
+            "version": "\"".repeat(128),
+            "architecture": "x86_64",
+            "module_install_protocol": 1,
+            "module_install_platforms": ["linux-x86_64-static", "linux-x86_64-python3"],
+            "module_lifecycle_protocol": 1,
+            "artifact_retry_protocol": 1,
+            "module_read_report_protocol": 1,
+            "module_service_report_protocol": 1,
+            "script_run_protocol": 1,
+            "script_engines": ["bash", "lua54"],
+            "cpu_model": "\\".repeat(128),
+            "logical_cpus": 4294967295u64,
+            "ram_bytes": u64::MAX,
+            "root_total_bytes": u64::MAX,
+            "root_available_bytes": u64::MAX,
+            "module_trust": {"status":"file","policy_sha256":"ab".repeat(32),"revision":128},
+        })
+    }
+
+    #[test]
+    fn oversized_descriptions_never_drop_exact_compatibility_or_policy() {
+        let sys = tempfile::tempdir().unwrap();
+        for distribution in ["altlinux".to_owned(), "\\".repeat(128)] {
+            let original = pathological(&distribution);
+            assert!(original.to_string().len() > DETAIL_LIMIT);
+            let result = extend_hardware(original.clone(), sys.path()).unwrap();
+            assert!(result.len() <= DETAIL_LIMIT);
+            let fitted: Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(fitted["cpu_model"], Value::Null);
+            if distribution == "altlinux" {
+                assert_eq!(fitted["version"], original["version"]);
+            } else {
+                assert_eq!(fitted["version"], Value::Null);
+            }
+            for (key, value) in original.as_object().unwrap() {
+                if key != "cpu_model" && key != "version" {
+                    assert_eq!(&fitted[key], value, "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_descriptions_are_unchanged_and_essential_overflow_fails_closed() {
+        let sys = tempfile::tempdir().unwrap();
+        let mut original = pathological("altlinux");
+        original["version"] = json!("11");
+        original["cpu_model"] = json!("AMD Ryzen");
+        let report: Value =
+            serde_json::from_str(&extend_hardware(original.clone(), sys.path()).unwrap()).unwrap();
+        for (key, value) in original.as_object().unwrap() {
+            assert_eq!(&report[key], value, "{key}");
+        }
+        original["distribution"] = json!("x".repeat(DETAIL_LIMIT));
+        assert!(extend_hardware(original, sys.path()).is_err());
     }
 }

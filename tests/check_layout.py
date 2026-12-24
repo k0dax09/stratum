@@ -8,7 +8,10 @@ import sys
 def validate(root: Path) -> int:
     canonical = [
         p for folder in ("cli", "alt-p11")
-        for p in (root / "tests" / folder).rglob("*") if p.is_file()
+        for p in (root / "tests" / folder).rglob("*")
+        if p.is_file()
+        and "__pycache__" not in p.relative_to(root / "tests").parts
+        and p.suffix not in {".pyc", ".pyo", ".pyd"}
     ]
     if not canonical:
         raise ValueError("canonical test directories are empty")

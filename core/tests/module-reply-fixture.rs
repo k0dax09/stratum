@@ -10,6 +10,7 @@ fn main() -> io::Result<()> {
         "wrong-protocol" => br#"{"id":"fixture","protocol":2,"schema":"ping","payload":"pong"}"#,
         "malformed" => b"{",
         "oversized" => &[b' '; 513],
+        "flood" => &[b' '; 128 * 1024],
         "slow" => {
             std::thread::sleep(std::time::Duration::from_secs(8));
             b""

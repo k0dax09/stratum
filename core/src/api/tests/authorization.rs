@@ -99,6 +99,78 @@ async fn role_and_group_boundaries_hold_on_public_routes() {
 }
 
 #[tokio::test]
+async fn invitation_replay_rejects_mismatched_redeemed_identity() {
+    let app = App::open(":memory:", ADMIN).unwrap();
+    fixture(&app).await;
+    let (status, invitation) = request(
+        &app,
+        "POST",
+        "/v1/invitations",
+        ADMIN,
+        json!({"device":"pc-c","group":"class-a","ttl_seconds":300}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite = invitation["token"].as_str().unwrap();
+    let key = "0123456789abcdef".repeat(4);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/agent/enroll",
+            invite,
+            json!({"token":key}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/agent/enroll",
+            invite,
+            json!({"token":key}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // Simulate an inconsistent stored redemption. This is not creatable via
+    // the public API, but must not acknowledge a credential from another group.
+    app.db()
+        .unwrap()
+        .execute(
+            "UPDATE invitations SET redeemed_digest=?1 WHERE digest=?2",
+            params![fingerprint(DEVICE_B).as_ref(), fingerprint(invite).as_ref()],
+        )
+        .unwrap();
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/agent/enroll",
+            invite,
+            json!({"token":DEVICE_B}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&app, "POST", "/v1/agent/claim", DEVICE_B, Value::Null, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
 async fn invitation_requires_tls_and_can_only_enroll_its_bound_device_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("core.sqlite");
@@ -368,16 +440,22 @@ async fn revoked_key_cannot_receive_work_report_or_replay_enrollment() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        claim(screened_claim, State(app.clone()), HeaderMap::new())
-            .await
-            .unwrap_err()
-            .0,
+        claim(
+            screened_claim,
+            State(app.clone()),
+            Some(Extension(SecureTransport)),
+            HeaderMap::new()
+        )
+        .await
+        .unwrap_err()
+        .0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         report(
             screened_report,
             State(app.clone()),
+            Some(Extension(SecureTransport)),
             Path(task_id),
             Json(serde_json::from_value(payload).unwrap())
         )

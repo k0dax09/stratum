@@ -16,6 +16,7 @@ fixture=/opt/fleet-fixture
 phase=active
 [[ $cmd != *stratum_connected_prepare=1* ]] || phase=prepare
 [[ $cmd != *stratum_btrfs_phase=restored* ]] || phase=restored
+[[ $cmd != *stratum_connected_health=1* ]] || phase=health
 systemctl stop stratum-agent stratum-package-helper-experiment.socket || :
 if [[ $phase == prepare ]];then
   [[ $(findmnt -n -o FSROOT /) == /@ && $(ls /sys/class/net) == lo ]]
@@ -74,7 +75,16 @@ fi
 # One private point-to-point NIC only, no host or external routes.
 if [[ ! -d /sys/module/e1000 ]];then "$fixture/insmod" "$fixture/e1000.ko";fi
 ip link set lo up
-iface=$(ls /sys/class/net|grep -Fxv lo); [[ $(wc -l <<<"$iface") == 1 ]]
+# e1000 may appear asynchronously after module insertion/udev. Never
+# broaden the permitted network topology: wait for exactly one NIC.
+iface=""
+for _ in {1..80};do
+  mapfile -t interfaces < <(ls /sys/class/net|grep -Fxv lo || :)
+  (( ${#interfaces[@]} <= 1 )) || exit 1
+  if (( ${#interfaces[@]} == 1 ));then iface=${interfaces[0]};break;fi
+  sleep .2
+done
+[[ -n $iface ]] || { echo 'FAIL: private e1000 NIC did not enumerate' >&2;exit 1; }
 ip link set "$iface" up
 ip addr add 192.168.240.2/30 dev "$iface"
 ip route add 192.168.231.1/32 via 192.168.240.1 dev "$iface"
@@ -119,14 +129,24 @@ else
     [[ $(ls /sys/class/net) == lo ]]
     exec /opt/btrfs-receipt-fixture observe-restored
   ' >"$tmp/observation.json"
-  python3 - "$tmp" <<'PY'
+  # Sign in a separate network-private process. Only public challenge and
+  # observation enter; the dedicated fixture key stays outside the restored @.
+  unshare --net --mount --propagation private python3 - "$tmp" "$phase" <<'PY'
 import json,pathlib,subprocess,sys
 t=pathlib.Path(sys.argv[1])
-c=json.loads(pathlib.Path("/mnt/connected-exchange/challenge.json").read_text())
+health=sys.argv[2]=="health"
+name="health-challenge.json" if health else "challenge.json"
+c=json.loads((pathlib.Path("/mnt/connected-exchange")/name).read_text())
 o=json.loads((t/"observation.json").read_text())
-assert c["device"]=="vm-test" and c["snapshot_id"]==o["snapshot_uuid"] and c["from_version"]==o["version"]=="1.0-alt1"
+assert c["device"]=="vm-test" and o["version"]=="1.0-alt1" and o["rpm_verified"]
+if health:
+    assert c["restored_uuid"]==o["restored_uuid"] and c["recovery_nonce"]!=c["nonce"] and c["expires_at"]-c["issued_at"]==120
+    domain=b"STRATUM-RECOVERY-HEALTH-V1\x00"
+else:
+    assert c["snapshot_id"]==o["snapshot_uuid"] and c["from_version"]==o["version"]
+    domain=b"STRATUM-RECOVERY-PROOF-V1\x00"
 message=t/"proof-message"
-message.write_bytes(b"STRATUM-RECOVERY-PROOF-V1\x00"+json.dumps([c,o],separators=(",",":"),ensure_ascii=False).encode())
+message.write_bytes(domain+json.dumps([c,o],separators=(",",":"),ensure_ascii=False).encode())
 sig=subprocess.check_output(["openssl","pkeyutl","-sign","-rawin","-inkey","/mnt/stratum-root-top/connected-provider-key.pem","-in",str(message)])
 assert len(sig)==64
 (t/"proof.json").write_text(json.dumps({"challenge":c,"observation":o,"signature":sig.hex()}))
@@ -136,11 +156,27 @@ PY
   # signed public proof, not the private key or admin credentials.
   token=$(sed -n 's/^STRATUM_CORE_AGENT_TOKEN=//p' /etc/stratum/agent.env)
   [[ $token =~ ^[0-9a-fA-F]{64}$ ]]
-  runuser -u stratum-agent -- env STRATUM_CORE_URL="$STRATUM_CORE_URL" STRATUM_CORE_CA_CERT="$STRATUM_CORE_CA_CERT" STRATUM_CORE_AGENT_DB=/var/lib/stratum-agent/device.sqlite STRATUM_CORE_AGENT_TOKEN="$token" STRATUM_CORE_RECOVERY_PROOF_GRANT=recovery.proof.submit /usr/local/bin/stratum-core agent-recovery-proof-submit <"$tmp/proof.json" >"$tmp/receipt.json"
-  jq -e '.fence_cleared==false and (.nonce|length)==64' "$tmp/receipt.json" >/dev/null
-  if runuser -u stratum-agent -- env STRATUM_CORE_URL="$STRATUM_CORE_URL" STRATUM_CORE_CA_CERT="$STRATUM_CORE_CA_CERT" STRATUM_CORE_AGENT_DB=/var/lib/stratum-agent/device.sqlite STRATUM_CORE_AGENT_TOKEN="$token" STRATUM_CORE_RECOVERY_PROOF_GRANT=recovery.proof.submit /usr/local/bin/stratum-core agent-recovery-proof-submit <"$tmp/proof.json" >"$tmp/replay.log" 2>&1;then exit 1;fi
+  if [[ $phase == health ]];then
+    submit=agent-recovery-health-proof-submit
+    grant=STRATUM_CORE_RECOVERY_HEALTH_PROOF_GRANT=recovery.health.proof.submit
+  else
+    submit=agent-recovery-proof-submit
+    grant=STRATUM_CORE_RECOVERY_PROOF_GRANT=recovery.proof.submit
+  fi
+  send_proof(){
+    runuser -u stratum-agent -- env STRATUM_CORE_URL="$STRATUM_CORE_URL" STRATUM_CORE_CA_CERT="$STRATUM_CORE_CA_CERT" STRATUM_CORE_AGENT_DB=/var/lib/stratum-agent/device.sqlite STRATUM_CORE_AGENT_TOKEN="$token" "$grant" /usr/local/bin/stratum-core "$submit" <"$tmp/proof.json"
+  }
+  send_proof >"$tmp/receipt.json"
+  jq -e --slurpfile proof "$tmp/proof.json" '.fence_cleared==false and .nonce==$proof[0].challenge.nonce and .task_id==$proof[0].challenge.task_id and .attempt==$proof[0].challenge.attempt' "$tmp/receipt.json" >/dev/null
+  if send_proof >"$tmp/replay.log" 2>&1;then exit 1;fi
   grep -Fq '409' "$tmp/replay.log"
   sleep 5
   systemctl stop stratum-agent
-  echo 'PASS: actual restored Btrfs root signed server challenge; stock nonroot agent transported proof, replay denied, 1.0 preserved'
+  [[ $(rpm -q stratum-rollout-fixture) == stratum-rollout-fixture-1.0-alt1.noarch ]]
+  grep -Fxq home-after /home/home-marker
+  if [[ $phase == health ]];then
+    echo 'PASS: fresh restored Btrfs boot observed kernel/RPM, signed exact health challenge, stock nonroot HTTPS agent transported proof, replay denied, RPM 1.0 and @home preserved'
+  else
+    echo 'PASS: actual restored Btrfs root signed server challenge; stock nonroot agent transported proof, replay denied, 1.0 preserved'
+  fi
 fi

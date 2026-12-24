@@ -26,7 +26,7 @@ def main():
         ], cwd=ROOT))
         assert Path(result["workspace_root"]) == ROOT, path
         packages = {item["name"] for item in result["packages"]}
-        assert packages == {"stratum-core", "stratum-module-sdk", "stratum-os-release"}, packages
+        assert packages == {"stratum-core", "stratum-module-sdk", "stratum-os-release", "stratum-service-lease"}, packages
         assert Path(result["target_directory"]) == ROOT / "core" / "target", path
     print("PASS: canonical Cargo workspace, compatibility paths and preserved build output")
 

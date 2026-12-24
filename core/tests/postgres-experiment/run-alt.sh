@@ -2,7 +2,7 @@
 # Run only inside an offline disposable ALT p11 PostgreSQL 18 guest.
 set -euo pipefail
 umask 077
-[[ ( $# == 1 || ( $# == 2 && ( $2 == --invitation || $2 == --read-storage ) ) || ( $# == 3 && ( $2 == --http || $2 == --parity || $2 == --core-parity ) && $3 == /* && -x $3 ) ) && $1 == /* && -x $1 && $EUID != 0 ]]
+[[ ( $# == 1 || ( $# == 2 && ( $2 == --invitation || $2 == --read-storage || $2 == --rollout-health ) ) || ( $# == 3 && ( $2 == --http || $2 == --parity || $2 == --core-parity ) && $3 == /* && -x $3 ) ) && $1 == /* && -x $1 && $EUID != 0 ]]
 grep -Eq '^ALT_BRANCH_ID="?p11"?$' /etc/os-release
 [[ -d /work && -w /work && ! -L /work ]]
 if [[ -z ${STRATUM_PG_BINDIR:-} ]]; then
@@ -58,6 +58,11 @@ if [[ ${2:-} == --parity ]]; then
 fi
 if [[ ${2:-} == --http ]]; then
   bash /opt/http-smoke.sh "$1" "$3"
+  exit
+fi
+if [[ ${2:-} == --rollout-health ]]; then
+  [[ $1 == /opt/stratum-core && -x /opt/stratumctl ]]
+  python3 /src/tests/integration/rollout-api.py --native-postgres-transport
   exit
 fi
 if [[ ${2:-} == --read-storage ]]; then

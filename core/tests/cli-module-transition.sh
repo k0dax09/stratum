@@ -1,0 +1,1 @@
+../../tests/cli/cli-module-transition.sh

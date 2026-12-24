@@ -1,0 +1,1 @@
+../../tests/alt-p11/support/candidate-preflight.py

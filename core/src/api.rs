@@ -22,28 +22,37 @@ use crate::contract::Action;
 #[cfg(test)]
 use axum::extract::FromRequestParts;
 
+mod artifact_transfer;
 mod auth;
 mod catalog;
 mod enrollment;
 mod error;
+mod headers;
 mod module_catalog_view;
+mod module_import;
 mod module_install;
+mod module_observations;
+mod module_registry;
 mod policy_status;
 #[cfg(feature = "postgres-storage")]
 mod postgres_runtime;
+mod reconciliation;
 mod recovery;
+mod recovery_health;
 mod registry;
 mod rollout_plan;
 mod script_run;
+pub(crate) mod service_lease_signer;
+mod service_operations;
 mod storage;
 mod task_routes;
 
 use auth::{bearer_token, fingerprint, Actor};
 use error::{registration_error, ApiError};
 use registry::{require_group, GroupQuery};
-use task_routes::dispatch;
 #[cfg(test)]
 use task_routes::{claim, report};
+use task_routes::{dispatch, dispatch_checked};
 
 #[derive(Clone, Copy)]
 pub struct SecureTransport;
@@ -53,28 +62,32 @@ pub struct App(Arc<Inner>);
 
 struct Inner {
     db: Backend,
+    service_operations: Option<service_operations::Experiment>,
     auth_key: hmac::Key,
     admin_tag: hmac::Tag,
     modules: Option<CatalogState>,
     module_import_enabled: bool,
+    module_registry: Option<module_registry::Registry>,
+    module_admission_journal: Option<crate::modules::admission_journal::AdmissionJournal>,
     _module_policy_lock: Option<std::fs::File>,
     module_policy_history: Option<crate::modules::trust_apply::PolicyHistory>,
     scripts: Option<crate::script_catalog::Catalog>,
+    artifact_limiter: Option<artifact_transfer::ArtifactLimiter>,
 }
 
 // Readers hold immutable verified snapshots, not a lock over filesystem I/O.
-// Only one import publishes a new view at a time; existing readers finish
-// using the exact release metadata they already selected.
+// One import owns an upload slot from before body decoding through atomic
+// publication; existing readers finish using their verified snapshot.
 struct CatalogState {
     current: RwLock<Arc<crate::module_catalog::Catalog>>,
-    import: Mutex<()>,
+    import: Arc<tokio::sync::Semaphore>,
 }
 
 impl CatalogState {
     fn new(catalog: crate::module_catalog::Catalog) -> Self {
         Self {
             current: RwLock::new(Arc::new(catalog)),
-            import: Mutex::new(()),
+            import: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 }
@@ -85,63 +98,6 @@ enum Backend {
     Postgres(tokio::sync::Mutex<tokio_postgres::Client>),
 }
 
-// Recovery state cannot be silently created or interpreted on older/future
-// databases. The existing base SQLite schema is still user_version=0.
-fn validate_sqlite_recovery_schema(db: &Connection) -> Result<(), Box<dyn std::error::Error>> {
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !matches!(version, 0..=5) {
-        return Err("unsupported SQLite server schema version".into());
-    }
-    for (table, fields) in [
-        (
-            "recovery_provider_keys",
-            &["device_id", "public_key", "registered_at"][..],
-        ),
-        (
-            "recovery_challenges",
-            &[
-                "nonce",
-                "task_id",
-                "attempt",
-                "device_id",
-                "rollout_id",
-                "payload",
-                "issued_at",
-                "expires_at",
-            ][..],
-        ),
-        (
-            "recovery_proofs",
-            &["nonce", "task_id", "attempt", "proof", "accepted_at"][..],
-        ),
-    ] {
-        let kind: Option<String> = db
-            .query_row(
-                "SELECT type FROM sqlite_schema WHERE name=?1",
-                [table],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if version < 5 {
-            if kind.is_some() {
-                return Err("unversioned SQLite recovery registry".into());
-            }
-            continue;
-        }
-        if kind.as_deref() != Some("table") {
-            return Err("missing SQLite v5 recovery table".into());
-        }
-        let mut stmt = db.prepare("SELECT name FROM pragma_table_info(?1)")?;
-        let columns = stmt
-            .query_map([table], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if columns.len() != fields.len() || !fields.iter().all(|f| columns.iter().any(|c| c == f)) {
-            return Err("inconsistent SQLite v5 recovery registry".into());
-        }
-    }
-    Ok(())
-}
-
 impl App {
     pub fn open(path: &str, admin_token: &str) -> Result<Self, Box<dyn std::error::Error>> {
         if !valid_token(admin_token) {
@@ -149,8 +105,9 @@ impl App {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        validate_sqlite_recovery_schema(&db)?;
+        crate::db::sqlite_version::validate(&db)?;
         db.execute_batch(crate::db::SQLITE_SCHEMA)?;
+        db.execute_batch(crate::db::SQLITE_DEVICE_GROUP_INDEX)?;
         if storage::credential_reserved(&db, fingerprint(admin_token).as_ref())? {
             return Err("admin token is already assigned to an identity".into());
         }
@@ -166,13 +123,17 @@ impl App {
         let admin_tag = hmac::sign(&auth_key, admin_token.as_bytes());
         Ok(Self(Arc::new(Inner {
             db,
+            service_operations: None,
             auth_key,
             admin_tag,
             modules: None,
             module_import_enabled: false,
+            module_registry: None,
+            module_admission_journal: None,
             _module_policy_lock: None,
             module_policy_history: None,
             scripts: None,
+            artifact_limiter: None,
         })))
     }
 
@@ -225,6 +186,20 @@ impl App {
             }
             _ => Err("STRATUM_CORE_BACKEND must be sqlite or postgres".into()),
         }?;
+        let lease_key = std::env::var_os("STRATUM_CORE_SERVICE_OPERATION_LEASE_KEY_FILE");
+        let service_experiment = match std::env::var("STRATUM_CORE_SERVICE_OPERATIONS_EXPERIMENT") {
+            Err(std::env::VarError::NotPresent) if lease_key.is_none() => None,
+            Ok(v) if v == "1" && tls && lease_key.is_none() => Some(service_operations::Experiment::new(None)),
+            Ok(v) if v == "2" && tls && bind == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) => {
+                let path=lease_key.ok_or("signed service operation experiment requires signing key file")?;
+                let signer=service_lease_signer::Signer::load(std::path::Path::new(&path))?;
+                Some(service_operations::Experiment::new(Some(signer)))
+            }
+            _ => return Err("service operation experiment requires explicit profile; signed mode requires loopback HTTPS and private lease key".into()),
+        };
+        Arc::get_mut(&mut app.0)
+            .ok_or("service experiment must be configured before serving")?
+            .service_operations = service_experiment;
         let root = std::env::var_os("STRATUM_CORE_MODULE_CATALOG_DIR");
         let trust = if let Some(policy_path) = std::env::var_os("STRATUM_CORE_MODULE_TRUST_FILE") {
             if std::env::var_os("STRATUM_CORE_MODULE_PUBLISHER").is_some()
@@ -283,6 +258,26 @@ impl App {
                 )
             }
         }
+        if let Some(path) = std::env::var_os("STRATUM_CORE_MODULE_IMPORT_AUDIT_FILE") {
+            if !tls || !app.0.module_import_enabled {
+                return Err("admission error journal requires enabled HTTPS module import".into());
+            }
+            let path = std::path::PathBuf::from(path);
+            let catalog = app
+                .module_catalog()
+                .map_err(|_| "module catalog unavailable")?;
+            if path.starts_with(catalog.root()) {
+                return Err("admission error journal must be outside the catalog directory".into());
+            }
+            let journal = crate::modules::admission_journal::AdmissionJournal::open(&path)?;
+            Arc::get_mut(&mut app.0)
+                .ok_or("admission error journal must be configured before serving")?
+                .module_admission_journal = Some(journal);
+        }
+        let configured_registry = module_registry::Registry::configured(&app, tls)?;
+        Arc::get_mut(&mut app.0)
+            .ok_or("registry must be configured before serving")?
+            .module_registry = configured_registry;
         let root = std::env::var_os("STRATUM_CORE_SCRIPT_CATALOG_DIR");
         let trust = crate::publisher_trust::TrustStore::configured(
             "STRATUM_CORE_SCRIPT_TRUST_FILE",
@@ -306,6 +301,10 @@ impl App {
                 )
             }
         }
+        let limiter = artifact_transfer::ArtifactLimiter::configured(&app, tls).await?;
+        Arc::get_mut(&mut app.0)
+            .ok_or("artifact limiter must be configured before serving")?
+            .artifact_limiter = limiter;
         Ok(app)
     }
 
@@ -365,6 +364,100 @@ fn postgres_network_requires_tls_and_explicit_concrete_private_ipv4() {
     }
 }
 
+// Only the real TLS transport layer inserts this extension; request headers
+// alone cannot signal a secure connection.
+async fn require_https(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    if request.extensions().get::<SecureTransport>().is_none() {
+        return Err(ApiError::forbidden());
+    }
+    Ok(next.run(request).await)
+}
+fn managed_routes() -> Router<App> {
+    Router::new()
+        .route("/v1/scripts", get(script_run::list))
+        .route("/v1/scripts/run", post(script_run::run))
+        .route(
+            "/v1/agent/script-artifacts/{task_id}",
+            get(script_run::artifact),
+        )
+        .route("/v1/modules", get(module_catalog_view::list))
+        .route("/v1/modules/revoked", get(module_catalog_view::revoked))
+        .route(
+            "/v1/modules/trust-history",
+            get(module_catalog_view::trust_history),
+        )
+        .route("/v1/modules/trust-status", get(policy_status::status))
+        .route("/v1/modules/observations", get(module_observations::status))
+        .route(
+            "/v1/modules/update-candidates",
+            get(module_observations::update_candidates),
+        )
+        .route(
+            "/v1/modules/update-overview",
+            get(module_observations::update_overview),
+        )
+        .route(
+            "/v1/modules/admissions",
+            get(module_catalog_view::admissions),
+        )
+        .route(
+            "/v1/modules/admission-errors",
+            get(module_catalog_view::admission_errors),
+        )
+        .route(
+            "/v1/modules/import",
+            post(module_import::import)
+                .layer(DefaultBodyLimit::max(module_import::MAX_IMPORT_BODY)),
+        )
+        .route("/v1/module-registry/releases", get(module_registry::list))
+        .route(
+            "/v1/module-registry/refresh",
+            post(module_registry::refresh),
+        )
+        .route(
+            "/v1/module-registry/import",
+            post(module_registry::import).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route("/v1/modules/install", post(module_install::install))
+        .route(
+            "/v1/modules/install-preview",
+            post(module_install::preview_install),
+        )
+        .route("/v1/modules/replace", post(module_install::replace))
+        .route("/v1/modules/remove", post(module_install::remove))
+        .route("/v1/modules/status", post(module_install::status))
+        .route("/v1/modules/invoke", post(module_install::invoke))
+        .route(
+            "/v1/agent/module-artifacts/{task_id}",
+            get(module_install::artifact),
+        )
+        .route("/v1/reconciliation/fences", get(reconciliation::list))
+        .route(
+            "/v1/service-operations/epoch",
+            post(service_operations::activate).layer(DefaultBodyLimit::max(256)),
+        )
+        .route(
+            "/v1/service-operations",
+            post(service_operations::admit).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/service-operations/{id}",
+            get(service_operations::inspect),
+        )
+        .route(
+            "/v1/agent/service-operations/{id}/claim",
+            post(service_operations::claim).layer(DefaultBodyLimit::max(256)),
+        )
+        .route(
+            "/v1/agent/service-operations/receipt",
+            post(service_operations::report).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route_layer(axum::middleware::from_fn(require_https))
+}
+
 pub fn router(app: App) -> Router {
     Router::new()
         .route(
@@ -386,37 +479,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/packages", get(catalog::list).put(catalog::replace))
         .route("/v1/operators", post(registry::register_operator))
         .route("/v1/tasks", get(task_routes::tasks).post(dispatch))
-        .route("/v1/scripts", get(script_run::list))
-        .route("/v1/scripts/run", post(script_run::run))
-        .route(
-            "/v1/agent/script-artifacts/{task_id}",
-            get(script_run::artifact),
-        )
-        .route("/v1/modules", get(module_catalog_view::list))
-        .route("/v1/modules/revoked", get(module_catalog_view::revoked))
-        .route(
-            "/v1/modules/trust-history",
-            get(module_catalog_view::trust_history),
-        )
-        .route("/v1/modules/trust-status", get(policy_status::status))
-        .route(
-            "/v1/modules/admissions",
-            get(module_catalog_view::admissions),
-        )
-        .route(
-            "/v1/modules/import",
-            post(module_install::import)
-                .layer(DefaultBodyLimit::max(module_install::MAX_IMPORT_BODY)),
-        )
-        .route("/v1/modules/install", post(module_install::install))
-        .route("/v1/modules/replace", post(module_install::replace))
-        .route("/v1/modules/remove", post(module_install::remove))
-        .route("/v1/modules/status", post(module_install::status))
-        .route("/v1/modules/invoke", post(module_install::invoke))
-        .route(
-            "/v1/agent/module-artifacts/{task_id}",
-            get(module_install::artifact),
-        )
+        .merge(managed_routes())
         .route("/v1/batches/{id}/cancel", post(task_routes::cancel_batch))
         .route(
             "/v1/rollouts",
@@ -436,6 +499,10 @@ pub fn router(app: App) -> Router {
             post(recovery::issue_challenge),
         )
         .route(
+            "/v1/rollouts/{id}/recovery/health-challenges",
+            post(recovery_health::issue_challenge),
+        )
+        .route(
             "/v1/rollouts/{id}/stages/{stage}",
             get(rollout_plan::get_stage),
         )
@@ -446,7 +513,14 @@ pub fn router(app: App) -> Router {
         .route("/v1/events", get(task_routes::events))
         .route("/v1/agent/enroll", post(enrollment::enroll))
         .route("/v1/agent/claim", post(task_routes::claim))
-        .route("/v1/agent/recovery-proofs", post(recovery::accept_proof))
+        .route(
+            "/v1/agent/recovery-proofs",
+            post(recovery::accept_proof).layer(axum::middleware::from_fn(require_https)),
+        )
+        .route(
+            "/v1/agent/recovery-health-proofs",
+            post(recovery_health::accept_proof).layer(axum::middleware::from_fn(require_https)),
+        )
         .route("/v1/agent/tasks/{id}/report", post(task_routes::report))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(app)

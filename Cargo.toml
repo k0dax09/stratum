@@ -1,5 +1,13 @@
 [workspace]
-members = ["core", "sdk", "modules/os-release"]
+members = ["core", "core/service-lease", "sdk", "modules/os-release"]
 default-members = ["core"]
-exclude = ["core/tests/package-helper-experiment", "core/tests/postgres-experiment"]
+exclude = ["core/tests/package-helper-experiment", "core/tests/service-helper-experiment", "core/tests/postgres-experiment"]
 resolver = "2"
+
+# Optional disk-size-focused profile; the normal release profile is unchanged.
+[profile.release-compact]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

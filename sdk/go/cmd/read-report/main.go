@@ -24,6 +24,21 @@ func main() {
 	if r.Inventory != nil {
 		metrics = append(metrics, stratum.Metric{Name: "logical_cpus", Value: int64(r.Inventory.LogicalCPUs)})
 	}
+	if len(r.Services) > 0 {
+		var active, failed int64
+		for _, service := range r.Services {
+			if service.State == stratum.ServiceActive {
+				active++
+			}
+			if service.State == stratum.ServiceFailed {
+				failed++
+			}
+		}
+		metrics = append(metrics, stratum.Metric{Name: "services_observed", Value: int64(len(r.Services))}, stratum.Metric{Name: "services_active", Value: active}, stratum.Metric{Name: "services_failed", Value: failed})
+		if active != int64(len(r.Services)) {
+			status = stratum.ReportWarning
+		}
+	}
 	report, err := stratum.NewReport("health-report", status, "Observed requested host data", metrics, nil)
 	if err != nil || report.Write(os.Stdout) != nil {
 		os.Exit(1)

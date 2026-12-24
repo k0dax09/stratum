@@ -2,13 +2,17 @@ use super::*;
 
 #[tokio::test]
 async fn server_rollout_requires_fresh_exact_probes_before_pilot_and_production() {
-    exercise_fresh_exact_probes(false).await;
+    exercise_fresh_exact_probes(false, false).await;
 }
 #[tokio::test]
 async fn recovery_schema_preserves_fresh_exact_rollout_gates() {
-    exercise_fresh_exact_probes(true).await;
+    exercise_fresh_exact_probes(true, false).await;
 }
-async fn exercise_fresh_exact_probes(recovery: bool) {
+#[tokio::test]
+async fn experimental_health_storage_preserves_fresh_exact_rollout_gates() {
+    exercise_fresh_exact_probes(true, true).await;
+}
+async fn exercise_fresh_exact_probes(recovery: bool, health: bool) {
     let app = App::open(":memory:", ADMIN).unwrap();
     fixture(&app).await;
     let prod = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -80,6 +84,15 @@ async fn exercise_fresh_exact_probes(recovery: bool) {
             .execute_batch(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/deploy/recovery-schema-sqlite.sql"
+            )))
+            .unwrap();
+    }
+    if health {
+        app.db()
+            .unwrap()
+            .execute_batch(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/deploy/recovery-health-schema-sqlite.sql"
             )))
             .unwrap();
     }

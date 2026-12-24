@@ -61,7 +61,7 @@ pub(super) async fn register_key(
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version != 5 {
+    if !matches!(version, 5..=7) {
         return Err(UNAVAILABLE);
     }
     let group: String = tx
@@ -132,7 +132,7 @@ use crate::recovery_proof::Challenge;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChallengeInput {
-    task_id: i64,
+    pub(super) task_id: i64,
 }
 
 pub(super) fn select_uncertain(view: RecoveryView, task_id: i64) -> Result<RecoveryTask, ApiError> {
@@ -258,7 +258,10 @@ pub(super) async fn issue_challenge(
     }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 5 {
+    if !matches!(
+        tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        5..=7
+    ) {
         return Err(UNAVAILABLE);
     }
     let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
@@ -374,7 +377,10 @@ pub(super) async fn accept_proof(
     }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 5 {
+    if !matches!(
+        tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        5..=7
+    ) {
         return Err(UNAVAILABLE);
     }
     let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN identities i ON i.id=d.id AND i.group_id=d.group_id WHERE d.id=?1 AND d.group_id=?2 AND i.role='agent' AND i.digest=?3 AND NOT EXISTS(SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest))",params![device,group,credential.as_ref()],|r|r.get(0))?;
@@ -482,7 +488,10 @@ pub(super) async fn inspect_proof(
     }
     let mut db = app.db()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 5 {
+    if !matches!(
+        tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        5..=7
+    ) {
         return Err(UNAVAILABLE);
     }
     let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;

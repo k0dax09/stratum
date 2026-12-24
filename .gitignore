@@ -19,3 +19,7 @@
 # Python build/test cache
 __pycache__/
 *.py[cod]
+/sdk/python/build/
+/sdk/python/dist/
+/sdk/dist/
+/sdk/python/*.egg-info/

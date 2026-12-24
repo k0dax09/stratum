@@ -1,15 +1,58 @@
 //! Typed task assignment and lease/report HTTP routes.
-use super::{script_run, storage, valid_id, Actor, ApiError, App, GroupQuery};
+use super::{
+    headers::single_header, script_run, storage, valid_id, Actor, ApiError, App, GroupQuery,
+    SecureTransport,
+};
 use crate::contract::{Action, Report};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 
 pub(super) async fn dispatch(
+    actor: Actor,
+    State(app): State<App>,
+    secure: Option<Extension<SecureTransport>>,
+    headers: HeaderMap,
+    Json(input): Json<storage::DispatchInput>,
+) -> Result<(StatusCode, Json<storage::DispatchResult>), ApiError> {
+    if input.action.requires_managed_https() && secure.is_none() {
+        return Err(ApiError::forbidden());
+    }
+    dispatch_checked(actor, State(app), headers, Json(input)).await
+}
+
+pub(super) async fn verify_install(
+    app: &App,
+    release: &crate::module_bundle::SignedRelease,
+    expected_devices: Option<&[String]>,
+) -> Result<(), ApiError> {
+    let catalog = app.module_catalog()?;
+    if catalog.get(&release.release.id, &release.release.version) != Some(release) {
+        return Err(ApiError::conflict(
+            "module release is not in trusted catalog",
+        ));
+    }
+    if !matches!(expected_devices,Some(ids) if (1..=64).contains(&ids.len())) {
+        return Err(ApiError::bad(
+            "module installation requires explicit group roster (1–64 devices)",
+        ));
+    }
+    // Verify the artifact before queuing; the agent independently verifies again.
+    let release = release.clone();
+    super::artifact_transfer::verify_for_dispatch(app, move || {
+        catalog.artifact(&release).map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(())
+}
+
+// Managed-specific routes call this only behind require_https; the
+// generic task route checks the action above before reaching shared dispatch.
+pub(super) async fn dispatch_checked(
     actor: Actor,
     State(app): State<App>,
     headers: HeaderMap,
@@ -18,19 +61,7 @@ pub(super) async fn dispatch(
     actor.operator_group(&input.group, true)?;
     if let Action::ModuleInstall { release } = &input.action {
         actor.admin()?;
-        let catalog = app.module_catalog()?;
-        if catalog.get(&release.release.id, &release.release.version) != Some(release) {
-            return Err(ApiError::conflict(
-                "module release is not in trusted catalog",
-            ));
-        }
-        if !matches!(input.expected_devices.as_ref(),Some(ids) if (1..=64).contains(&ids.len())) {
-            return Err(ApiError::bad(
-                "module installation requires explicit group roster (1–64 devices)",
-            ));
-        }
-        // Verify the artifact before queuing; the agent independently verifies again.
-        catalog.artifact(release).map_err(ApiError::internal)?;
+        verify_install(&app, release, input.expected_devices.as_deref()).await?;
     }
     if matches!(
         &input.action,
@@ -54,7 +85,11 @@ pub(super) async fn dispatch(
                     "module release is not in trusted catalog",
                 ));
             }
-            catalog.artifact(release).map_err(ApiError::internal)?;
+            let release = release.clone();
+            super::artifact_transfer::verify_for_dispatch(&app, move || {
+                catalog.artifact(&release).map_err(ApiError::internal)
+            })
+            .await?;
         }
     }
     if let Action::ScriptRun { script, .. } = &input.action {
@@ -70,14 +105,27 @@ pub(super) async fn dispatch(
                 "script execution requires explicit group roster (1–64 devices)",
             ));
         }
-        catalog.artifact(script).map_err(ApiError::internal)?;
+        let script = script.clone();
+        let read_app = app.clone();
+        super::artifact_transfer::verify_for_dispatch(&app, move || {
+            read_app
+                .0
+                .scripts
+                .as_ref()
+                .ok_or(script_run::UNAVAILABLE)?
+                .artifact(&script)
+                .map_err(ApiError::internal)
+        })
+        .await?;
     }
-    let key = headers
-        .get("idempotency-key")
+    let key = single_header(&headers, "idempotency-key")
+        .map_err(|_| ApiError::bad("invalid or missing idempotency key"))?
         .and_then(|value| value.to_str().ok())
         .filter(|key| valid_id(key))
         .ok_or_else(|| ApiError::bad("invalid or missing idempotency key"))?;
-    let request = storage::DispatchRequest::new(input)?;
+    let mut request = storage::DispatchRequest::new(input)?;
+    request.artifact_retry_required =
+        app.0.artifact_limiter.is_some() && request.input.action.requires_artifact_download();
     #[cfg(feature = "postgres-storage")]
     if let Some(mut db) = app.pg().await? {
         let (created, batch) =
@@ -175,21 +223,25 @@ pub(super) async fn events(
 pub(super) async fn claim(
     actor: Actor,
     State(app): State<App>,
+    secure: Option<Extension<SecureTransport>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let capable = headers
-        .get("x-stratum-module-install")
-        .is_some_and(|v| v == "1");
-    let report_capable = headers
-        .get("x-stratum-module-read-report")
-        .is_some_and(|v| v == "1");
-    let lifecycle_capable = headers
-        .get("x-stratum-module-lifecycle")
-        .is_some_and(|v| v == "1");
-    let script_capable = headers
-        .get("x-stratum-script-run")
-        .is_some_and(|v| v == "1");
     let (device, group, credential) = actor.agent()?;
+    let supported = |name: &str| {
+        single_header(&headers, name)
+            .map(|value| value.is_some_and(|v| v == "1"))
+            .map_err(|_| ApiError::bad("repeated agent capability header"))
+    };
+    let capabilities = storage::ClaimCapabilities {
+        secure_transport: secure.is_some(),
+        module_install: supported("x-stratum-module-install")?,
+        script: supported("x-stratum-script-run")?,
+        lifecycle: supported("x-stratum-module-lifecycle")?,
+        read_report: supported("x-stratum-module-read-report")?,
+        service_report: supported("x-stratum-module-service-report")?,
+        artifact_retry: supported(crate::contract::ARTIFACT_RETRY_HEADER)?,
+        artifact_retry_required: app.0.artifact_limiter.is_some(),
+    };
     let catalog = app.module_catalog().ok();
     let policy = storage::ModuleClaimPolicy::new(catalog.as_deref());
     let audit_actor = actor.audit_id();
@@ -202,16 +254,8 @@ pub(super) async fn claim(
     #[cfg(feature = "postgres-storage")]
     if let Some(mut db) = app.pg().await? {
         return Ok(
-            match storage::postgres::claim_task_capable(
-                &mut db,
-                agent,
-                capable,
-                script_capable,
-                lifecycle_capable,
-                report_capable,
-                &policy,
-            )
-            .await?
+            match storage::postgres::claim_task_capable(&mut db, agent, capabilities, &policy)
+                .await?
             {
                 Some(assignment) => Json(assignment).into_response(),
                 None => StatusCode::NO_CONTENT.into_response(),
@@ -220,15 +264,7 @@ pub(super) async fn claim(
     }
     let mut db = app.db()?;
     Ok(
-        match storage::claim_task_verified(
-            &mut db,
-            agent,
-            capable,
-            script_capable,
-            lifecycle_capable,
-            report_capable,
-            &policy,
-        )? {
+        match storage::claim_task_verified(&mut db, agent, capabilities, &policy)? {
             Some(assignment) => Json(assignment).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
         },
@@ -238,6 +274,7 @@ pub(super) async fn claim(
 pub(super) async fn report(
     actor: Actor,
     State(app): State<App>,
+    secure: Option<Extension<SecureTransport>>,
     Path(id): Path<i64>,
     Json(input): Json<Report>,
 ) -> Result<StatusCode, ApiError> {
@@ -254,10 +291,11 @@ pub(super) async fn report(
     };
     #[cfg(feature = "postgres-storage")]
     if let Some(mut db) = app.pg().await? {
-        storage::postgres::report_task(&mut db, agent, id, input).await?;
+        storage::postgres::report_task_verified(&mut db, agent, id, input, secure.is_some())
+            .await?;
         return Ok(StatusCode::NO_CONTENT);
     }
     let mut db = app.db()?;
-    storage::report_task(&mut db, agent, id, input)?;
+    storage::report_task(&mut db, agent, id, input, secure.is_some())?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -199,6 +199,7 @@ pub(crate) fn invoke_managed(
 ) -> ModuleResult<crate::module_bundle::InvokeReceipt> {
     use crate::module_bundle::{self, InvokeInput, InvokeReceipt, InvokeResult, ReleasePin};
     trust.resolve_module_for_use(release)?;
+    crate::host::services::require_protocol(release.release.requires_service_report())?;
     if !input.valid_for(&release.release) {
         return Err("module invocation input schema mismatch");
     }
@@ -226,6 +227,7 @@ pub(crate) fn invoke_managed(
             inventory,
             os_release,
             packages,
+            services,
         } => {
             use stratum_module_sdk::read_report as report;
             crate::module_capabilities::authorize(
@@ -274,8 +276,18 @@ pub(crate) fn invoke_managed(
                     version,
                 });
             }
-            let request = report::Request::new(&release.release.id, inv, os, observed)
-                .map_err(|_| "invalid report observation")?;
+            let observed_services = services
+                .iter()
+                .map(|name| crate::host::services::observe(name))
+                .collect::<Result<Vec<_>, _>>()?;
+            let request = report::Request::new_with_services(
+                &release.release.id,
+                inv,
+                os,
+                observed,
+                observed_services,
+            )
+            .map_err(|_| "invalid report observation")?;
             request
                 .write(&mut bytes)
                 .map_err(|_| "report observation too large")?;

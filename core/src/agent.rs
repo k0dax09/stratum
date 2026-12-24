@@ -1,10 +1,49 @@
-use std::{error::Error, fs, io::Read, path::Path, time::Duration};
+use std::{error::Error, io::Read, path::Path, time::Duration};
 
-use crate::{api::valid_token, contract::Assignment};
-use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, StatusCode, Url};
+use crate::{
+    api::valid_token,
+    contract::Assignment,
+    transport::{body::read_bounded, client::server_client},
+};
+use reqwest::{blocking::Client, StatusCode, Url};
 
 pub(crate) mod enrollment;
 mod execution;
+mod local_db;
+pub(crate) mod recovery_health;
+mod service_helper;
+pub(crate) mod service_operations;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+// The normal dispatch request body is bounded at 16 KiB; allow headroom
+// for the serialized claim envelope, not for separately transferred artifacts.
+const ASSIGNMENT_BODY_LIMIT: usize = 32 * 1024;
+
+struct PollBackoff {
+    next_failure_delay: Duration,
+}
+
+impl Default for PollBackoff {
+    fn default() -> Self {
+        Self {
+            next_failure_delay: POLL_INTERVAL,
+        }
+    }
+}
+
+impl PollBackoff {
+    fn after_failure(&mut self) -> Duration {
+        let delay = self.next_failure_delay;
+        self.next_failure_delay = (delay * 2).min(MAX_RETRY_INTERVAL);
+        delay
+    }
+
+    fn after_success(&mut self) -> Duration {
+        self.next_failure_delay = POLL_INTERVAL;
+        POLL_INTERVAL
+    }
+}
 
 pub fn run_once(
     base: &str,
@@ -29,30 +68,33 @@ pub fn run(
     if !valid_token(token) {
         return Err("agent token must contain 64 hexadecimal characters".into());
     }
+    let mut backoff = PollBackoff::default();
     loop {
-        if let Err(error) = poll(&client, &base, token, local_db) {
-            if error
-                .downcast_ref::<reqwest::Error>()
-                .and_then(reqwest::Error::status)
-                == Some(StatusCode::UNAUTHORIZED)
-            {
-                eprintln!("agent credential rejected (HTTP 401)");
-                std::process::exit(77);
+        let delay = match poll(&client, &base, token, local_db) {
+            Ok(()) => backoff.after_success(),
+            Err(error) => {
+                if error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(StatusCode::UNAUTHORIZED)
+                {
+                    eprintln!("agent credential rejected (HTTP 401)");
+                    std::process::exit(77);
+                }
+                let delay = backoff.after_failure();
+                eprintln!("agent poll failed: {error}; retry in {}s", delay.as_secs());
+                delay
             }
-            eprintln!("agent poll failed: {error}");
-        }
-        std::thread::sleep(Duration::from_secs(3));
+        };
+        std::thread::sleep(delay);
     }
 }
 
 // Explicit one-shot transport only: no signing key, polling, or local state
 // mutation. Provider signs separately; the server is the verifier.
 fn parse_recovery_proof(input: impl Read) -> Result<crate::recovery_proof::Proof, Box<dyn Error>> {
-    let mut bytes = Vec::new();
-    input.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 16 * 1024 {
-        return Err("oversized recovery proof".into());
-    }
+    let bytes =
+        read_bounded(input, 16 * 1024).map_err(|e| e.into_boxed("oversized recovery proof"))?;
     let proof: crate::recovery_proof::Proof = serde_json::from_slice(&bytes)?;
     if !proof.challenge.valid_at(proof.challenge.issued_at) {
         return Err("invalid recovery challenge shape".into());
@@ -64,11 +106,8 @@ fn parse_recovery_receipt(
     input: impl Read,
     challenge: &crate::recovery_proof::Challenge,
 ) -> Result<crate::recovery_proof::ProofReceipt, Box<dyn Error>> {
-    let mut bytes = Vec::new();
-    input.take(4097).read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
-        return Err("oversized recovery proof receipt".into());
-    }
+    let bytes =
+        read_bounded(input, 4096).map_err(|e| e.into_boxed("oversized recovery proof receipt"))?;
     let receipt: crate::recovery_proof::ProofReceipt = serde_json::from_slice(&bytes)?;
     if receipt.nonce != challenge.nonce
         || receipt.task_id != challenge.task_id
@@ -107,6 +146,12 @@ pub(crate) fn submit_recovery_proof(
     parse_recovery_receipt(response, &proof.challenge)
 }
 
+fn parse_assignment(input: impl Read) -> Result<Assignment, Box<dyn Error>> {
+    let bytes = read_bounded(input, ASSIGNMENT_BODY_LIMIT as u64)
+        .map_err(|e| e.into_boxed("assignment response exceeds size limit"))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), Box<dyn Error>> {
     let response = client
         .post(base.join("v1/agent/claim")?)
@@ -118,14 +163,33 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
                 "0"
             },
         )
+        .header(crate::contract::ARTIFACT_RETRY_HEADER, "1")
         .header("x-stratum-script-run", "1")
         .header("x-stratum-module-lifecycle", "1")
         .header("x-stratum-module-read-report", "1")
+        .header(
+            "x-stratum-module-service-report",
+            if crate::host::services::available() {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .bearer_auth(token)
         .send()?;
     let response = response.error_for_status()?;
     let assignment: Assignment = match response.status() {
-        StatusCode::OK => response.json()?,
+        StatusCode::OK => {
+            if response
+                .content_length()
+                .is_some_and(|size| size > ASSIGNMENT_BODY_LIMIT as u64)
+            {
+                return Err("assignment response exceeds size limit".into());
+            }
+            // A chunked response may not advertise a length. Read at most
+            // limit+1 before parsing or executing, irrespective of framing.
+            parse_assignment(response)?
+        }
         StatusCode::NO_CONTENT => {
             return Ok(());
         }
@@ -150,57 +214,26 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn server_client(
-    base: &str,
-    ca_cert: Option<&Path>,
-) -> Result<(Url, Client), Box<dyn Error>> {
-    let base = Url::parse(base)?;
-    let loopback = base.host_str().is_some_and(|host| {
-        host.trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    });
-    if !base.username().is_empty()
-        || base.password().is_some()
-        || base.path() != "/"
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err(
-            "agent requires a server origin without credentials, path, query or fragment".into(),
-        );
-    }
-    let mut client = Client::builder()
-        .timeout(Duration::from_secs(5))
-        .redirect(Policy::none())
-        .no_proxy()
-        .tls_built_in_root_certs(false);
-    match (base.scheme(), ca_cert) {
-        ("https", Some(path)) => {
-            let roots = Certificate::from_pem_bundle(&fs::read(path)?)?;
-            if roots.is_empty() {
-                return Err("STRATUM_CORE_CA_CERT must contain a PEM certificate".into());
-            }
-            client = client.https_only(true).min_tls_version(Version::TLS_1_2);
-            for root in roots {
-                client = client.add_root_certificate(root);
-            }
-        }
-        ("https", None) => return Err("HTTPS requires STRATUM_CORE_CA_CERT".into()),
-        ("http", None) if loopback => {}
-        _ => {
-            return Err(
-                "HTTP requires a numeric loopback address and no STRATUM_CORE_CA_CERT".into(),
-            )
-        }
-    }
-    Ok((base, client.build()?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::contract::Action;
+
+    #[test]
+    fn poll_backoff_is_bounded_and_resets_on_success() {
+        let mut backoff = PollBackoff::default();
+        assert_eq!(backoff.after_success(), Duration::from_secs(3));
+        for seconds in [3, 6, 12, 24, 30, 30] {
+            assert_eq!(backoff.after_failure(), Duration::from_secs(seconds));
+        }
+        for _ in 0..1024 {
+            assert_eq!(backoff.after_failure(), Duration::from_secs(30));
+        }
+        assert_eq!(backoff.after_success(), Duration::from_secs(3));
+        assert_eq!(backoff.after_success(), Duration::from_secs(3));
+        assert_eq!(backoff.after_failure(), Duration::from_secs(3));
+        assert_eq!(backoff.after_failure(), Duration::from_secs(6));
+    }
 
     #[test]
     fn recovery_transport_is_bounded_and_requires_an_exact_nonclearing_receipt() {

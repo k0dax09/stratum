@@ -44,7 +44,7 @@ if [[ $mode == --module-contract || $mode == --package-assess ]]; then
     install -m 644 "$repo/core/modules/package-assess/manifest.json" "$work/root/opt/stratum/reply-fixtures/"
     install -m 644 "$repo/core/tests/package-assess.sh" "$work/root/opt/stratum/core/tests/"
   else
-  install -m 755 "$replies/"{ok,wrong-payload,wrong-protocol,malformed,oversized,slow} "$work/root/opt/stratum/reply-fixtures/"
+  install -m 755 "$replies/"{ok,wrong-payload,wrong-protocol,malformed,oversized,flood,slow} "$work/root/opt/stratum/reply-fixtures/"
   install -m 644 "$repo/core/tests/module-contract.sh" "$work/root/opt/stratum/core/tests/"
   fi
   mkdir -p "$work/root/etc/systemd/system/multi-user.target.wants"

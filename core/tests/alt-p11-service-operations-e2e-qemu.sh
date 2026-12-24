@@ -1,0 +1,1 @@
+../../tests/alt-p11/rollout/alt-p11-service-operations-e2e-qemu.sh
