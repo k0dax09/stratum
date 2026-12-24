@@ -13,6 +13,7 @@ on:
       - 'core/src/contract.rs'
       - 'core/src/api/**'
       - 'core/src/modules/**'
+      - 'core/src/tasks/**'
       - 'core/src/scripts/**'
       - 'core/src/runtime/publisher_policy_document.rs'
       - 'tools/check-docs.py'
