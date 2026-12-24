@@ -63,6 +63,26 @@ class ScriptTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout), expected)
 
+    def test_service_report_example_observes_only_requested_services(self):
+        body = (ROOT / "examples/scripts/read-report.py").read_text()
+        request = {"id": "health-report", "protocol": 1, "schema": "read_report",
+                   "inventory": None, "os_release": None, "packages": [],
+                   "services": [{"name": "sshd.service", "state": "active"},
+                                {"name": "unused.service", "state": "inactive"}]}
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            output = Path(tmp) / "module.py"
+            output.write_text(build_script.assemble("python3", body))
+            result = json.loads(subprocess.check_output(["python3", output], input=json.dumps(request).encode()))
+            metrics = {metric["name"]: metric["value"] for metric in result["metrics"]}
+            self.assertEqual(metrics["services_observed"], 2)
+            self.assertEqual(metrics["services_active"], 1)
+            self.assertEqual(result["status"], "warning")
+            request.pop("services")
+            request["os_release"] = {"id": "altlinux", "version_id": None}
+            legacy = json.loads(subprocess.check_output(["python3", output], input=json.dumps(request).encode()))
+            self.assertFalse(any(metric["name"].startswith("services_") for metric in legacy["metrics"]))
+            self.assertEqual(legacy["status"], "ok")
+
     def test_malformed_and_oversized_frames(self):
         request = b'{"id":"probe","protocol":1,"schema":"ping","payload":"ping"}'
         for command in (["bash","-c","source bash/sdk.sh; stratum_reply ping probe"],

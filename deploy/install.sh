@@ -19,10 +19,27 @@ fi
 
 root=${DESTDIR:-}
 if [[ -n $root ]]; then
-  if [[ $root != /* || ! -d $root || $(realpath -- "$root") == / ]]; then
-    printf 'DESTDIR must be an existing absolute staging directory outside /\n' >&2
+  if [[ $root != /* || ! -d $root || $(realpath -e -- "$root") != "$root" || $root == / ]]; then
+    printf 'DESTDIR must be a canonical existing absolute staging directory outside /\n' >&2
     exit 2
   fi
+  # A staging install must not escape through an existing symlink. This is
+  # a preflight for a private, exclusively managed staging tree, not a
+  # sandbox against a concurrent writer or pre-existing bind mounts.
+  for relative in usr usr/local usr/local/bin etc etc/stratum etc/systemd etc/systemd/system var var/lib; do
+    path="$root/$relative"
+    if [[ -L $path || ( -e $path && ! -d $path ) ]]; then
+      printf 'Unsafe staging directory: %s\n' "$relative" >&2
+      exit 2
+    fi
+  done
+  for relative in "etc/stratum/$role.env" "etc/systemd/system/stratum-$role.service" usr/local/bin/stratum-core usr/local/bin/stratumctl; do
+    path="$root/$relative"
+    if [[ -L $path || ( -e $path && ! -f $path ) ]]; then
+      printf 'Unsafe staging file: %s\n' "$relative" >&2
+      exit 2
+    fi
+  done
 fi
 
 config="$root/etc/stratum/$role.env"

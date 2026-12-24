@@ -3,9 +3,14 @@
 pub(super) mod compatibility;
 #[cfg(feature = "postgres-storage")]
 pub(super) mod postgres;
+pub(super) mod reconciliation;
+mod report_policy;
+pub(super) mod service_operations;
+mod sqlite_agent;
 pub(super) mod sqlite_tasks;
-use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::Serialize;
+pub(super) use sqlite_agent::{claim_task_verified, report_task};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct ScopedIdentity {
@@ -116,6 +121,76 @@ pub(super) fn policy_observations(
     Ok(exists.then_some(result))
 }
 
+/// Historical lifecycle receipt and latest assigned lifecycle task for one module.
+/// The rows are observations, not evidence that the on-device state is current.
+pub(super) struct ModuleObservationRow {
+    pub(super) id: String,
+    pub(super) last_seen_at: Option<i64>,
+    pub(super) latest_task_id: Option<i64>,
+    pub(super) latest_task_status: Option<String>,
+    pub(super) observed_task_id: Option<i64>,
+    pub(super) received_at: Option<i64>,
+    pub(super) action: Option<String>,
+    pub(super) detail: Option<String>,
+}
+
+pub(super) fn module_observations(
+    db: &Connection,
+    group: &str,
+    module: &str,
+    device: Option<&str>,
+) -> Result<Option<Vec<ModuleObservationRow>>> {
+    let mut query = db.prepare(include_str!("storage/sql/module_observations.sqlite.sql"))?;
+    let mut rows = query.query(params![group, module, device])?;
+    let mut result = Vec::new();
+    let mut exists = false;
+    while let Some(row) = rows.next()? {
+        exists = true;
+        if let Some(id) = row.get(0)? {
+            result.push(ModuleObservationRow {
+                id,
+                last_seen_at: row.get(1)?,
+                latest_task_id: row.get(2)?,
+                latest_task_status: row.get(3)?,
+                observed_task_id: row.get(4)?,
+                received_at: row.get(5)?,
+                action: row.get(6)?,
+                detail: row.get(7)?,
+            });
+        }
+    }
+    Ok(exists.then_some(result))
+}
+
+/// Read a complete small group snapshot, or refuse before loading history.
+/// The cap matches the existing managed lifecycle roster contract.
+pub(super) const MODULE_OVERVIEW_LIMIT: i64 = 64;
+
+pub(super) fn module_overview(
+    db: &mut Connection,
+    group: &str,
+    module: &str,
+) -> std::result::Result<Option<(Vec<ModuleObservationRow>, i64)>, super::ApiError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT id FROM devices WHERE group_id=?1 LIMIT ?2)",
+        params![group, MODULE_OVERVIEW_LIMIT + 1],
+        |row| row.get(0),
+    )?;
+    if count > MODULE_OVERVIEW_LIMIT {
+        return Err(super::ApiError::conflict(
+            "group update overview exceeds 64 devices",
+        ));
+    }
+    let rows = module_observations(&tx, group, module, None)?;
+    if rows.as_ref().is_some_and(|rows| rows.len() as i64 != count) {
+        return Err(super::ApiError::internal("module overview roster mismatch"));
+    }
+    let now = tx.query_row("SELECT unixepoch()", [], |row| row.get::<_, i64>(0))?;
+    tx.commit()?;
+    Ok(rows.map(|rows| (rows, now)))
+}
+
 pub(super) struct DeviceCard {
     pub(super) last_seen_at: Option<i64>,
     pub(super) last_known_os: Option<String>,
@@ -153,11 +228,19 @@ pub(super) fn device_card(db: &Connection, id: &str, group: &str) -> Result<Opti
     }))
 }
 
-pub(super) fn agent_key_active(db: &Connection, credential: &[u8]) -> Result<bool> {
+pub(super) fn agent_key_active(
+    db: &Connection,
+    credential: &[u8],
+    device: &str,
+    group: &str,
+) -> Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM identities WHERE role = 'agent' AND digest = ?1)
-           AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys WHERE digest = ?1)",
-        [credential],
+        "SELECT EXISTS(
+            SELECT 1 FROM identities i JOIN devices d ON d.id=i.id AND d.group_id=i.group_id
+            WHERE i.digest=?1 AND i.role='agent' AND i.id=?2 AND i.group_id=?3
+              AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest)
+         )",
+        params![credential, device, group],
         |row| row.get(0),
     )
 }
@@ -177,7 +260,7 @@ pub(super) fn write_event(
     Ok(())
 }
 
-use crate::contract::{Action, Assignment, Report};
+use crate::contract::{Action, Report};
 
 #[derive(Serialize)]
 pub(super) struct TaskSummary {
@@ -212,6 +295,7 @@ pub(super) struct DispatchInput {
 pub(super) struct DispatchRequest {
     pub(super) input: DispatchInput,
     pub(super) canonical_action: String,
+    pub(super) artifact_retry_required: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -308,6 +392,7 @@ impl DispatchRequest {
         Ok(Self {
             input,
             canonical_action: action,
+            artifact_retry_required: false,
         })
     }
 }
@@ -319,16 +404,6 @@ pub(super) struct TaskAgent<'a> {
     pub(super) audit_actor: &'a str,
 }
 
-impl TaskAgent<'_> {
-    fn require_active(&self, db: &Connection) -> Result<(), TaskError> {
-        // Recheck inside the same write transaction as the agent operation.
-        if !agent_key_active(db, self.credential)? {
-            return Err(TaskError::InactiveKey);
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug)]
 pub(super) enum TaskError {
     Sql(rusqlite::Error),
@@ -336,6 +411,7 @@ pub(super) enum TaskError {
     Pg(tokio_postgres::Error),
     InvalidAction(serde_json::Error),
     InvalidModuleReceipt,
+    InsecureTransport,
     MissingSnapshotTarget,
     AttemptOverflow,
     InactiveKey,
@@ -353,6 +429,13 @@ impl From<serde_json::Error> for TaskError {
     fn from(error: serde_json::Error) -> Self {
         Self::InvalidAction(error)
     }
+}
+
+fn validate_report_transport(payload: &str, secure: bool) -> Result<(), TaskError> {
+    if !secure && serde_json::from_str::<Action>(payload)?.requires_managed_https() {
+        return Err(TaskError::InsecureTransport);
+    }
+    Ok(())
 }
 
 fn validate_module_report(payload: &str, input: &Report) -> Result<(), TaskError> {
@@ -459,167 +542,137 @@ pub(super) const MODULE_TRUST_DENIED: &str =
     "module release is no longer trusted by the current server catalog";
 pub(super) const MODULE_TRUST_EVENT: &str = "task.module_not_trusted";
 pub(super) const MODULE_TRUST_ACTOR: &str = "server/catalog";
+pub(super) const ARTIFACT_RETRY_LEASE_EVENT: &str = "task.artifact_retry_claimed";
 
-pub(super) fn claim_task_verified(
-    db: &mut Connection,
-    agent: TaskAgent<'_>,
-    module_install_capable: bool,
-    script_capable: bool,
-    lifecycle_capable: bool,
-    report_capable: bool,
-    policy: &ModuleClaimPolicy<'_>,
-) -> Result<Option<Assignment>, TaskError> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    agent.require_active(&tx)?;
-    let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-    tx.execute(
-        "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
-        params![now, agent.device],
-    )?;
-    let next = tx
-        .query_row(
-            "SELECT tasks.id, attempt, lease_until, action
-         FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE device_id = ?1 AND status IN ('queued', 'leased') ORDER BY tasks.id LIMIT 1",
-            [agent.device],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((id, previous_attempt, previous_lease, payload)) = next else {
-        tx.commit()?;
-        return Ok(None);
-    };
-    if previous_lease.is_some_and(|until| until > now) {
-        tx.commit()?;
-        return Ok(None);
+/// Fresh capabilities on this poll; independently checked in both storage
+/// adapters. Unknown or absent headers never authorize a newer wire contract.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClaimCapabilities {
+    pub(super) secure_transport: bool,
+    pub(super) module_install: bool,
+    pub(super) script: bool,
+    pub(super) lifecycle: bool,
+    pub(super) read_report: bool,
+    pub(super) service_report: bool,
+    pub(super) artifact_retry: bool,
+    pub(super) artifact_retry_required: bool,
+}
+impl ClaimCapabilities {
+    pub(super) fn permits(&self, action: &Action) -> bool {
+        !(self.artifact_retry_required
+            && action.requires_artifact_download()
+            && !self.artifact_retry
+            || action.requires_managed_https() && !self.secure_transport
+            || action.requires_read_report() && !self.read_report
+            || action.requires_service_report() && !self.service_report
+            || matches!(action, Action::ModuleInstall { .. }) && !self.module_install
+            || matches!(action, Action::ScriptRun { .. }) && !self.script
+            || matches!(
+                action,
+                Action::ModuleReplace { .. }
+                    | Action::ModuleRemove { .. }
+                    | Action::ModuleStatus { .. }
+                    | Action::ModuleInvoke { .. }
+            ) && !self.lifecycle)
     }
-
-    // An expired issued task on a stopped rollout is uncertain, not retriable.
-    // Retain it at the front of this device queue until explicit recovery.
-    if previous_attempt > 0 && tx.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0))? >= 3
-        && tx.query_row("SELECT EXISTS(SELECT 1 FROM rollout_stages s JOIN rollout_plans p ON p.id=s.rollout_id JOIN tasks t ON t.batch_id=s.batch_id WHERE t.id=?1 AND p.phase='stopped')",[id],|r|r.get::<_,bool>(0))? {
-        tx.commit()?;
-        return Ok(None);
-    }
-    let action: Action = serde_json::from_str(&payload)?;
-    if !policy.permits(&action) {
-        // Do not allocate a lease or disclose the signed action. An expired
-        // previous attempt remains in the audit and is never reissued here.
-        tx.execute(
-            "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
-            params![MODULE_TRUST_DENIED, id],
-        )?;
-        write_event(
-            &tx,
-            agent.group,
-            MODULE_TRUST_ACTOR,
-            MODULE_TRUST_EVENT,
-            &id.to_string(),
-            Some(previous_attempt),
-        )?;
-        tx.commit()?;
-        return Ok(None);
-    }
-    if (action.requires_read_report() && !report_capable)
-        || (matches!(&action, Action::ModuleInstall { .. }) && !module_install_capable)
-        || (matches!(&action, Action::ScriptRun { .. }) && !script_capable)
-        || (matches!(
-            &action,
-            Action::ModuleReplace { .. }
-                | Action::ModuleRemove { .. }
-                | Action::ModuleStatus { .. }
-                | Action::ModuleInvoke { .. }
-        ) && !lifecycle_capable)
-    {
-        tx.commit()?;
-        return Ok(None);
-    }
-
-    let action = action
-        .for_device(agent.device)
-        .ok_or(TaskError::MissingSnapshotTarget)?;
-    let attempt = previous_attempt
-        .checked_add(1)
-        .ok_or(TaskError::AttemptOverflow)?;
-    let lease_until = now + lease_seconds(&action);
-    tx.execute(
-        "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
-        params![attempt, lease_until, id],
-    )?;
-    write_event(
-        &tx,
-        agent.group,
-        agent.audit_actor,
-        "task.leased",
-        &id.to_string(),
-        Some(attempt),
-    )?;
-    tx.commit()?;
-    Ok(Some(Assignment {
-        id,
-        attempt,
-        lease_until,
-        action,
-    }))
 }
 
-pub(super) fn report_task(
-    db: &mut Connection,
-    agent: TaskAgent<'_>,
-    id: i64,
-    input: Report,
-) -> Result<(), TaskError> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    agent.require_active(&tx)?;
-    let row = tx.query_row(
-        "SELECT t.status,t.attempt,t.detail,t.lease_until > unixepoch(),b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3",
-        params![id, agent.device, agent.group],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,row.get::<_,String>(4)?)),
-    ).optional()?.ok_or(TaskError::Missing)?;
-    let (status, attempt, detail, lease_live, payload) = row;
-    let outcome = input.outcome.as_str();
-    if attempt == input.attempt && status == outcome && detail.as_deref() == Some(&input.detail) {
-        return Ok(());
-    }
-    if status != "leased" || attempt != input.attempt || lease_live != Some(true) {
-        return Err(TaskError::LeaseConflict);
-    }
-    validate_module_report(&payload, &input)?;
-    tx.execute(
-        "UPDATE tasks SET status = ?1, detail = ?2, lease_until = NULL WHERE id = ?3",
-        params![outcome, input.detail, id],
-    )?;
-    tx.execute(
-        "UPDATE devices SET last_seen_at = unixepoch() WHERE id = ?1",
-        [agent.device],
-    )?;
-    let kind = if outcome == "applied" {
-        "task.applied"
-    } else {
-        "task.failed"
-    };
-    write_event(
-        &tx,
-        agent.group,
-        agent.audit_actor,
-        kind,
-        &id.to_string(),
-        Some(attempt),
-    )?;
-    tx.commit()?;
-    Ok(())
-}
+/// Idle polls may coalesce the persisted heartbeat; actual leases and
+/// accepted reports still record the exact database time.
+pub(super) const IDLE_HEARTBEAT_SECONDS: i64 = 10;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_capabilities_do_not_offer_service_manifest_to_an_old_agent() {
+        use crate::module_bundle::{InvokeInput, Release, ReleasePin, SignedRelease};
+        let release = SignedRelease {
+            release: Release {
+                id: "report".into(),
+                version: "1.0.0".into(),
+                protocol: 1,
+                schema: "read_report".into(),
+                platform: "linux-x86_64-static".into(),
+                publisher: "lab".into(),
+                author: "Lab".into(),
+                license: "Apache-2.0".into(),
+                permissions: vec!["inventory.read".into(), "service.read".into()],
+                size: 128,
+                sha256: "ab".repeat(32),
+            },
+            signature: "11".repeat(64),
+        };
+        let old = ClaimCapabilities {
+            secure_transport: true,
+            module_install: true,
+            script: true,
+            lifecycle: true,
+            read_report: true,
+            service_report: false,
+            ..ClaimCapabilities::default()
+        };
+        let new = ClaimCapabilities {
+            service_report: true,
+            ..old
+        };
+        for action in [
+            Action::ModuleInstall {
+                release: release.clone(),
+            },
+            Action::ModuleReplace {
+                release: release.clone(),
+                previous: ReleasePin {
+                    version: "0.9.0".into(),
+                    sha256: "cd".repeat(32),
+                },
+                restore: false,
+            },
+            Action::ModuleReplace {
+                release: release.clone(),
+                previous: ReleasePin {
+                    version: "0.9.0".into(),
+                    sha256: "cd".repeat(32),
+                },
+                restore: true,
+            },
+            Action::ModuleInvoke {
+                release: release.clone(),
+                input: InvokeInput::ReadReport {
+                    inventory: true,
+                    os_release: false,
+                    packages: vec![],
+                    services: vec![],
+                },
+            },
+        ] {
+            assert!(!old.permits(&action));
+            assert!(new.permits(&action));
+        }
+        let mut legacy = release;
+        legacy.release.permissions.retain(|p| p != "service.read");
+        let install = Action::ModuleInstall { release: legacy };
+        assert!(old.permits(&install));
+        let bounded_old = ClaimCapabilities {
+            artifact_retry_required: true,
+            ..old
+        };
+        assert!(!bounded_old.permits(&install));
+        assert!(bounded_old.permits(&Action::Inventory {}));
+        assert!(bounded_old.permits(&Action::ModuleStatus {
+            id: "report".into()
+        }));
+        let bounded_new = ClaimCapabilities {
+            artifact_retry: true,
+            ..bounded_old
+        };
+        assert!(bounded_new.permits(&install));
+        assert!(old.permits(&Action::ModuleStatus {
+            id: "report".into()
+        }));
+        assert!(ClaimCapabilities::default().permits(&Action::Inventory {}));
+    }
 
     #[test]
     fn scoped_identity_and_admin_reservation_are_distinct() {

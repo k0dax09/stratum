@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stratum-module-sdk"
+version = "0.1.0"
+description = "Standard-library codecs for Stratum's local module protocol"
+readme = "README.md"
+requires-python = ">=3.7"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[tool.setuptools]
+packages = ["stratum_module_sdk"]

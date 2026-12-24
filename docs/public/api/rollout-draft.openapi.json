@@ -1,0 +1,2223 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stratum experimental rollout and recovery API (draft)",
+    "version": "0.1.0-draft",
+    "description": "Current explicit schema v2–v6 rollout and recovery protocol, not a production snapshot or rollback provider. No operation clears the recovery fence. Use configured HTTPS; ordinary developer HTTP is restricted to loopback. Examples are illustrative, not actual snapshots or signatures."
+  },
+  "servers": [
+    {
+      "url": "https://stratum.example:8092",
+      "description": "Configured HTTPS server and pinned CA."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/rollouts": {
+      "get": {
+        "operationId": "listRollouts",
+        "description": "Schema v2+. Up to 50 plans ordered newest first, then ID ascending; both cursor fields must be supplied together.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Page of plans.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "before_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createRollout",
+        "description": "Schema v2+. Immutable exact-version plan with frozen group roster and snapshot receipts. Creates no tasks; exact ID/plan replay returns existing plan, different payload conflicts. Body limit 128 KiB.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Plan created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutView"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact plan replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}": {
+      "get": {
+        "operationId": "getRollout",
+        "description": "Schema v2+. Read immutable plan and current phase.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Plan view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          }
+        ]
+      }
+    },
+    "/v1/rollouts/{id}/stop": {
+      "post": {
+        "operationId": "stopRollout",
+        "description": "Schema v2+. Stop irreversibly; queued never-issued update tasks cancelled in v3+, outstanding read-only probes stopped in v4+. Issued update does not become physically cancelled. First reason retained.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Stopped plan or exact stop replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}/stages/{stage}": {
+      "get": {
+        "operationId": "getStageReceipt",
+        "description": "Schema v3+. Pilot/production require v4. Returns exact stored stage batch receipt, 404 when not yet submitted.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Stored stage receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          },
+          {
+            "$ref": "#/components/parameters/Stage"
+          }
+        ]
+      }
+    },
+    "/v1/rollouts/{id}/stages/{stage}/submit": {
+      "post": {
+        "operationId": "submitStage",
+        "description": "Schema v3 test, v4 pilot/production. Explicit approval must match stage and plan open. Exact roster, catalog and heartbeat (last 120s) required; predecessor confirmed exact version. Fresh predecessor read-only probes can return 202 with receipts; recheck until confirmed within their 120s window. Receipt is queue acceptance, not completion; does not perform rollback.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Stage batch dispatched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact prior stage receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Awaiting fresh checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingProbes"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          },
+          {
+            "$ref": "#/components/parameters/Stage"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}/recovery": {
+      "get": {
+        "operationId": "getRecoveryView",
+        "description": "Schema v3+, stopped plan only. Read task dispositions including never issued, live issued, uncertain fenced and reported result; does not verify physical recovery or authorize a new attempt.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Stopped-plan recovery view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          }
+        ]
+      }
+    },
+    "/v1/devices/{id}/recovery-key": {
+      "put": {
+        "operationId": "registerRecoveryProviderKey",
+        "description": "Schema v5–v6. Pin unique public key for active device; identical replay preserves timestamp. Key replacement/reuse or missing active agent conflicts. Neither verifies snapshot nor clears fence.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Key registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyView"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical key already pinned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DeviceId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}/recovery/challenges": {
+      "post": {
+        "operationId": "issueRecoveryChallenge",
+        "description": "Schema v5–v6. Require exact uncertain stopped task, active agent and pinned provider key. New 300-second nonce or exact still-live replay; expired challenge can be renewed. Never changes fence.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Challenge issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Current live challenge replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}/recovery/health-challenges": {
+      "post": {
+        "operationId": "issueRecoveryHealthChallenge",
+        "description": "Explicit v6 only. Admin revalidates prior exact proof, uncertain stopped task and unique active enrolment. Fresh 120-second nonce or current live replay, rejected after a verified health receipt.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "201": {
+            "description": "Health challenge issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthChallenge"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact still-live health challenge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthChallenge"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/recovery-health-proofs": {
+      "post": {
+        "operationId": "acceptRecoveryHealthProof",
+        "description": "Explicit v6 only. Actual HTTPS, exact active agent and enrolment pinned at issue, fresh nonce, prior signature and exact restored-root observation. Receipt is one-use and always fence_cleared=false. The stock agent submits a separately signed proof once, with an explicit grant and pinned CA.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "description": "Health proof accepted; fence retained.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealthProof"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/recovery-proofs": {
+      "post": {
+        "operationId": "acceptRecoveryProof",
+        "description": "Schema v5–v6. Only the active agent for the bound task; verify exact current challenge, provider signature, time and semantic restoration observation. Successful receipt always fence_cleared=false, proof replay conflicts. Actual HTTPS is mandatory before authorization or body parsing; stock agent uses a pinned CA.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "description": "Recovery proof accepted without fence clearance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Proof"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rollouts/{id}/recovery/proofs/{task_id}": {
+      "get": {
+        "operationId": "inspectRecoveryProof",
+        "description": "Schema v5–v6. Read previously accepted proof after reverification using stored acceptance time, provider key and current exact uncertain task. Does not expose signature or permit new work.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "Verified recovery receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifiedProofView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RolloutId"
+          },
+          {
+            "$ref": "#/components/parameters/TaskId"
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "64 hex characters",
+        "description": "Send exactly one Authorization field; repetition returns 401."
+      }
+    },
+    "parameters": {
+      "RolloutId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "Stage": {
+        "name": "stage",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/StageName"
+        }
+      },
+      "DeviceId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "TaskId": {
+        "name": "task_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid bearer credential.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "const": "Bearer"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Wrong role or device binding.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "Invalid identifier, approval, payload or proof.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          },
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Required plan, stage, task, challenge or proof not found.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflicting plan, stage, roster, receipt, challenge or recovery state.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Required explicit schema migration not configured.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "Internal storage or verification error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InvalidJson": {
+        "description": "Invalid JSON schema.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "Request body exceeds route size limit.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "Request must be application/json.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Identifier": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      },
+      "ExactPackageName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,126}[A-Za-z0-9])?$"
+      },
+      "ExactPackageVersion": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._+:~-]{0,127}$"
+      },
+      "SnapshotId": {
+        "type": "string",
+        "pattern": "^[0-9A-Fa-f]{32}$"
+      },
+      "SnapshotTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/SnapshotId"
+          }
+        },
+        "required": [
+          "device_id",
+          "snapshot_id"
+        ]
+      },
+      "Batch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "task_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "batch_id",
+          "task_ids"
+        ],
+        "examples": [
+          {
+            "batch_id": 42,
+            "task_ids": [
+              51
+            ]
+          }
+        ]
+      },
+      "Signature": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{128}$",
+        "description": "Ed25519 signature hex, checked cryptographically by the server."
+      },
+      "StageName": {
+        "type": "string",
+        "enum": [
+          "test",
+          "pilot",
+          "production"
+        ]
+      },
+      "Phase": {
+        "type": "string",
+        "enum": [
+          "open",
+          "stopped"
+        ]
+      },
+      "Stage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotTarget"
+            },
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "group",
+          "targets"
+        ]
+      },
+      "RolloutPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "test": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "pilot": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "production": {
+            "$ref": "#/components/schemas/Stage"
+          }
+        },
+        "required": [
+          "name",
+          "from_version",
+          "version",
+          "test",
+          "pilot",
+          "production"
+        ],
+        "description": "Canonical immutable plan. Groups, devices and snapshot IDs are distinct across all stages; exact source/target versions differ. Server checks roster and catalog at creation and again before assigning. Snapshot IDs are receipts, not evidence that a real snapshot exists.",
+        "examples": [
+          {
+            "name": "fixture",
+            "from_version": "1.0-alt1",
+            "version": "2.0-alt1",
+            "test": {
+              "group": "test",
+              "targets": [
+                {
+                  "device_id": "pc-test",
+                  "snapshot_id": "11111111111111111111111111111111"
+                }
+              ]
+            },
+            "pilot": {
+              "group": "pilot",
+              "targets": [
+                {
+                  "device_id": "pc-pilot",
+                  "snapshot_id": "22222222222222222222222222222222"
+                }
+              ]
+            },
+            "production": {
+              "group": "production",
+              "targets": [
+                {
+                  "device_id": "pc-production",
+                  "snapshot_id": "33333333333333333333333333333333"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "CreateInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/RolloutPlan"
+          }
+        },
+        "required": [
+          "id",
+          "plan"
+        ],
+        "examples": [
+          {
+            "id": "r1",
+            "plan": {
+              "name": "fixture",
+              "from_version": "1.0-alt1",
+              "version": "2.0-alt1",
+              "test": {
+                "group": "test",
+                "targets": [
+                  {
+                    "device_id": "pc-test",
+                    "snapshot_id": "11111111111111111111111111111111"
+                  }
+                ]
+              },
+              "pilot": {
+                "group": "pilot",
+                "targets": [
+                  {
+                    "device_id": "pc-pilot",
+                    "snapshot_id": "22222222222222222222222222222222"
+                  }
+                ]
+              },
+              "production": {
+                "group": "production",
+                "targets": [
+                  {
+                    "device_id": "pc-production",
+                    "snapshot_id": "33333333333333333333333333333333"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "StopInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Trimmed, at most 256 UTF-8 bytes, no control characters."
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "examples": [
+          {
+            "reason": "operator stopped pilot"
+          }
+        ]
+      },
+      "RolloutView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/RolloutPlan"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "plan",
+          "phase",
+          "reason",
+          "created_at",
+          "stopped_at"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "phase": {
+                  "const": "open"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "reason": {
+                  "type": "null"
+                },
+                "stopped_at": {
+                  "type": "null"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "stopped_at": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        ],
+        "examples": [
+          {
+            "id": "r1",
+            "plan": {
+              "name": "fixture",
+              "from_version": "1.0-alt1",
+              "version": "2.0-alt1",
+              "test": {
+                "group": "test",
+                "targets": [
+                  {
+                    "device_id": "pc-test",
+                    "snapshot_id": "11111111111111111111111111111111"
+                  }
+                ]
+              },
+              "pilot": {
+                "group": "pilot",
+                "targets": [
+                  {
+                    "device_id": "pc-pilot",
+                    "snapshot_id": "22222222222222222222222222222222"
+                  }
+                ]
+              },
+              "production": {
+                "group": "production",
+                "targets": [
+                  {
+                    "device_id": "pc-production",
+                    "snapshot_id": "33333333333333333333333333333333"
+                  }
+                ]
+              }
+            },
+            "phase": "open",
+            "reason": null,
+            "created_at": 1000,
+            "stopped_at": null
+          }
+        ]
+      },
+      "RolloutCursor": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "before_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "before_id": {
+            "$ref": "#/components/schemas/Identifier"
+          }
+        },
+        "required": [
+          "before_at",
+          "before_id"
+        ]
+      },
+      "RolloutSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "target_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "package",
+          "from_version",
+          "target_version",
+          "phase",
+          "reason",
+          "created_at",
+          "stopped_at"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "phase": {
+                  "const": "open"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "reason": {
+                  "type": "null"
+                },
+                "stopped_at": {
+                  "type": "null"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "stopped_at": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        ],
+        "examples": [
+          {
+            "id": "r1",
+            "package": "fixture",
+            "from_version": "1.0-alt1",
+            "target_version": "2.0-alt1",
+            "phase": "stopped",
+            "reason": "test stopped",
+            "created_at": 1000,
+            "stopped_at": 1100
+          }
+        ]
+      },
+      "RolloutPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RolloutSummary"
+            },
+            "minItems": 0,
+            "maxItems": 50
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RolloutCursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next"
+        ],
+        "examples": [
+          {
+            "items": [],
+            "next": null
+          }
+        ]
+      },
+      "ApproveInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "$ref": "#/components/schemas/StageName"
+          }
+        },
+        "required": [
+          "approve"
+        ],
+        "description": "Must equal the path stage.",
+        "examples": [
+          {
+            "approve": "test"
+          }
+        ]
+      },
+      "ProbeReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "prior_stage": {
+            "type": "string",
+            "enum": [
+              "test",
+              "pilot"
+            ]
+          },
+          "batch_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "task_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "prior_stage",
+          "batch_id",
+          "task_ids",
+          "created_at"
+        ]
+      },
+      "PendingProbes": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "type": "string",
+            "const": "awaiting_fresh_checks"
+          },
+          "probes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProbeReceipt"
+            },
+            "minItems": 1,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "state",
+          "probes"
+        ],
+        "examples": [
+          {
+            "state": "awaiting_fresh_checks",
+            "probes": [
+              {
+                "prior_stage": "test",
+                "batch_id": 21,
+                "task_ids": [
+                  31
+                ],
+                "created_at": 1000
+              }
+            ]
+          }
+        ]
+      },
+      "RecoveryTask": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/StageName"
+          },
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/SnapshotId"
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "leased",
+              "applied",
+              "failed"
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lease_until": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "not_issued",
+              "issued_live",
+              "uncertain_fenced",
+              "reported_applied",
+              "reported_failed"
+            ]
+          }
+        },
+        "required": [
+          "stage",
+          "group",
+          "task_id",
+          "device",
+          "snapshot_id",
+          "package",
+          "from_version",
+          "version",
+          "status",
+          "attempt",
+          "lease_until",
+          "disposition"
+        ],
+        "description": "Stopped rollout task classification. An uncertain fence is not cleared by a successful recovery proof.",
+        "examples": [
+          {
+            "stage": "pilot",
+            "group": "pilot",
+            "task_id": 42,
+            "device": "pc-pilot",
+            "snapshot_id": "22222222222222222222222222222222",
+            "package": "fixture",
+            "from_version": "1.0-alt1",
+            "version": "2.0-alt1",
+            "status": "leased",
+            "attempt": 1,
+            "lease_until": 1000,
+            "disposition": "uncertain_fenced"
+          }
+        ]
+      },
+      "RecoveryView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "phase": {
+            "const": "stopped"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryTask"
+            },
+            "minItems": 0,
+            "maxItems": 600
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "tasks"
+        ]
+      },
+      "RecoveryHex16": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "not": {
+          "const": "00000000000000000000000000000000"
+        }
+      },
+      "RecoveryHex32": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "not": {
+          "const": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "KeyInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "public_key": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          }
+        },
+        "required": [
+          "public_key"
+        ],
+        "description": "Nonzero lowercase Ed25519 public key, not a private key."
+      },
+      "KeyView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "public_key": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          },
+          "registered_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "device",
+          "public_key",
+          "registered_at"
+        ]
+      },
+      "ChallengeInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "examples": [
+          {
+            "task_id": 42
+          }
+        ]
+      },
+      "Challenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rollout_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "target_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "nonce": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "rollout_id",
+          "task_id",
+          "attempt",
+          "device",
+          "package",
+          "from_version",
+          "target_version",
+          "snapshot_id",
+          "nonce",
+          "issued_at",
+          "expires_at"
+        ],
+        "description": "Bound to the exact uncertain stopped task and provider. New challenge valid 300 seconds; exact live reissue reuses nonce. Server verifies time, attempt, identity, task and snapshot binding.",
+        "examples": [
+          {
+            "rollout_id": "r1",
+            "task_id": 42,
+            "attempt": 1,
+            "device": "pc-pilot",
+            "package": "fixture",
+            "from_version": "1.0-alt1",
+            "target_version": "2.0-alt1",
+            "snapshot_id": "22222222222222222222222222222222",
+            "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "issued_at": 1000,
+            "expires_at": 1300
+          }
+        ]
+      },
+      "HealthChallenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "recovery_nonce": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          },
+          "nonce": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          },
+          "rollout_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "restored_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "recovery_nonce",
+          "nonce",
+          "rollout_id",
+          "device",
+          "task_id",
+          "attempt",
+          "restored_uuid",
+          "issued_at",
+          "expires_at"
+        ],
+        "description": "Explicit v6 health challenge bound to a prior verified recovery proof and current enrolled identity. At most 120 seconds; no authorization to release a fence."
+      },
+      "HealthProof": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/HealthChallenge"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/Observation"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/Signature"
+          }
+        },
+        "required": [
+          "challenge",
+          "observation",
+          "signature"
+        ],
+        "description": "Ed25519 over STRATUM-RECOVERY-HEALTH-V1, NUL, then canonical JSON array [challenge, observation]. Same prior observation except a valid boot ID."
+      },
+      "Observation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "btrfs-v1"
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "rpm_verified": {
+            "type": "boolean",
+            "const": true
+          },
+          "fsid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "source_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "snapshot_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "snapshot_generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "snapshot_change_transaction": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "snapshot_creation_transaction": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "snapshot_readonly": {
+            "type": "boolean",
+            "const": true
+          },
+          "restored_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "restored_parent_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "boot_id": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          }
+        },
+        "required": [
+          "provider",
+          "package",
+          "version",
+          "rpm_verified",
+          "fsid",
+          "source_uuid",
+          "snapshot_uuid",
+          "snapshot_generation",
+          "snapshot_change_transaction",
+          "snapshot_creation_transaction",
+          "snapshot_readonly",
+          "restored_uuid",
+          "restored_parent_uuid",
+          "boot_id"
+        ],
+        "description": "Provider observation must describe expected source version, exact readonly snapshot, a distinct restored root and its parent. Generation/transaction relationships and semantic equality are checked by the verifier.",
+        "examples": [
+          {
+            "provider": "btrfs-v1",
+            "package": "fixture",
+            "version": "1.0-alt1",
+            "rpm_verified": true,
+            "fsid": "99999999999999999999999999999999",
+            "source_uuid": "11111111111111111111111111111111",
+            "snapshot_uuid": "22222222222222222222222222222222",
+            "snapshot_generation": 18,
+            "snapshot_change_transaction": 13,
+            "snapshot_creation_transaction": 13,
+            "snapshot_readonly": true,
+            "restored_uuid": "33333333333333333333333333333333",
+            "restored_parent_uuid": "22222222222222222222222222222222",
+            "boot_id": "55555555555555555555555555555555"
+          }
+        ]
+      },
+      "Proof": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/Challenge"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/Observation"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/Signature"
+          }
+        },
+        "required": [
+          "challenge",
+          "observation",
+          "signature"
+        ],
+        "description": "Ed25519 signature over STRATUM-RECOVERY-PROOF-V1 followed by NUL and canonical JSON array [challenge, observation]. Use the provider codec; JSON object order in this schema is not signing order.",
+        "examples": [
+          {
+            "challenge": {
+              "rollout_id": "r1",
+              "task_id": 42,
+              "attempt": 1,
+              "device": "pc-pilot",
+              "package": "fixture",
+              "from_version": "1.0-alt1",
+              "target_version": "2.0-alt1",
+              "snapshot_id": "22222222222222222222222222222222",
+              "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "issued_at": 1000,
+              "expires_at": 1300
+            },
+            "observation": {
+              "provider": "btrfs-v1",
+              "package": "fixture",
+              "version": "1.0-alt1",
+              "rpm_verified": true,
+              "fsid": "99999999999999999999999999999999",
+              "source_uuid": "11111111111111111111111111111111",
+              "snapshot_uuid": "22222222222222222222222222222222",
+              "snapshot_generation": 18,
+              "snapshot_change_transaction": 13,
+              "snapshot_creation_transaction": 13,
+              "snapshot_readonly": true,
+              "restored_uuid": "33333333333333333333333333333333",
+              "restored_parent_uuid": "22222222222222222222222222222222",
+              "boot_id": "55555555555555555555555555555555"
+            },
+            "signature": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+          }
+        ]
+      },
+      "ProofReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "nonce": {
+            "$ref": "#/components/schemas/RecoveryHex32"
+          },
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "accepted_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fence_cleared": {
+            "type": "boolean",
+            "const": false
+          }
+        },
+        "required": [
+          "nonce",
+          "task_id",
+          "attempt",
+          "accepted_at",
+          "fence_cleared"
+        ],
+        "examples": [
+          {
+            "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "task_id": 42,
+            "attempt": 1,
+            "accepted_at": 1100,
+            "fence_cleared": false
+          }
+        ]
+      },
+      "VerifiedProofView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/ProofReceipt"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExactPackageName"
+          },
+          "snapshot_id": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "restored_version": {
+            "$ref": "#/components/schemas/ExactPackageVersion"
+          },
+          "restored_uuid": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "boot_id": {
+            "$ref": "#/components/schemas/RecoveryHex16"
+          },
+          "disposition": {
+            "type": "string",
+            "const": "uncertain_fenced"
+          }
+        },
+        "required": [
+          "receipt",
+          "device",
+          "package",
+          "snapshot_id",
+          "restored_version",
+          "restored_uuid",
+          "boot_id",
+          "disposition"
+        ],
+        "description": "Reverified stored proof; does not return the signature or clear the fence.",
+        "examples": [
+          {
+            "receipt": {
+              "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "task_id": 42,
+              "attempt": 1,
+              "accepted_at": 1100,
+              "fence_cleared": false
+            },
+            "device": "pc-pilot",
+            "package": "fixture",
+            "snapshot_id": "22222222222222222222222222222222",
+            "restored_version": "1.0-alt1",
+            "restored_uuid": "33333333333333333333333333333333",
+            "boot_id": "55555555555555555555555555555555",
+            "disposition": "uncertain_fenced"
+          }
+        ]
+      }
+    }
+  }
+}

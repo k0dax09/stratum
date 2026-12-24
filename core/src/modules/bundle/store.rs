@@ -1,4 +1,4 @@
-//! Root-owned managed artifact storage, locks, atomic replacement and tombstones.
+//! Agent-owned private artifact storage, locks, atomic replacement and tombstones.
 use super::metadata::{
     valid_id, verify_bundle, verify_release, Release, SignedRelease, MAX_ARTIFACT,
 };
@@ -42,20 +42,31 @@ pub(crate) fn private_root(root: &std::path::Path) -> Result<u32, &'static str> 
     Ok(uid)
 }
 
+fn private_regular_file(meta: &std::fs::Metadata, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.uid() == uid && meta.nlink() == 1 && meta.mode() & 0o077 == 0
+}
+
 fn read_private(path: &std::path::Path, limit: usize, uid: u32) -> Result<Vec<u8>, &'static str> {
     use std::{
         io::Read,
-        os::unix::fs::{MetadataExt, PermissionsExt},
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
     };
     let first = std::fs::symlink_metadata(path).map_err(|_| "missing installed module file")?;
-    if !first.is_file() || first.uid() != uid || first.permissions().mode() & 0o077 != 0 {
+    if !private_regular_file(&first, uid) {
         return Err("unsafe installed module file");
     }
-    let file = std::fs::File::open(path).map_err(|_| "cannot read installed module file")?;
+    // Open without following a final symlink or waiting on a substituted FIFO.
+    // The agent's private directory remains the trust boundary.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| "cannot read installed module file")?;
     let opened = file
         .metadata()
         .map_err(|_| "cannot inspect installed module file")?;
-    if !opened.is_file()
+    if !private_regular_file(&opened, uid)
         || opened.dev() != first.dev()
         || opened.ino() != first.ino()
         || opened.len() > limit as u64
@@ -98,23 +109,33 @@ fn module_lock(
     uid: u32,
     exclusive: bool,
 ) -> Result<std::fs::File, &'static str> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let lock_path = root.join(".install.lock");
-    // The 0700 agent-owned directory excludes other users. Refuse a preexisting
-    // symlink and only ever open one regular lock, avoiding partial replacement.
-    if std::fs::symlink_metadata(&lock_path)
-        .is_ok_and(|m| !m.is_file() || m.uid() != uid || m.permissions().mode() & 0o077 != 0)
-    {
-        return Err("unsafe module install lock");
-    }
+    // The 0700 agent-owned directory excludes other users. The installed
+    // lock is a single private inode, not a link to an unrelated file.
+    let previous = match std::fs::symlink_metadata(&lock_path) {
+        Ok(meta) if private_regular_file(&meta, uid) => Some(meta),
+        Ok(_) => return Err("unsafe module install lock"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err("cannot inspect module install lock"),
+    };
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&lock_path)
         .map_err(|_| "cannot open module install lock")?;
+    let opened = lock
+        .metadata()
+        .map_err(|_| "cannot inspect module install lock")?;
+    if !private_regular_file(&opened, uid)
+        || previous.is_some_and(|meta| meta.dev() != opened.dev() || meta.ino() != opened.ino())
+    {
+        return Err("unsafe module install lock");
+    }
     if exclusive {
         lock.try_lock().map_err(|_| "module installation busy")?;
     } else {

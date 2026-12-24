@@ -2,11 +2,11 @@ name: Core CI
 
 on:
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', '.github/workflows/core.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', 'tools/measure-agent/**', 'tools/verify-local.sh', 'tools/sqlite-restore-stage.py', 'tools/first-run-check.py', 'tools/test_first_run_check.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/trust_review.py', 'tools/test_trust_review.py', 'tools/dependency_inventory.py', 'tools/test_dependency_inventory.py', 'tools/openapi_common.py', 'tools/doc-requirements.txt', 'docs/public/api/**', '.github/workflows/core.yml']
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', '.github/workflows/core.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', 'tools/measure-agent/**', 'tools/verify-local.sh', 'tools/sqlite-restore-stage.py', 'tools/first-run-check.py', 'tools/test_first_run_check.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/trust_review.py', 'tools/test_trust_review.py', 'tools/dependency_inventory.py', 'tools/test_dependency_inventory.py', 'tools/openapi_common.py', 'tools/doc-requirements.txt', 'docs/public/api/**', '.github/workflows/core.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,12 @@ jobs:
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
+      - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
+      - name: Verify isolated service-control experiment
+        run: |
+          cargo +stable fmt --manifest-path core/tests/service-helper-experiment/Cargo.toml --check
+          cargo +stable test --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml
+          cargo +stable clippy --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml --all-targets -- -D warnings
       - name: Test offline recovery health verification
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
       - name: Verify signed module bundle
@@ -39,13 +45,71 @@ jobs:
       - name: Verify SDK wire contracts, signed author manifests and automation sources
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y lua5.4 jq
+          sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
           cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
+          cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
+          python tests/integration/module-package-inspect.py
           (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
-          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk)
+          python -m pip install -r sdk/python/build-requirements.txt
+          bash tests/sdk/python-wheel.sh "$PWD/sdk"
+          bash tests/sdk/rust-crate.sh "$PWD"
+          bash tests/sdk/go-source.sh "$PWD/sdk"
+          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry)
+          STRATUM_CORE_BIN="$GITHUB_WORKSPACE/core/target/debug/stratum-core" cargo +stable test --locked --manifest-path core/Cargo.toml registry_builder_static_tree_is_accepted_over_https -- --ignored --nocapture
+      - name: Verify API drafts and disposable local HTTPS contracts
+        run: |
+          python -m pip install -r tools/doc-requirements.txt
+          python tools/generate-module-api.py --check
+          python tools/check-module-api.py --require-jsonschema
+          python tools/generate-admin-api.py --check
+          python tools/check-admin-api.py --require-jsonschema
+          python tools/generate-rollout-api.py --check
+          python tools/check-rollout-api.py --require-jsonschema
+          python tools/generate-service-api.py --check
+          python tools/check-api-coverage.py
+          python -m unittest discover -s tools -p test_api_diff.py -v
+          python -m unittest discover -s tools -p test_dependency_inventory.py -v
+          python tools/api_diff.py docs/public/api docs/public/api --strict
+          cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core --features postgres-storage
+          python tests/integration/tls-identity.py
+          python tests/integration/assignment-size.py
+          python tests/integration/agent-db-boundary.py
+          python tests/integration/agent-credential-concurrency.py
+          python tests/integration/sqlite-snapshot-check.py
+          python tests/integration/module-observations.py
+          python tests/integration/module-update-candidates.py
+          python tests/integration/module-transition-plan.py
+          python tests/integration/agent-reconnect.py
+          python tests/integration/sqlite-restore-stage.py
+          python tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal
+          python tests/integration/admin-api.py
+          python tests/integration/rollout-api.py
+          python tests/integration/service-operations-api.py
+          python tests/integration/reconciliation-fences.py
+          python tests/integration/support-export.py
+          python -m unittest discover -s tests/alt-p11/support -p 'test_candidate*.py' -v
+          python tests/integration/service-lease-api.py
+          python tests/integration/artifact-retry.py
+          python tests/integration/artifact-capacity.py
+      - name: Verify offline module trust review against Rust planner output
+        shell: bash
+        run: |
+          set -euo pipefail
+          STRATUM_TEST_TRUST_REVIEW=1 cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core agent_preflight_checks_installed_and_removed_exact_releases_under_candidate_policy -- --nocapture | tee "$RUNNER_TEMP/trust-review-rust.log"
+          STRATUM_TEST_TRUST_REVIEW_LOG="$RUNNER_TEMP/trust-review-rust.log" python tools/test_trust_review.py
+      - name: Verify rollout client and resource measurement tools
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s core -p test_rollout.py -v
+          (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_measure_agent test_release_summary test_fleet_diagnostic test_fleet_comparison)
+          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet-local.py --help >/dev/null
+          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet_compare.py --help >/dev/null
       - name: Verify test layout and CLI request contracts
         run: |
+          python tools/test_first_run_check.py
+          bash -n tools/verify-local.sh
+          tools/verify-local.sh --help >/dev/null
+          if tools/verify-local.sh --invalid-option >/dev/null 2>&1; then exit 1; fi
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
       - run: bash deploy/build.sh
@@ -63,8 +127,11 @@ jobs:
             sha256sum -c "$archive.tar.gz.sha256"
             tar -xzf "$archive.tar.gz" -C "$work"
           )
+          cmp tools/first-run-check.py "$work/$archive/first-run-check.py"
           cmp sdk/LICENSE "$work/$archive/LICENSE-SDK-APACHE-2.0"
           cmp docs/LICENSE "$work/$archive/LICENSE-DOCS-CC-BY-SA-4.0"
+          python tools/dependency_inventory.py --verify "$work/$archive/THIRD-PARTY"
+          jq -er .cargo_lock_sha256 "$work/$archive/THIRD-PARTY/DEPENDENCIES.json" | grep -Fx "$(sha256sum Cargo.lock | cut -d ' ' -f1)"
           grep -Fx 'STRATUM_CORE_BACKEND=postgres' "$work/$archive/server.env.example"
           grep -Fx 'STRATUM_CORE_BACKEND=sqlite' "$work/$archive/server.sqlite.env.example"
           export DESTDIR="$work/root"
@@ -78,6 +145,8 @@ jobs:
           test -f "$DESTDIR/etc/systemd/system/stratum-server.service"
           test -f "$DESTDIR/etc/systemd/system/stratum-agent.service"
           test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
+          bash tests/deploy/staging-safety.sh "$work/$archive/install.sh"
+          bash tests/deploy/reproducible-archive.sh "$PWD/deploy/build.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: stratum-linux-x86_64

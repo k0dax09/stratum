@@ -142,3 +142,25 @@ loopback; no RPM packages are installed. The normal runtime still uses SQLite.
 
 For the ordinary core binary (not this fixture's HTTPS server), the
 `--core-parity` run is documented in `deploy/postgres/README.md`.
+
+### Experimental v6 health transport
+
+In the existing isolated ALT p11 PostgreSQL 18 guest, place the native
+PostgreSQL-feature binary at `/opt/stratum-core`, stock CLI at
+`/opt/stratumctl`, this runner at `/opt/run-alt.sh`, and the repository
+migration SQL, API JSON drafts and `tests/integration/{rollout-api.py,api_fixture.py}`
+under `/src`. Run as the fixture's non-root user:
+
+```sh
+bash /opt/run-alt.sh /opt/stratum-core --rollout-health
+```
+
+The fixture starts a new private SCRAM PostgreSQL 18 socket database,
+applies the stopped-server migrations v1–v6 and runs the actual HTTPS
+server, stock CLI and stock health proof transport on synthetic data.
+The minimal ALT Python environment does not need sqlite3 or jsonschema:
+the explicit native mode uses synthetic agent tokens, checks transport,
+expiry, revocation, replay and retained fence, and leaves agent DB absent.
+The ordinary host fixture validates all JSON Schemas and additionally
+tests the saved local agent credential, stock reissue and DB byte invariance.
+No real provider private key, RPM update or root restore is involved.

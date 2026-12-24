@@ -11,8 +11,15 @@ on:
       - 'deploy/**'
       - 'tests/**'
       - 'core/src/contract.rs'
+      - 'core/src/api/**'
+      - 'core/src/modules/**'
+      - 'core/src/scripts/**'
+      - 'core/src/runtime/publisher_policy_document.rs'
       - 'tools/check-docs.py'
       - 'tools/test_check_docs.py'
+      - 'tools/check-module-api.py'
+      - 'tools/generate-module-api.py'
+      - 'tools/doc-requirements.txt'
       - '.github/workflows/docs-check.yml'
   workflow_dispatch:
 
@@ -29,7 +36,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: docs/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install --disable-pip-version-check -r tools/doc-requirements.txt
       - run: python3 tools/check-docs.py
+      - run: python3 tools/generate-module-api.py --check
+      - run: python3 tools/check-module-api.py --require-jsonschema
       - run: python3 -B tools/test_check_docs.py
       - run: npm ci --prefix docs
       - run: ./docs/node_modules/.bin/vitepress build docs

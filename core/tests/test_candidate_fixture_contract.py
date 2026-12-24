@@ -1,0 +1,1 @@
+../../tests/alt-p11/support/test_candidate_fixture_contract.py

@@ -42,19 +42,28 @@ export default defineConfig({
       { text: 'Начало работы', items: [
         { text: 'Обзор', link: '/' },
         { text: 'Текущее состояние', link: '/guide/status' },
+        { text: 'Приёмка alpha-показа', link: '/guide/alpha-demo' },
+        { text: 'Нативная приёмка кандидата', link: '/guide/alpha-candidate' },
+        { text: 'Репетиция восстановления SQLite', link: '/guide/sqlite-restore-stage' },
         { text: 'Сборка и проверка', link: '/guide/core' },
+        { text: 'Разработка и проверки', link: '/guide/development' },
+        { text: 'Первый запуск', link: '/guide/first-run' },
         { text: 'Установка и агенты', link: '/guide/installation' },
         { text: 'Командная строка', link: '/guide/cli' },
+        { text: 'Сводка для диагностики', link: '/guide/support-export' },
       ] },
       { text: 'Архитектура', items: [
         { text: 'Структура репозитория', link: '/architecture/repository' },
         { text: 'Ядро и агенты', link: '/architecture/core' },
         { text: 'Модули и изоляция', link: '/architecture/modules' },
         { text: 'Границы доверия пилота', link: '/architecture/pilot-trust' },
+        { text: 'Эксперимент управления службами', link: '/architecture/service-control' },
+        { text: 'Подписанная аренда службы', link: '/architecture/service-lease' },
       ] },
       { text: 'Расширения и API', items: [
         { text: 'Модули и каталог', link: '/modules/catalog' },
         { text: 'HTTP API (черновик)', link: '/api/' },
+        { text: 'Версии и совместимость API', link: '/api/versioning' },
       ] },
       { text: 'Проект и планы', items: [
         { text: 'Описание проекта', link: '/project' },

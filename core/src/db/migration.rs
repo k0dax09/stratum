@@ -1,31 +1,14 @@
 //! Offline staged SQLite snapshot to PostgreSQL v1. No runtime fallback.
-use rusqlite::{types::ValueRef, Connection, OpenFlags};
+use super::sqlite_snapshot;
+use rusqlite::{types::ValueRef, Connection};
 use serde_json::{Map, Value};
-use std::{fmt, os::unix::fs::MetadataExt, path::Path};
+use std::{fmt, path::Path};
 
-pub(crate) const TABLES: [(&str, &str); 10] = [
-    ("groups", "id"),
-    ("group_packages", "group_id,name"),
-    ("devices", "id,group_id,last_seen_at"),
-    ("batches", "id,actor,request_key,group_id,action"),
-    (
-        "tasks",
-        "id,batch_id,device_id,status,attempt,lease_until,detail",
-    ),
-    ("events", "id,group_id,actor,event,object,attempt,at"),
-    ("identities", "digest,id,role,group_id"),
-    (
-        "invitations",
-        "digest,device_id,group_id,expires_at,redeemed_digest",
-    ),
-    ("revoked_agent_keys", "digest"),
-    ("key_reissue_invitations", "digest,superseded"),
-];
+pub(crate) use crate::db::BASE_FIELDS as TABLES;
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const PAYLOAD_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const GATES: &str =
     "SELECT pg_advisory_xact_lock(821243,2); SELECT pg_advisory_xact_lock(821243,1);";
@@ -49,61 +32,27 @@ impl From<std::io::Error> for PlanError {
         Self("could not open the private SQLite snapshot")
     }
 }
+impl From<sqlite_snapshot::SnapshotError> for PlanError {
+    fn from(error: sqlite_snapshot::SnapshotError) -> Self {
+        Self(error.message())
+    }
+}
 
 pub(crate) struct Plan {
     pub(crate) data: Map<String, Value>,
     restart: Vec<(&'static str, i64)>,
 }
 
-fn has_sidecar(path: &Path) -> bool {
-    ["-wal", "-shm", "-journal"].iter().any(|suffix| {
-        let mut side = path.as_os_str().to_owned();
-        side.push(suffix);
-        // Reject even inaccessible or dangling sidecars.
-        !matches!(std::fs::symlink_metadata(side),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-    })
-}
-
 impl Plan {
     pub(crate) fn read(path: &Path) -> Result<Self, PlanError> {
-        let meta = std::fs::symlink_metadata(path)?;
-        if !path.is_absolute()
-            || path.canonicalize()? != path
-            || !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o377 != 0
-            || meta.len() > FILE_LIMIT
-            || has_sidecar(path)
-        {
-            return Err(PlanError("use a detached, read-only private SQLite backup (0400), without WAL/SHM/journal files, at most 64 MiB"));
-        }
-        let mut uri =
-            reqwest::Url::from_file_path(path).map_err(|_| PlanError("invalid snapshot path"))?;
-        uri.query_pairs_mut()
-            .append_pair("mode", "ro")
-            .append_pair("immutable", "1");
-        let mut db = Connection::open_with_flags(
-            uri.as_str(),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+        let (mut db, identity) = sqlite_snapshot::open_private(path)?;
         let tx = db.transaction()?;
         validate_schema(&tx)?;
-        let integrity: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-        if integrity != "ok" || tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
-            return Err(PlanError("SQLite integrity or foreign-key check failed"));
+        sqlite_snapshot::validate_integrity(&tx)?;
+        if sqlite_snapshot::outstanding_leases(&tx)? > 0 {
+            return Err(PlanError("live leases not supported"));
         }
-        for (sql,message) in [
-            ("SELECT EXISTS(SELECT 1 FROM tasks WHERE status='leased' OR lease_until IS NOT NULL)","live leases not supported"),
-            ("SELECT EXISTS(SELECT 1 FROM tasks t JOIN devices d ON d.id=t.device_id JOIN batches b ON b.id=t.batch_id WHERE d.group_id<>b.group_id OR t.attempt<0)","inconsistent task binding or attempt"),
-            ("SELECT EXISTS(SELECT 1 FROM identities i WHERE length(i.digest)<>32 OR (i.role='agent' AND NOT EXISTS(SELECT 1 FROM devices d WHERE d.id=i.id AND d.group_id=i.group_id)))","inconsistent identity binding or digest"),
-            ("SELECT EXISTS(SELECT 1 FROM invitations v WHERE length(v.digest)<>32 OR EXISTS(SELECT 1 FROM identities i WHERE i.digest=v.digest) OR (v.redeemed_digest IS NOT NULL AND NOT EXISTS(SELECT 1 FROM identities i WHERE i.digest=v.redeemed_digest AND i.id=v.device_id AND i.group_id=v.group_id AND i.role='agent')))","inconsistent invitation binding or reservation"),
-            ("SELECT EXISTS(SELECT 1 FROM key_reissue_invitations r JOIN invitations v USING(digest) WHERE NOT EXISTS(SELECT 1 FROM devices d WHERE d.id=v.device_id AND d.group_id=v.group_id))","inconsistent replacement invitation binding"),
-            ("SELECT EXISTS(SELECT 1 FROM revoked_agent_keys r JOIN identities i ON i.digest=r.digest WHERE i.role<>'agent')","revocation does not reference an agent"),
-            ("SELECT EXISTS(SELECT 1 FROM identities i WHERE i.role='agent' AND NOT EXISTS(SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest) GROUP BY i.id HAVING count(*)>1)","multiple active keys for a device"),
-        ] {
-            if tx.query_row(sql,[],|r|r.get::<_,bool>(0))? {return Err(PlanError(message));}
-        }
+        sqlite_snapshot::validate_base_bindings(&tx)?;
         let high: i64 = tx.query_row(
             "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)",
             [],
@@ -173,23 +122,7 @@ impl Plan {
             }
         }
         tx.commit()?;
-        let after = std::fs::symlink_metadata(path)?;
-        if (
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-        ) != (
-            after.dev(),
-            after.ino(),
-            after.len(),
-            after.mtime(),
-            after.mtime_nsec(),
-        ) || has_sidecar(path)
-        {
-            return Err(PlanError("SQLite snapshot changed during read"));
-        }
+        sqlite_snapshot::ensure_unchanged(path, &identity)?;
         let plan = Self { data, restart };
         plan.payload()?;
         Ok(plan)
@@ -251,7 +184,17 @@ fn validate_schema(db: &Connection) -> Result<(), PlanError> {
         let items = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         items.collect()
     }
-    let source = structure(db)?;
+    // Legacy and optimized snapshots have the same logical schema. Never
+    // ignore an unknown object simply because its name matches our index.
+    if !super::sqlite_version::valid_optional_device_group_index(db)? {
+        return Err(PlanError(
+            "inconsistent optional SQLite devices_by_group index",
+        ));
+    }
+    let mut source = structure(db)?;
+    source.retain(|(kind, name, _)| {
+        !(kind == "index" && name == super::sqlite_version::DEVICE_GROUP_INDEX)
+    });
     let expected = structure(&reference)?;
     if source
         .iter()
@@ -301,7 +244,48 @@ pub(crate) fn fixture_sql(plan: &Plan) {
 #[cfg(test)]
 mod rollout_schema_tests {
     use super::*;
+    use rusqlite::OpenFlags;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn sqlite_import_accepts_optional_group_index_but_refuses_other_objects() {
+        let fixture = tempfile::tempdir().unwrap();
+        let payload = |suffix: &str, extra: &str| {
+            let path = fixture.path().join(format!("{suffix}.sqlite"));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            db.execute_batch(
+                "INSERT INTO groups VALUES('lab'); INSERT INTO devices VALUES('pc','lab',NULL);",
+            )
+            .unwrap();
+            db.execute_batch(extra).unwrap();
+            db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+            drop(db);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let plan = Plan::read(&path).map(|plan| plan.payload().unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            plan
+        };
+        let legacy = payload("legacy", "").unwrap();
+        let optimized = payload(
+            "indexed",
+            "CREATE INDEX devices_by_group ON devices(group_id COLLATE BINARY,id COLLATE BINARY);",
+        )
+        .unwrap();
+        assert_eq!(legacy, optimized);
+        assert!(payload(
+            "wrong",
+            "CREATE INDEX devices_by_group ON devices(id,group_id);"
+        )
+        .is_err());
+        assert!(payload(
+            "extra",
+            "CREATE INDEX other_device_idx ON devices(group_id);"
+        )
+        .is_err());
+        assert!(payload("missing", "DROP INDEX tasks_by_device;").is_err());
+    }
 
     #[test]
     fn old_sqlite_import_still_reads_v1_but_never_silently_drops_v2_registry() {

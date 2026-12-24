@@ -1,32 +1,15 @@
-use std::{
-    error::Error,
-    fmt::Write,
-    fs::{self, OpenOptions},
-    io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::{error::Error, fmt::Write, io::Read, path::Path};
 
 use reqwest::StatusCode;
 use ring::{
     digest::{digest, SHA256},
     rand::{SecureRandom, SystemRandom},
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
-use crate::{agent::server_client, api::valid_token};
+use crate::{agent::local_db, api::valid_token, transport::client::server_client};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-fn database(path: &Path) -> Result<Connection> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 {
-        return Err("agent database must be a private regular file (mode 0600)".into());
-    }
-    let db = Connection::open(path)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
-    Ok(db)
-}
 
 fn generate_token() -> Result<String> {
     let mut random = [0; 32];
@@ -48,18 +31,11 @@ pub fn enroll(base: &str, ca: &Path, path: &Path, input: impl Read, reissue: boo
     if !valid_token(invitation) {
         return Err("provide a 64-character hexadecimal invitation on stdin".into());
     }
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    let mut db = database(path)?;
-    db.execute_batch(
+    let mut db = local_db::open_write(path, true)?;
+    let _credential_lock = local_db::lock_credentials(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    local_db::validate_for_write(path, &tx, true)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS enrollment (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             server TEXT NOT NULL, token TEXT NOT NULL,
@@ -71,7 +47,6 @@ pub fn enroll(base: &str, ca: &Path, path: &Path, input: impl Read, reissue: boo
             token TEXT NOT NULL
         )",
     )?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let saved = tx
         .query_row(
             "SELECT server, token, confirmed FROM enrollment WHERE singleton=1",
@@ -137,13 +112,28 @@ pub fn enroll(base: &str, ca: &Path, path: &Path, input: impl Read, reissue: boo
     ) {
         return Err(format!("enrollment rejected: {status}").into());
     }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    local_db::validate_for_write(path, &tx, true)?;
     if reissue {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE enrollment SET token=?1 WHERE singleton=1 AND
              EXISTS (SELECT 1 FROM pending_reissue WHERE singleton=1 AND token=?1)",
             [&token],
         )?;
+        if changed == 0 {
+            // An old, non-cooperating local CLI may have changed the pending
+            // record. Do not overwrite it or claim success for a lost key.
+            let already_saved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM enrollment WHERE singleton=1 AND confirmed=1 AND token=?1)",
+                [&token],
+                |row| row.get(0),
+            )?;
+            if !already_saved {
+                return Err("agent credential state changed during reissue; obtain a fresh invitation if needed".into());
+            }
+        } else if changed != 1 {
+            return Err("inconsistent agent credential state".into());
+        }
         tx.execute(
             "DELETE FROM pending_reissue WHERE singleton=1 AND token=?1",
             [&token],
@@ -151,10 +141,14 @@ pub fn enroll(base: &str, ca: &Path, path: &Path, input: impl Read, reissue: boo
         tx.commit()?;
         println!("agent key replaced");
     } else {
-        db.execute(
+        if tx.execute(
             "UPDATE enrollment SET confirmed=1 WHERE singleton=1 AND token=?1",
             [&token],
-        )?;
+        )? != 1
+        {
+            return Err("agent credential state changed before confirmation".into());
+        }
+        tx.commit()?;
         println!("agent enrolled");
     }
     Ok(())
@@ -165,7 +159,7 @@ pub fn token(path: &Path, base: &str) -> Result<String> {
     if url.scheme() != "https" {
         return Err("enrolled credentials require HTTPS".into());
     }
-    let db = database(path)?;
+    let db = local_db::open_read(path)?;
     Ok(db
         .query_row(
             "SELECT token FROM enrollment WHERE singleton=1 AND server=?1 AND confirmed=1",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -27,6 +28,21 @@ type ReportPackage struct {
 	State   State   `json:"state"`
 	Version *string `json:"version"`
 }
+type ServiceState string
+
+const (
+	ServiceActive     ServiceState = "active"
+	ServiceInactive   ServiceState = "inactive"
+	ServiceFailed     ServiceState = "failed"
+	ServiceMissing    ServiceState = "missing"
+	ServiceUnknown    ServiceState = "unknown"
+	ServiceQueryError ServiceState = "query_error"
+)
+
+type ReportService struct {
+	Name  string       `json:"name"`
+	State ServiceState `json:"state"`
+}
 type ReportRequest struct {
 	ID        string          `json:"id"`
 	Protocol  uint32          `json:"protocol"`
@@ -34,6 +50,7 @@ type ReportRequest struct {
 	Inventory *Inventory      `json:"inventory"`
 	OSRelease *ReportOS       `json:"os_release"`
 	Packages  []ReportPackage `json:"packages"`
+	Services  []ReportService `json:"services,omitempty"`
 }
 type Metric struct {
 	Name  string `json:"name"`
@@ -72,11 +89,14 @@ func reportFrame(r io.Reader, limit int) ([]byte, error) {
 	return raw, nil
 }
 func reportObject(raw []byte, nullable map[string]bool, allowed ...string) (map[string]json.RawMessage, error) {
+	return reportObjectOptional(raw, nullable, nil, allowed...)
+}
+func reportObjectOptional(raw []byte, nullable map[string]bool, optional map[string]bool, required ...string) (map[string]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return nil, invalid
 	}
-	result := make(map[string]json.RawMessage, len(allowed))
+	result := make(map[string]json.RawMessage, len(required)+len(optional))
 	for d.More() {
 		token, err := d.Token()
 		name, ok := token.(string)
@@ -86,8 +106,8 @@ func reportObject(raw []byte, nullable map[string]bool, allowed ...string) (map[
 		if _, dup := result[name]; dup {
 			return nil, invalid
 		}
-		known := false
-		for _, k := range allowed {
+		known := optional[name]
+		for _, k := range required {
 			known = known || name == k
 		}
 		if !known {
@@ -99,16 +119,24 @@ func reportObject(raw []byte, nullable map[string]bool, allowed ...string) (map[
 		}
 		result[name] = value
 	}
-	if token, err := d.Token(); err != nil || token != json.Delim('}') || len(result) != len(allowed) {
+	if token, err := d.Token(); err != nil || token != json.Delim('}') {
 		return nil, invalid
+	}
+	for _, name := range required {
+		if _, ok := result[name]; !ok {
+			return nil, invalid
+		}
 	}
 	return result, nil
 }
 func reportID(id string) bool {
 	return atom(id, "_-", 64, false) && id != "os_release" && id != "os-release"
 }
+func serviceName(name string) bool {
+	return len(name) >= 9 && atom(name, "_.@-", 128, true) && strings.HasSuffix(name, ".service") && !strings.Contains(name, "..")
+}
 func (r ReportRequest) valid(id string) bool {
-	if !reportID(id) || r.ID != id || r.Protocol != 1 || r.Schema != ReadReportSchema || r.Packages == nil || len(r.Packages) > 4 || (r.Inventory == nil && r.OSRelease == nil && len(r.Packages) == 0) {
+	if !reportID(id) || r.ID != id || r.Protocol != 1 || r.Schema != ReadReportSchema || r.Packages == nil || len(r.Packages) > 4 || len(r.Services) > 4 || (r.Inventory == nil && r.OSRelease == nil && len(r.Packages) == 0 && len(r.Services) == 0) {
 		return false
 	}
 	if i := r.Inventory; i != nil && (!atom(i.Architecture, "._-", 32, false) || i.LogicalCPUs < 1 || i.LogicalCPUs > 4096 || i.RAMBytes == 0 || i.RootTotalBytes == 0 || i.RootAvailableBytes > i.RootTotalBytes) {
@@ -136,6 +164,18 @@ func (r ReportRequest) valid(id string) bool {
 			return false
 		}
 	}
+	names = map[string]bool{}
+	for _, service := range r.Services {
+		if !serviceName(service.Name) || names[service.Name] {
+			return false
+		}
+		names[service.Name] = true
+		switch service.State {
+		case ServiceActive, ServiceInactive, ServiceFailed, ServiceMissing, ServiceUnknown, ServiceQueryError:
+		default:
+			return false
+		}
+	}
 	return true
 }
 func ReadReportRequest(r io.Reader, id string) (ReportRequest, error) {
@@ -144,7 +184,7 @@ func ReadReportRequest(r io.Reader, id string) (ReportRequest, error) {
 	if err != nil {
 		return req, err
 	}
-	m, err := reportObject(raw, map[string]bool{"inventory": true, "os_release": true}, "id", "protocol", "schema", "inventory", "os_release", "packages")
+	m, err := reportObjectOptional(raw, map[string]bool{"inventory": true, "os_release": true}, map[string]bool{"services": true}, "id", "protocol", "schema", "inventory", "os_release", "packages")
 	if err != nil || fields(m, map[string]any{"id": &req.ID, "protocol": &req.Protocol, "schema": &req.Schema}) != nil {
 		return req, invalid
 	}
@@ -185,6 +225,24 @@ func ReadReportRequest(r io.Reader, id string) (ReportRequest, error) {
 			return req, invalid
 		}
 		req.Packages = append(req.Packages, p)
+	}
+	if servicesRaw, present := m["services"]; present {
+		var services []json.RawMessage
+		if json.Unmarshal(servicesRaw, &services) != nil || len(services) == 0 || len(services) > 4 {
+			return req, invalid
+		}
+		req.Services = make([]ReportService, 0, len(services))
+		for _, raw := range services {
+			service, err := reportObject(raw, nil, "name", "state")
+			if err != nil {
+				return req, invalid
+			}
+			var value ReportService
+			if fields(service, map[string]any{"name": &value.Name, "state": &value.State}) != nil {
+				return req, invalid
+			}
+			req.Services = append(req.Services, value)
+		}
 	}
 	if !req.valid(id) {
 		return req, invalid

@@ -8,6 +8,22 @@ package install or network access is needed. Run tests here with:
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v
 ```
 
+The same codec can also be built as a local universal wheel, without
+publishing or installing anything from a registry. Build tools are separate
+from the Python 3.7+ runtime; use a modern Python with the versions listed in
+`build-requirements.txt` already available in a build environment. From this
+directory:
+
+```sh
+SOURCE_DATE_EPOCH=1700000000 python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir /absolute/private/dist .
+python -m pip install --no-index --no-deps /absolute/private/dist/stratum_module_sdk-0.1.0-py3-none-any.whl
+```
+
+Install only into your chosen development virtual environment. The wheel is
+Apache-2.0 and declares no runtime dependencies. No registry release is
+required; vendoring is still supported. Installing the SDK in a development
+environment does not install a managed module on an agent.
+
 Use binary stdin/stdout. Choose the request codec for the schema named in
 your module manifest; there is no negotiation. For a package assessment:
 

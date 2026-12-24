@@ -116,34 +116,7 @@ pub(super) async fn dispatch_locked(
         }
         (false, id)
     } else {
-        let ids = tx
-            .query(
-                "SELECT id FROM devices WHERE group_id=$1 ORDER BY id",
-                &[&group],
-            )
-            .await?
-            .into_iter()
-            .map(|r| r.try_get::<_, String>(0))
-            .collect::<Result<Vec<_>, _>>()?;
-        if let Some(expected) = &input.expected_devices {
-            if expected != &ids {
-                return Err(DispatchError::Conflict(
-                    "group differs from expected devices",
-                ));
-            }
-        }
-        let compatibility =
-            crate::api::storage::compatibility::Compatibility::for_action(&input.action);
-        if compatibility.roster_requirement().is_some() {
-            for id in &ids {
-                let detail = super::device_card(tx, id, group)
-                    .await?
-                    .and_then(|card| card.inventory_detail);
-                compatibility
-                    .check(detail.as_deref())
-                    .map_err(DispatchError::Conflict)?;
-            }
-        }
+        let ids = check_new_roster(tx, request).await?;
         if let Some(packages) = packages {
             let stored = super::catalog::read_names(tx, group).await?;
             if stored != packages {
@@ -182,6 +155,84 @@ pub(super) async fn dispatch_locked(
         .map(|r| r.try_get::<_, i64>(0))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((created, DispatchResult { batch_id, task_ids }))
+}
+
+async fn check_new_roster(
+    tx: &Transaction<'_>,
+    request: &DispatchRequest,
+) -> Result<Vec<String>, DispatchError> {
+    let input = &request.input;
+    let group = input.group.as_str();
+    let ids = tx
+        .query(
+            "SELECT id FROM devices WHERE group_id=$1 ORDER BY id",
+            &[&group],
+        )
+        .await?
+        .into_iter()
+        .map(|r| r.try_get::<_, String>(0))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(expected) = &input.expected_devices {
+        if expected != &ids {
+            return Err(DispatchError::Conflict(
+                "group differs from expected devices",
+            ));
+        }
+    }
+    let compatibility =
+        crate::api::storage::compatibility::Compatibility::for_action(&input.action);
+    if compatibility.roster_requirement().is_some() {
+        for id in &ids {
+            let detail = super::device_card(tx, id, group)
+                .await?
+                .and_then(|card| card.inventory_detail);
+            compatibility
+                .check(detail.as_deref())
+                .map_err(DispatchError::Conflict)?;
+            if request.artifact_retry_required
+                && !crate::api::storage::compatibility::artifact_retry_compatible(detail.as_deref())
+            {
+                return Err(DispatchError::Conflict(
+                    crate::api::storage::compatibility::ARTIFACT_RETRY_INCOMPATIBLE,
+                ));
+            }
+        }
+    }
+    Ok(ids)
+}
+
+pub(in crate::api) async fn preview_install(
+    db: &mut Client,
+    request: &DispatchRequest,
+) -> Result<(), DispatchError> {
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    if tx
+        .query_opt("SELECT id FROM groups WHERE id=$1", &[&request.input.group])
+        .await?
+        .is_none()
+    {
+        return Err(DispatchError::Missing);
+    }
+    let count: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM (SELECT id FROM devices WHERE group_id=$1 LIMIT 65) AS bounded",
+            &[&request.input.group],
+        )
+        .await?
+        .try_get(0)?;
+    if count > 64 {
+        return Err(DispatchError::Conflict(
+            "group differs from expected devices",
+        ));
+    }
+    check_new_roster(&tx, request).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(in crate::api) async fn cancel_batch(

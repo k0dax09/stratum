@@ -1,0 +1,3932 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stratum managed modules and automation API (draft)",
+    "version": "0.1.0-draft",
+    "description": "Current local signed catalog, typed module lifecycle, scripts and task results. Experimental API, not an authorization boundary. All managed operations require actual TLS; examples use illustrative identities, digests and metadata, not real credentials or valid signatures."
+  },
+  "servers": [
+    {
+      "url": "https://stratum.example:8092",
+      "description": "Example HTTPS server; use your configured host and trusted CA."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Modules"
+    },
+    {
+      "name": "Trust"
+    },
+    {
+      "name": "Module tasks"
+    },
+    {
+      "name": "Scripts"
+    },
+    {
+      "name": "Agent artifacts"
+    },
+    {
+      "name": "Results"
+    }
+  ],
+  "paths": {
+    "/v1/modules": {
+      "get": {
+        "operationId": "searchModules",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Global active verified local catalog, sorted lexicographically by ID/version. Optional filters are AND; no automatic latest version, group, external lookup or revoked release. Unknown, repeated or invalid filters return 400.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Case-insensitive substring of signed metadata; UTF-8 byte limit, no outer whitespace or controls."
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Version"
+            }
+          },
+          {
+            "name": "publisher",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Schema"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Platform"
+            }
+          },
+          {
+            "name": "capability",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Capability"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/modules/revoked": {
+      "get": {
+        "operationId": "listRevokedModules",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Verified explicitly revoked releases; excluded from active catalog.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/modules/admissions": {
+      "get": {
+        "operationId": "listModuleAdmissions",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Persistent admission receipts. Older releases without receipts are not backfilled.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdmissionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/modules/admission-errors": {
+      "get": {
+        "operationId": "readModuleAdmissionErrors",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Optional durable bounded journal of authenticated enabled online import errors; claimed metadata is not verified release identity. No raw body or credentials. 503 if not configured or unavailable.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdmissionErrorHistory"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/modules/trust-history": {
+      "get": {
+        "operationId": "readModuleTrustHistory",
+        "tags": [
+          "Trust"
+        ],
+        "description": "Loaded root-owned file policy history, no key material. 503 without file policy.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyHistory"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/modules/trust-status": {
+      "get": {
+        "operationId": "readModuleTrustStatus",
+        "tags": [
+          "Trust"
+        ],
+        "description": "Admin or operator/viewer of the selected group. Latest successful inventory received, no attestation or policy write.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          }
+        ]
+      }
+    },
+    "/v1/modules/observations": {
+      "get": {
+        "operationId": "readModuleObservations",
+        "tags": [
+          "Results"
+        ],
+        "description": "Last successful lifecycle receipt for one exact module and each device of the selected group, plus latest assigned lifecycle task. Historical observation only; no task creation or attestation.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleObservationsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
+            },
+            "description": "Exact managed module identifier."
+          }
+        ]
+      }
+    },
+    "/v1/modules/update-candidates": {
+      "get": {
+        "operationId": "readModuleUpdateCandidates",
+        "tags": [
+          "Results"
+        ],
+        "description": "One explicit group/device/module historical observation and comparable later active local catalog releases, sorted numerically descending. No registry lookup, refresh, writes, deployment or claim of newest upstream release.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleUpdateCandidates"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/modules/update-overview": {
+      "get": {
+        "operationId": "readModuleUpdateOverview",
+        "tags": [
+          "Results"
+        ],
+        "description": "Complete explicit group/module overview for at most 64 devices. One historical observation snapshot and one current verified local catalog snapshot; 409 if roster exceeds the bound, no partial counts. Highest comparable candidate per eligible device, no registry access or task dispatch.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleUpdateOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/modules/import": {
+      "post": {
+        "operationId": "importModuleRelease",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Explicit opt-in signed HTTPS import; checks admin and opt-in and reserves a single upload slot before body decoding; competing requests receive 409 without a parsed admission journal event. Verifies exact metadata and bytes, never assigns, installs or executes. 201 new, 200 exact repeat. 400 rejected input, 409 conflict, 503 unavailable or uncertain publication; inspect on-disk catalog before retry if outcome is uncertain. No Idempotency-Key required.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "description": "Imported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReceipt"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Already present.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReceipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/module-registry/releases": {
+      "get": {
+        "operationId": "readModuleRegistry",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Cached verified discovery index only; never contacts network. Empty or expired snapshot cannot be imported. Separate registry opt-in required.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrySnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/module-registry/refresh": {
+      "post": {
+        "operationId": "refreshModuleRegistry",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Explicit refresh from one configured HTTPS origin with separate pinned index signature. Stores the exact last-good signed index atomically, rejects rollback, equivocation, future and expired indexes. Never admits or installs modules.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Verified snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrySnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/module-registry/import": {
+      "post": {
+        "operationId": "importRegistryModule",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Exact selection from fresh cached sequence. Fetch fixed package path, verify size and both digests; then apply existing admission with independently trusted publisher. Requires both registry and catalog import opt-in; no install, queue or policy change.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "description": "Imported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReceipt"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Already present.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReceipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrySelector"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/install-preview": {
+      "post": {
+        "operationId": "previewModuleInstall",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Read-only exact pin and bounded complete group roster, artifact and current inventory compatibility verification. No idempotency reservation, queue, lease, audit write, local permission or future dispatch guarantee.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Checked at snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleInstallPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/install": {
+      "post": {
+        "operationId": "installModuleRelease",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Exact release and frozen roster. Independent local module.install grant. Service.read releases require explicit capability and fresh header; older agents cannot receive these. In bounded transfer mode the pre-dispatch artifact verification also uses a buffer slot; busy 503 before queue mutation means retry the same request/key.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/replace": {
+      "post": {
+        "operationId": "replaceModuleRelease",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Exact previous and target pins. Explicit restore flag. Local module.update grant; never automatic rollback. In bounded transfer mode the pre-dispatch artifact verification also uses a buffer slot; busy 503 before queue mutation means retry the same request/key.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/remove": {
+      "post": {
+        "operationId": "removeModuleRelease",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Exact previous pin; signed removal marker. Separate local module.remove grant, no active catalog required.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/status": {
+      "post": {
+        "operationId": "observeManagedModule",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Queue actual installed/removed/missing check; local module.read grant. No active catalog required.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/modules/invoke": {
+      "post": {
+        "operationId": "invokeModuleRelease",
+        "tags": [
+          "Module tasks"
+        ],
+        "description": "Exact installed release, compatible agent, module.run permission and explicit host read capabilities. No implicit install or service control. In bounded transfer mode the pre-dispatch artifact verification also uses a buffer slot; busy 503 before queue mutation means retry the same request/key.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvokeRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/scripts": {
+      "get": {
+        "operationId": "listScripts",
+        "tags": [
+          "Scripts"
+        ],
+        "description": "Separate global signed Bash/Lua source catalog; these are not installed modules.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/scripts/run": {
+      "post": {
+        "operationId": "runSignedScript",
+        "tags": [
+          "Scripts"
+        ],
+        "description": "Exact signed script, frozen roster and local script.run permission; temporary execution only. In bounded transfer mode the pre-dispatch artifact verification also uses a buffer slot; busy 503 before queue mutation means retry the same request/key.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/BatchCreated"
+          },
+          "200": {
+            "$ref": "#/components/responses/BatchReplay"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidJson"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunScriptRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/module-artifacts/{task_id}": {
+      "get": {
+        "operationId": "downloadModuleArtifact",
+        "tags": [
+          "Agent artifacts"
+        ],
+        "description": "Authenticated device with the exact active HTTPS lease and attempt, verified signed artifact from current trusted catalog. Agents with artifact-retry capability defer 429/503 or interrupted transfer before execution; the server leaves the existing lease to expire. The optional bounded transfer policy requires the retry header and limits waiting for a buffer slot to two seconds; busy returns 503. 401 terminates the running agent.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Artifact"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          },
+          {
+            "$ref": "#/components/parameters/Attempt"
+          },
+          {
+            "name": "x-stratum-artifact-retry",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Supports temporary artifact fetch deferral before execution. Mandatory only under opt-in bounded transfer policy; not a permission. Repetition under that policy returns 403 before slot reservation."
+          }
+        ]
+      }
+    },
+    "/v1/agent/script-artifacts/{task_id}": {
+      "get": {
+        "operationId": "downloadScriptArtifact",
+        "tags": [
+          "Agent artifacts"
+        ],
+        "description": "Authenticated device with the exact active HTTPS lease and attempt, verified signed artifact from current trusted catalog. Agents with artifact-retry capability defer 429/503 or interrupted transfer before execution; the server leaves the existing lease to expire. The optional bounded transfer policy requires the retry header and limits waiting for a buffer slot to two seconds; busy returns 503. 401 terminates the running agent.",
+        "x-stratum-role": "agent",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Artifact"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          },
+          {
+            "$ref": "#/components/parameters/Attempt"
+          },
+          {
+            "name": "x-stratum-artifact-retry",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Supports temporary artifact fetch deferral before execution. Mandatory only under opt-in bounded transfer policy; not a permission. Repetition under that policy returns 403 before slot reservation."
+          }
+        ]
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "listTaskResults",
+        "tags": [
+          "Results"
+        ],
+        "description": "Admin or operator/viewer of group. Use batch_id from a managed task receipt; ordinary actions can also appear. Detail is a string (typed JSON for managed successful results); parse according to action. This generic read endpoint retains loopback developer mode.",
+        "x-stratum-role": "group-reader",
+        "x-stratum-requires-https": false,
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Group"
+          },
+          {
+            "name": "batch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "recent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "64 hex characters",
+        "description": "Use a scoped administrator/operator/viewer/device token as specified for each operation. Send exactly one Authorization field; repetition returns 401."
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "description": "Reuse same key only for same action, exact version, digest and group roster. Send exactly one field; repetition returns 400."
+      },
+      "Group": {
+        "name": "group",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "description": "Explicit device group."
+      },
+      "Attempt": {
+        "name": "attempt",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "description": "Exact current lease attempt."
+      },
+      "TaskId": {
+        "name": "task_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid bearer credential.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string",
+              "const": "Bearer"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Role, group scope or HTTPS transport denied.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "Invalid filter, identifier, request, capability or idempotency key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          },
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Record, group, exact release or current lease not found.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Digest, expected roster, compatibility, idempotency or catalog admission conflict.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Required catalog, file policy or online import is not configured or temporarily unavailable.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Upstream": {
+        "description": "Registry HTTPS response failed transport or cryptographic verification.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "Internal storage, catalog or verification error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "JSON body must have application/json Content-Type.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "InvalidJson": {
+        "description": "JSON body could not be deserialized into the typed request.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "Request body exceeded its route size limit.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BatchCreated": {
+        "description": "New batch and exact task IDs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Batch"
+            }
+          }
+        }
+      },
+      "BatchReplay": {
+        "description": "Idempotent replay; same exact batch and task IDs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Batch"
+            }
+          }
+        }
+      },
+      "Artifact": {
+        "description": "Exact signed artifact bytes for an active agent lease. No cache.",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            }
+          }
+        },
+        "content": {
+          "application/octet-stream": {
+            "schema": {
+              "type": "string",
+              "format": "binary"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Identifier": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      },
+      "ModuleId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          {
+            "not": {
+              "enum": [
+                "os_release",
+                "os-release"
+              ]
+            }
+          }
+        ]
+      },
+      "Version": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,62}[A-Za-z0-9])?$",
+        "not": {
+          "pattern": "\\.\\."
+        }
+      },
+      "Digest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "not": {
+          "const": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "Signature": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{128}$",
+        "description": "Ed25519 signature hex, checked cryptographically by the server."
+      },
+      "Author": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "UTF-8 byte limit 128, no edge whitespace/control characters."
+      },
+      "Platform": {
+        "type": "string",
+        "enum": [
+          "linux-x86_64-static",
+          "linux-x86_64-python3"
+        ]
+      },
+      "Schema": {
+        "type": "string",
+        "enum": [
+          "ping",
+          "package_assess",
+          "read_report"
+        ]
+      },
+      "Capability": {
+        "type": "string",
+        "enum": [
+          "inventory.read",
+          "os_release.read",
+          "package.read",
+          "service.read"
+        ]
+      },
+      "PackageName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9@._+-]{0,127}$"
+      },
+      "RpmVersion": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9:._+~^-]{1,128}$"
+      },
+      "ServiceName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\\.service$",
+        "not": {
+          "pattern": "\\.\\."
+        },
+        "description": "Explicit unit name only, no paths, glob or command-line options."
+      },
+      "Roster": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Identifier"
+        },
+        "minItems": 1,
+        "maxItems": 64,
+        "uniqueItems": true
+      },
+      "ModuleRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "license": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "protocol": {
+            "type": "integer",
+            "const": 1
+          },
+          "schema": {
+            "$ref": "#/components/schemas/Schema"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/Platform"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "inventory.read",
+                "os_release.read",
+                "package.read",
+                "service.read"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "publisher",
+          "author",
+          "license",
+          "sha256",
+          "protocol",
+          "schema",
+          "platform",
+          "permissions",
+          "size"
+        ],
+        "description": "Canonical signed metadata; permissions must also be sorted and exactly match supported schema. Cryptographic and byte-size checks remain server/agent responsibilities. JSON Schema property order is not the signing encoding; use the SDK canonical release serializer.",
+        "examples": [
+          {
+            "id": "health-report",
+            "version": "4.0.0",
+            "protocol": 1,
+            "schema": "read_report",
+            "platform": "linux-x86_64-static",
+            "publisher": "lab",
+            "author": "Example author",
+            "license": "Apache-2.0",
+            "permissions": [
+              "inventory.read",
+              "service.read"
+            ],
+            "size": 1024,
+            "sha256": "abababababababababababababababababababababababababababababababab"
+          }
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "schema": {
+                  "const": "read_report"
+                }
+              },
+              "required": [
+                "schema"
+              ]
+            },
+            "then": {
+              "properties": {
+                "permissions": {
+                  "minItems": 1
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "permissions": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "platform": {
+                  "const": "linux-x86_64-static"
+                }
+              },
+              "required": [
+                "platform"
+              ]
+            },
+            "then": {
+              "properties": {
+                "size": {
+                  "minimum": 64
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "size": {
+                  "maximum": 1048576
+                }
+              }
+            }
+          }
+        ]
+      },
+      "SignedRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/ModuleRelease"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/Signature"
+          }
+        },
+        "required": [
+          "release",
+          "signature"
+        ]
+      },
+      "ReleaseList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModuleRelease"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "examples": [
+          {
+            "items": [
+              {
+                "id": "health-report",
+                "version": "4.0.0",
+                "protocol": 1,
+                "schema": "read_report",
+                "platform": "linux-x86_64-static",
+                "publisher": "lab",
+                "author": "Example author",
+                "license": "Apache-2.0",
+                "permissions": [
+                  "inventory.read",
+                  "service.read"
+                ],
+                "size": 1024,
+                "sha256": "abababababababababababababababababababababababababababababababab"
+              }
+            ]
+          }
+        ]
+      },
+      "ReleasePin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "version",
+          "sha256"
+        ]
+      },
+      "AdmissionRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "const": 1
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "local_cli",
+              "https_admin"
+            ]
+          },
+          "admitted_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "schema",
+          "id",
+          "version",
+          "publisher",
+          "sha256",
+          "source",
+          "admitted_at"
+        ],
+        "examples": [
+          {
+            "schema": 1,
+            "id": "health-report",
+            "version": "4.0.0",
+            "publisher": "lab",
+            "sha256": "abababababababababababababababababababababababababababababababab",
+            "source": "https_admin",
+            "admitted_at": 123
+          }
+        ]
+      },
+      "AdmissionList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdmissionRecord"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ImportReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "imported",
+              "already_present"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "restart_required": {
+            "type": "boolean",
+            "const": false
+          }
+        },
+        "required": [
+          "status",
+          "id",
+          "version",
+          "publisher",
+          "sha256",
+          "restart_required"
+        ],
+        "examples": [
+          {
+            "status": "imported",
+            "id": "health-report",
+            "version": "4.0.0",
+            "publisher": "lab",
+            "sha256": "abababababababababababababababababababababababababababababababab",
+            "restart_required": false
+          }
+        ]
+      },
+      "ImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "signed_release": {
+            "$ref": "#/components/schemas/SignedRelease"
+          },
+          "artifact_base64": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 11184812,
+            "contentEncoding": "base64",
+            "description": "Base64 of exact artifact bytes; body limited to 12 MiB, decoded sizes separately checked."
+          }
+        },
+        "required": [
+          "signed_release",
+          "artifact_base64"
+        ]
+      },
+      "RegistryEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "package_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "package_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 12582912
+          },
+          "artifact_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "source_repo": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 512,
+            "pattern": "^https://"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "publisher",
+          "package_sha256",
+          "package_size",
+          "artifact_sha256"
+        ],
+        "description": "Discovery metadata signed by registry, not publisher. Source repository is informational; never fetched."
+      },
+      "RegistrySnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "registry_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "sequence": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "empty",
+              "fresh",
+              "expired"
+            ]
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RegistryEntry"
+            },
+            "minItems": 0,
+            "maxItems": 500
+          }
+        },
+        "required": [
+          "registry_id",
+          "sequence",
+          "generated_at",
+          "expires_at",
+          "status",
+          "releases"
+        ],
+        "examples": [
+          {
+            "registry_id": "example",
+            "sequence": null,
+            "generated_at": null,
+            "expires_at": null,
+            "status": "empty",
+            "releases": []
+          }
+        ]
+      },
+      "RegistrySelector": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "package_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "sequence",
+          "id",
+          "version",
+          "package_sha256"
+        ]
+      },
+      "PolicyEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "source": {
+            "type": "string",
+            "const": "local_admin"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "from_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "to_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "revision",
+          "at",
+          "source",
+          "reason",
+          "from_sha256",
+          "to_sha256"
+        ]
+      },
+      "PolicyHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 128
+          },
+          "policy_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "current_file_sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyEvent"
+            },
+            "minItems": 0,
+            "maxItems": 128
+          }
+        },
+        "required": [
+          "revision",
+          "policy_sha256",
+          "current_file_sha256",
+          "items"
+        ],
+        "examples": [
+          {
+            "revision": 0,
+            "policy_sha256": "abababababababababababababababababababababababababababababababab",
+            "current_file_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "items": []
+          }
+        ],
+        "description": "Loaded file policy snapshot. Not immutable against root."
+      },
+      "ClaimedRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "sha256"
+        ],
+        "description": "Syntax-checked unverified claims only; invalid fields are null."
+      },
+      "AdmissionErrorEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "received_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "rejected",
+              "conflict",
+              "unavailable",
+              "uncertain",
+              "internal"
+            ]
+          },
+          "http_status": {
+            "type": "integer",
+            "enum": [
+              400,
+              409,
+              500,
+              503
+            ]
+          },
+          "claimed": {
+            "$ref": "#/components/schemas/ClaimedRelease"
+          }
+        },
+        "required": [
+          "sequence",
+          "received_at",
+          "kind",
+          "http_status",
+          "claimed"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "rejected"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "http_status": {
+                  "const": 400
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "conflict"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "http_status": {
+                  "const": 409
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "unavailable"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "http_status": {
+                  "const": 503
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "uncertain"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "http_status": {
+                  "const": 503
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "internal"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "http_status": {
+                  "const": 500
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AdmissionErrorHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "const": 1
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdmissionErrorEvent"
+            },
+            "minItems": 0,
+            "maxItems": 128
+          }
+        },
+        "required": [
+          "schema",
+          "sequence",
+          "dropped",
+          "items"
+        ],
+        "examples": [
+          {
+            "schema": 1,
+            "sequence": 1,
+            "dropped": 0,
+            "items": [
+              {
+                "sequence": 1,
+                "received_at": 123,
+                "kind": "rejected",
+                "http_status": 400,
+                "claimed": {
+                  "id": "probe",
+                  "version": "1.0.0",
+                  "sha256": null
+                }
+              }
+            ]
+          }
+        ],
+        "description": "Optional server-local online import error history, last 128 records; dropped explicitly counts expired entries. Does not include authentication or JSON extraction failures, success retries, or local CLI imports."
+      },
+      "PolicyObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted heartbeat; idle writes coalesced for up to 10 seconds, issued leases and accepted reports update exact time."
+          },
+          "inventory_received_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "matches_server_policy",
+              "different_policy",
+              "server_policy_unavailable",
+              "legacy_single_key",
+              "not_configured",
+              "unavailable",
+              "not_reported",
+              "invalid_report"
+            ]
+          },
+          "observed_policy_sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 18446744073709551615
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "last_seen_at",
+          "inventory_received_at",
+          "status",
+          "observed_policy_sha256",
+          "observed_revision"
+        ]
+      },
+      "PolicyStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "server_policy_sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyObservation"
+            },
+            "minItems": 0
+          }
+        },
+        "required": [
+          "group",
+          "server_policy_sha256",
+          "items"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "server_policy_sha256": null,
+            "items": [
+              {
+                "id": "pc",
+                "last_seen_at": null,
+                "inventory_received_at": null,
+                "status": "not_reported",
+                "observed_policy_sha256": null,
+                "observed_revision": null
+              }
+            ]
+          }
+        ],
+        "description": "Latest successful inventory receipt, not attestation or proof of current state."
+      },
+      "LatestModuleTask": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "leased",
+              "applied",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ]
+      },
+      "ModuleObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "received_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "module_install",
+                  "module_replace",
+                  "module_remove",
+                  "module_status"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "installed",
+              "removed",
+              "missing",
+              "invalid_report"
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id",
+          "received_at",
+          "source",
+          "state",
+          "version",
+          "sha256"
+        ],
+        "description": "Historical receipt received by the server; never current-state attestation.",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "installed",
+                    "removed"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "version": {
+                  "$ref": "#/components/schemas/Version"
+                },
+                "sha256": {
+                  "$ref": "#/components/schemas/Digest"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "module_install",
+                    "module_replace",
+                    "module_remove",
+                    "module_status"
+                  ]
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "version": {
+                  "type": "null"
+                },
+                "sha256": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ModuleObservationDevice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted heartbeat; idle writes coalesced for up to 10 seconds, issued leases and accepted reports update exact time."
+          },
+          "latest_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestModuleTask"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "last_seen_at",
+          "latest_task",
+          "observation"
+        ]
+      },
+      "ModuleObservationsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModuleObservationDevice"
+            },
+            "minItems": 0
+          }
+        },
+        "required": [
+          "group",
+          "module",
+          "items"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "module": "probe",
+            "items": [
+              {
+                "id": "pc-a",
+                "last_seen_at": 125,
+                "latest_task": {
+                  "id": 52,
+                  "status": "failed"
+                },
+                "observation": {
+                  "task_id": 51,
+                  "received_at": 123,
+                  "source": "module_status",
+                  "state": "missing",
+                  "version": null,
+                  "sha256": null
+                }
+              },
+              {
+                "id": "pc-b",
+                "last_seen_at": null,
+                "latest_task": null,
+                "observation": null
+              }
+            ]
+          }
+        ],
+        "description": "Latest applied lifecycle receipt by audit order and latest assigned task by ID, separate so a newer unresolved action is visible."
+      },
+      "ModuleUpdateCandidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/ModuleRelease"
+          },
+          "permission_added": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "inventory.read",
+                "os_release.read",
+                "package.read",
+                "service.read"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "permission_removed": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "inventory.read",
+                "os_release.read",
+                "package.read",
+                "service.read"
+              ]
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "release",
+          "permission_added",
+          "permission_removed"
+        ]
+      },
+      "ModuleUpdateCandidates": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "catalog_scope": {
+            "type": "string",
+            "const": "local_verified_catalog_only"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unobserved",
+              "missing",
+              "removed",
+              "invalid_report",
+              "stale",
+              "current_release_unverified",
+              "publisher_mismatch",
+              "unsupported_version",
+              "candidates",
+              "no_comparable_later",
+              "no_later_local_release"
+            ]
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestModuleTask"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excluded_uncomparable": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "excluded_policy": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModuleUpdateCandidate"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "group",
+          "module",
+          "device",
+          "catalog_scope",
+          "status",
+          "last_seen_at",
+          "latest_task",
+          "observation",
+          "installed",
+          "excluded_uncomparable",
+          "excluded_policy",
+          "candidates"
+        ],
+        "description": "One device historical receipt and exact later stable versions of active local verified same-publisher releases; no current attestation, compatibility guarantee or automatic action. Receipt older than 300s or superseded is stale. Excluded counts mean no conclusion about newer external or incomparable versions."
+      },
+      "ModuleUpdateOverviewItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unobserved",
+              "missing",
+              "removed",
+              "invalid_report",
+              "stale",
+              "current_release_unverified",
+              "publisher_mismatch",
+              "unsupported_version",
+              "candidates",
+              "no_comparable_later",
+              "no_later_local_release"
+            ]
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestModuleTask"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excluded_uncomparable": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "excluded_policy": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "candidate_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "highest_candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleUpdateCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "device",
+          "status",
+          "last_seen_at",
+          "latest_task",
+          "observation",
+          "installed",
+          "excluded_uncomparable",
+          "excluded_policy",
+          "candidate_count",
+          "highest_candidate"
+        ],
+        "description": "Highest numerically comparable active local candidate only; candidate_count counts all eligible later releases. Use the point endpoint for every candidate. No deployment or compatibility assertion."
+      },
+      "ModuleUpdateOverview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "catalog_scope": {
+            "type": "string",
+            "const": "local_verified_catalog_only"
+          },
+          "observed_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "roster_limit": {
+            "type": "integer",
+            "const": 64
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "unobserved": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "missing": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "removed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "invalid_report": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "stale": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "current_release_unverified": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "publisher_mismatch": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "unsupported_version": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "candidates": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "no_comparable_later": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              },
+              "no_later_local_release": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "maximum": 64
+              }
+            },
+            "required": [
+              "unobserved",
+              "missing",
+              "removed",
+              "invalid_report",
+              "stale",
+              "current_release_unverified",
+              "publisher_mismatch",
+              "unsupported_version",
+              "candidates",
+              "no_comparable_later",
+              "no_later_local_release"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModuleUpdateOverviewItem"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "group",
+          "module",
+          "catalog_scope",
+          "observed_at",
+          "roster_limit",
+          "counts",
+          "items"
+        ],
+        "description": "Complete group snapshot for at most 64 devices, sorted by device identifier. Counts include all statuses and sum to roster length. No partial result for larger groups; no lookup of external releases or queue changes."
+      },
+      "InstallRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices",
+          "version",
+          "sha256"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "health-report",
+            "expected_devices": [
+              "pc-a"
+            ],
+            "version": "4.0.0",
+            "sha256": "abababababababababababababababababababababababababababababababab"
+          }
+        ]
+      },
+      "ModuleInstallPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "release": {
+            "$ref": "#/components/schemas/ModuleRelease"
+          },
+          "status": {
+            "type": "string",
+            "const": "checked_at_snapshot"
+          },
+          "required_local_grant": {
+            "type": "string",
+            "const": "module.install"
+          },
+          "local_grants": {
+            "type": "string",
+            "const": "not_checked"
+          },
+          "claim_capabilities": {
+            "type": "string",
+            "const": "not_checked"
+          }
+        },
+        "required": [
+          "group",
+          "expected_devices",
+          "release",
+          "status",
+          "required_local_grant",
+          "local_grants",
+          "claim_capabilities"
+        ],
+        "description": "Exact trusted catalog artifact and explicit complete roster passed current server inventory checks. No lease, local permission or future installation guarantee."
+      },
+      "ReplaceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/ReleasePin"
+          },
+          "restore": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices",
+          "version",
+          "sha256",
+          "previous",
+          "restore"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "health-report",
+            "expected_devices": [
+              "pc-a"
+            ],
+            "version": "4.0.0",
+            "sha256": "abababababababababababababababababababababababababababababababab",
+            "previous": {
+              "version": "3.0.0",
+              "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            },
+            "restore": false
+          }
+        ],
+        "description": "Exact previous pin; restore=true is explicit restoration, not automatic rollback."
+      },
+      "RemoveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/ReleasePin"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices",
+          "previous"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "health-report",
+            "expected_devices": [
+              "pc-a"
+            ],
+            "previous": {
+              "version": "4.0.0",
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ]
+      },
+      "StatusRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "health-report",
+            "expected_devices": [
+              "pc-a"
+            ]
+          }
+        ]
+      },
+      "PingInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "ping"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "PackageAssessInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "package_assess"
+          },
+          "package": {
+            "$ref": "#/components/schemas/PackageName"
+          },
+          "desired_version": {
+            "$ref": "#/components/schemas/RpmVersion"
+          }
+        },
+        "required": [
+          "kind",
+          "package",
+          "desired_version"
+        ]
+      },
+      "ReadReportInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "read_report"
+          },
+          "inventory": {
+            "type": "boolean"
+          },
+          "os_release": {
+            "type": "boolean"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageName"
+            },
+            "minItems": 0,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceName"
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "kind",
+          "inventory",
+          "os_release",
+          "packages"
+        ],
+        "anyOf": [
+          {
+            "properties": {
+              "inventory": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "os_release": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "packages": {
+                "minItems": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "services"
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "kind": "read_report",
+            "inventory": false,
+            "os_release": false,
+            "packages": [],
+            "services": [
+              "sshd.service"
+            ]
+          },
+          {
+            "kind": "read_report",
+            "inventory": true,
+            "os_release": false,
+            "packages": [
+              "bash"
+            ]
+          }
+        ],
+        "description": "At least one observation; services omitted for legacy clients. Every requested capability must be declared and explicitly granted locally."
+      },
+      "ModuleInput": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PingInput"
+          },
+          {
+            "$ref": "#/components/schemas/PackageAssessInput"
+          },
+          {
+            "$ref": "#/components/schemas/ReadReportInput"
+          }
+        ]
+      },
+      "ScriptInput": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PingInput"
+          },
+          {
+            "$ref": "#/components/schemas/PackageAssessInput"
+          }
+        ]
+      },
+      "InvokeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "input": {
+            "$ref": "#/components/schemas/ModuleInput"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices",
+          "version",
+          "sha256",
+          "input"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "health-report",
+            "expected_devices": [
+              "pc-a"
+            ],
+            "version": "4.0.0",
+            "sha256": "abababababababababababababababababababababababababababababababab",
+            "input": {
+              "kind": "read_report",
+              "inventory": false,
+              "os_release": false,
+              "packages": [],
+              "services": [
+                "sshd.service"
+              ]
+            }
+          }
+        ]
+      },
+      "ScriptRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "license": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "bash",
+              "lua54"
+            ]
+          },
+          "schema": {
+            "type": "string",
+            "enum": [
+              "ping",
+              "package_assess"
+            ]
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 0,
+            "maxItems": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "publisher",
+          "author",
+          "license",
+          "sha256",
+          "engine",
+          "schema",
+          "permissions",
+          "size"
+        ],
+        "examples": [
+          {
+            "id": "probe",
+            "version": "1.0.0",
+            "publisher": "lab",
+            "author": "Example author",
+            "license": "Apache-2.0",
+            "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+            "engine": "lua54",
+            "schema": "ping",
+            "permissions": [],
+            "size": 123
+          }
+        ],
+        "description": "Separate signed automation source; not an installed module and no module protocol field."
+      },
+      "ScriptList": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScriptRelease"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "RunScriptRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "expected_devices": {
+            "$ref": "#/components/schemas/Roster"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "input": {
+            "$ref": "#/components/schemas/ScriptInput"
+          }
+        },
+        "required": [
+          "group",
+          "id",
+          "expected_devices",
+          "version",
+          "sha256",
+          "input"
+        ],
+        "examples": [
+          {
+            "group": "lab",
+            "id": "probe",
+            "expected_devices": [
+              "pc-a"
+            ],
+            "version": "1.0.0",
+            "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+            "input": {
+              "kind": "ping"
+            }
+          }
+        ]
+      },
+      "Batch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "task_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "batch_id",
+          "task_ids"
+        ],
+        "examples": [
+          {
+            "batch_id": 42,
+            "task_ids": [
+              51
+            ]
+          }
+        ]
+      },
+      "Task": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "batch_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "device": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "action": {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true,
+            "description": "All typed Stratum actions may appear; the module batch uses the managed action types."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "leased",
+              "applied",
+              "failed"
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lease_until": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "batch_id",
+          "device",
+          "action",
+          "status",
+          "attempt",
+          "lease_until",
+          "detail"
+        ],
+        "examples": [
+          {
+            "id": 51,
+            "batch_id": 42,
+            "device": "pc-a",
+            "action": {
+              "type": "module_status",
+              "id": "probe"
+            },
+            "status": "queued",
+            "attempt": 0,
+            "lease_until": null,
+            "detail": null
+          }
+        ]
+      },
+      "TaskList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Task"
+        },
+        "minItems": 0,
+        "maxItems": 200
+      }
+    }
+  }
+}

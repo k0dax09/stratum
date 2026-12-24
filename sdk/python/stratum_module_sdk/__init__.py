@@ -193,6 +193,8 @@ READ_REPORT_SCHEMA = "read_report"
 READ_REPORT_REQUEST_LIMIT = 4096
 _REPORT_NAME = re.compile(r"[A-Za-z0-9._-]{1,32}")
 _REPORT_OS = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_REPORT_SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service")
+_REPORT_SERVICE_STATES = ("active", "inactive", "failed", "missing", "unknown", "query_error")
 
 def _bounded_text(s, limit):
     if not isinstance(s, str) or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in s):
@@ -212,10 +214,18 @@ def _report_header(obj, expected_id):
 
 def read_report_request(stream: BinaryIO, expected_id: str):
     obj = _read(stream, READ_REPORT_REQUEST_LIMIT)
-    _keys(obj, "id", "protocol", "schema", "inventory", "os_release", "packages")
+    fields = ("id", "protocol", "schema", "inventory", "os_release", "packages")
+    if isinstance(obj, dict) and "services" in obj:
+        _keys(obj, *fields, "services")
+        services = obj["services"]
+        if not isinstance(services, list) or not 1 <= len(services) <= 4:
+            raise ProtocolError("invalid service observation count")
+    else:
+        _keys(obj, *fields)
+        services = []
     _report_header(obj, expected_id)
     inventory, os_release, packages = obj["inventory"], obj["os_release"], obj["packages"]
-    if not isinstance(packages, list) or len(packages) > 4 or (inventory is None and os_release is None and not packages):
+    if not isinstance(packages, list) or len(packages) > 4 or (inventory is None and os_release is None and not packages and not services):
         raise ProtocolError("empty or excessive report observations")
     if inventory is not None:
         _keys(inventory, "architecture", "logical_cpus", "ram_bytes", "root_total_bytes", "root_available_bytes")
@@ -234,6 +244,14 @@ def read_report_request(stream: BinaryIO, expected_id: str):
             raise ProtocolError("invalid or repeated package name")
         Observation(package["state"], package["version"])
         names.add(package["name"])
+    names = set()
+    for service in services:
+        _keys(service, "name", "state")
+        name = service["name"]
+        if (not _matches(_REPORT_SERVICE, name) or ".." in name
+                or name in names or service["state"] not in _REPORT_SERVICE_STATES):
+            raise ProtocolError("invalid or repeated service observation")
+        names.add(name)
     return obj
 
 def _validate_report_response(obj, expected_id):

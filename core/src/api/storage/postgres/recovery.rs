@@ -11,12 +11,12 @@ pub(in crate::api) async fn register_recovery_key(
 ) -> Result<(bool, KeyView), ApiError> {
     let tx = db.transaction().await?;
     tx.query_one(WRITER_GATE, &[]).await?;
-    if tx
-        .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
-        .await?
-        .try_get::<_, Option<i32>>(0)?
-        != Some(5)
-    {
+    if !matches!(
+        tx.query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
+            .await?
+            .try_get::<_, Option<i32>>(0)?,
+        Some(5..=7)
+    ) {
         return Err(UNAVAILABLE);
     }
     let group: String = tx
@@ -94,12 +94,12 @@ pub(in crate::api) async fn issue_recovery_challenge(
 ) -> Result<(bool, Challenge), ApiError> {
     let tx = db.transaction().await?;
     tx.query_one(WRITER_GATE, &[]).await?;
-    if tx
-        .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
-        .await?
-        .try_get::<_, Option<i32>>(0)?
-        != Some(5)
-    {
+    if !matches!(
+        tx.query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
+            .await?
+            .try_get::<_, Option<i32>>(0)?,
+        Some(5..=7)
+    ) {
         return Err(UNAVAILABLE);
     }
     let now: i64 = tx
@@ -152,12 +152,12 @@ pub(in crate::api) async fn accept_recovery_proof(
 ) -> Result<ProofReceipt, ApiError> {
     let tx = db.transaction().await?;
     tx.query_one(WRITER_GATE, &[]).await?;
-    if tx
-        .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
-        .await?
-        .try_get::<_, Option<i32>>(0)?
-        != Some(5)
-    {
+    if !matches!(
+        tx.query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
+            .await?
+            .try_get::<_, Option<i32>>(0)?,
+        Some(5..=7)
+    ) {
         return Err(UNAVAILABLE);
     }
     if !tx.query_one("SELECT EXISTS(SELECT 1 FROM devices d JOIN identities i ON i.id=d.id AND i.group_id=d.group_id WHERE d.id=$1 AND d.group_id=$2 AND i.role='agent' AND i.digest=$3 AND NOT EXISTS(SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest))",&[&agent.device,&agent.group,&agent.credential]).await?.try_get::<_,bool>(0)?{return Err(ApiError::unauthorized());}
@@ -234,12 +234,12 @@ pub(in crate::api) async fn inspect_recovery_proof(
         .read_only(true)
         .start()
         .await?;
-    if tx
-        .query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
-        .await?
-        .try_get::<_, Option<i32>>(0)?
-        != Some(5)
-    {
+    if !matches!(
+        tx.query_one("SELECT max(version) FROM stratum_schema_migrations", &[])
+            .await?
+            .try_get::<_, Option<i32>>(0)?,
+        Some(5..=7)
+    ) {
         return Err(UNAVAILABLE);
     }
     let now: i64 = tx

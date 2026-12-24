@@ -13,9 +13,10 @@ const SOURCE: &str = "/work";
 #[path = "../src/contract.rs"]
 #[allow(dead_code)]
 mod contract;
-#[path = "../src/db/migration.rs"]
+#[path = "support/sqlite_import_db.rs"]
 #[allow(dead_code)]
-mod migration;
+mod db;
+use db::migration;
 #[allow(dead_code)]
 #[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;

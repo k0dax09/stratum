@@ -14,6 +14,9 @@ export FIXTURE="$work/tasks.json"
 cat >"$work/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+IFS= read -r header
+[[ $header == "Authorization: Bearer $(printf '%064d' 0)" ]] || exit 98
+if IFS= read -r extra; then exit 98; fi
 [[ ${!#} == "$EXPECT_URL" ]] || exit 99
 cat "$FIXTURE"
 MOCK

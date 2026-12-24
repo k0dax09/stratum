@@ -1,5 +1,5 @@
 //! Credential extraction and scoped actor authorization.
-use super::{valid_token, ApiError, App};
+use super::{headers::single_header, valid_token, ApiError, App};
 use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts, HeaderMap},
@@ -84,8 +84,8 @@ impl FromRequestParts<App> for Actor {
 }
 
 pub(super) fn bearer_token(headers: &HeaderMap) -> Result<&str, ApiError> {
-    headers
-        .get(header::AUTHORIZATION)
+    single_header(headers, header::AUTHORIZATION.as_str())
+        .map_err(|_| ApiError::unauthorized())?
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .filter(|token| valid_token(token))

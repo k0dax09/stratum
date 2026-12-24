@@ -3,7 +3,7 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 work=$(mktemp -d "$repo/core/target/cli-module.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-export REQUESTS="$work/requests" STRATUM_CORE_URL=http://127.0.0.1:8092 STRATUM_CORE_TOKEN
+export REQUESTS="$work/requests" STRATUM_CORE_URL=https://127.0.0.1:8092 STRATUM_CORE_TOKEN
 printf -v STRATUM_CORE_TOKEN '%064d' 1
 export MODULE_DIGEST=$(printf 'ab%.0s' {1..32})
 cat >"$work/curl" <<'MOCK'
@@ -14,13 +14,13 @@ read -r header
 [[ $header == 'Authorization: Bearer '* ]]
 url="";payload="";key=""
 while (($#));do case "$1" in
-   http://*) url=$1;;
+   https://*|http://*) url=$1;;
    --data) payload=$2;shift;;
    'Idempotency-Key: '*) key=${1#Idempotency-Key: };;
   esac;shift;done
 printf '%s\n' "$url" >>"$REQUESTS"
 case "$url" in
-  'http://127.0.0.1:8092/v1/modules?q=package%20%26%20tools&publisher=lab&schema=package_assess')
+  'https://127.0.0.1:8092/v1/modules?q=package%20%26%20tools&publisher=lab&schema=package_assess')
     jq -nc --arg sha "$MODULE_DIGEST" '{items:[{id:"package-assess",version:"1.0.0",sha256:$sha}]}';;
   */v1/modules) jq -nc --arg sha "$MODULE_DIGEST" '{items:[{id:"package-assess",version:"1.0.0",sha256:$sha}]}';;
   */v1/devices\?group=lab) printf '%s' '[{"id":"pc-a"},{"id":"pc-b"}]';;
@@ -47,5 +47,7 @@ cli module-search --query 'package & tools' --publisher lab --schema package_ass
 for bad in 'module-search' 'module-search --publisher' 'module-search --publisher lab --publisher other' 'module-search --schema unknown' 'module-search --group lab'; do
   read -ra args <<<"$bad";if cli "${args[@]}" >/dev/null 2>&1;then exit 1;fi
 done
+[[ $(wc -l <"$REQUESTS") == 6 ]]
+if STRATUM_CORE_URL=http://127.0.0.1:8092 cli modules >/dev/null 2>&1;then exit 1;fi
 [[ $(wc -l <"$REQUESTS") == 6 ]]
 printf '%s\n' 'PASS: CLI common module catalog API, signed metadata search, exact digest, roster and idempotency'

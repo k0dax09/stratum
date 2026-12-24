@@ -222,7 +222,7 @@ pub(super) async fn enroll(
         if redeemed != credential.as_ref() {
             return Err(ApiError::unauthorized());
         }
-        require_active_key(&tx, &credential)?;
+        require_active_key(&tx, &credential, &device, &group)?;
         return Ok(StatusCode::OK);
     }
     if app.is_admin(&input.token) {
@@ -342,12 +342,14 @@ pub(super) fn require_unreserved_key(
     Ok(())
 }
 
-pub(super) fn require_active_key(
+fn require_active_key(
     db: &Connection,
     credential: &digest::Digest,
+    device: &str,
+    group: &str,
 ) -> Result<(), ApiError> {
-    // Check inside the same write transaction as the agent operation.
-    let active = super::storage::agent_key_active(db, credential.as_ref())?;
+    // A redeemed invitation is still bound to its original device and group.
+    let active = super::storage::agent_key_active(db, credential.as_ref(), device, group)?;
     if !active {
         return Err(ApiError::unauthorized());
     }

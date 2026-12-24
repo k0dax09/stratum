@@ -1,8 +1,10 @@
 # PostgreSQL server schema draft (D1)
 
-The normal Stratum server defaults to SQLite and keeps device-local SQLite.
-A feature-gated, local PostgreSQL opt-in uses the same server router. It is not
-a production deployment or an automatic migration. Do not point the test
+Fresh ALT p11 server installations use the explicit PostgreSQL profile; the
+standalone binary without a backend setting retains SQLite for compatibility,
+and device-local storage remains SQLite. PostgreSQL uses the postgres-storage
+feature and the same server router. This is not a production deployment or
+automatic migration. Do not point the test
 files at an existing database.
 
 `0001_server.sql` is a single bootstrap transaction for an empty database.
@@ -392,3 +394,37 @@ proof receipts unique by task/attempt. The runtime role has SELECT/INSERT
 only. This does not expose a recovery endpoint or change tasks/fences.
 Old versions remain unchanged; startup does not migrate them, and the
 v1 SQLite importer is not a migration path for v5.
+
+
+### Experimental recovery health storage v6
+
+After the explicit v5 schema and a verified backup, stop the server and run
+`psql -X -f recovery-health-schema-apply.sql` as the schema owner in the
+isolated database. The same script can be reapplied at v6 without rewriting
+history. It checks the existing recovery registry and refuses an online
+upgrade while a Stratum server session is present. The new tables are
+append-only for `stratum_app` (SELECT/INSERT only). They bind each health
+challenge to the nonce and accepted timestamp of a v5 recovery proof,
+bound the validity to at most 120 seconds, and bind one stored proof to its
+exact challenge interval.
+
+The opt-in v6 API issues a fresh health challenge to an administrator and
+accepts an Ed25519 health proof over HTTPS from the exact enrolled agent.
+No automatic provider, task, device fence or rollout state is changed.
+A manually inserted row alone is not cryptographic evidence or authorization.
+
+### Experimental service operation storage v7
+
+Stop Stratum, verify the v6 backup, then explicitly run
+`psql -X -f service-operations-schema-apply.sql` as the schema owner.
+This adds independent service-control epochs, immutable operation
+requests, one issue per operation, and one durable terminal outcome.
+Existing v1–v6 servers remain supported; recovery health v6 continues
+to work on v7. The application role has SELECT/INSERT on these tables
+and UPDATE only on the epoch closure column. No ordinary task queue
+or device execution is changed; no epoch is activated by migration.
+A fresh epoch, no reissue after deadline, exact enrolled credential,
+and explicit uncertainty fence are prerequisites of the unfinished
+service-control transport. See [architecture](../../docs/architecture/service-control.md).
+Native isolated ALT p11/PG18.7 migration, read-only validation and repository lifecycle checks passed. No service operation is dispatched by this implementation.
+Never restore a server backup and resume one-shot issuance with its old epoch.

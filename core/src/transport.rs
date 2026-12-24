@@ -1,3 +1,6 @@
+pub(crate) mod body;
+pub(crate) mod client;
+
 use std::{
     env,
     error::Error,
@@ -17,7 +20,7 @@ use hyper_util::{
 use rustls_pemfile::Item;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::{
-    rustls::{Certificate, PrivateKey, RootCertStore, ServerConfig},
+    rustls::{sign, Certificate, PrivateKey, RootCertStore, ServerConfig, SignatureScheme},
     TlsAcceptor,
 };
 
@@ -54,11 +57,45 @@ pub fn server_tls(addr: SocketAddr) -> Result<Option<TlsAcceptor>, Box<dyn Error
     let [key] = keys
         .try_into()
         .map_err(|_| "STRATUM_CORE_TLS_KEY must contain exactly one unencrypted PEM private key")?;
+    verify_tls_identity(&certs[0], &key)?;
     let tls = ServerConfig::builder()
         .with_safe_defaults()
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     Ok(Some(TlsAcceptor::from(Arc::new(tls))))
+}
+
+/// Rustls 0.21 checks key syntax in with_single_cert, not that it matches
+/// the leaf. Prove the match locally before creating/opening the server DB.
+/// This is only a key-possession check; clients still validate the certificate
+/// chain, time and requested name during each actual TLS handshake.
+fn verify_tls_identity(leaf: &Certificate, private_key: &PrivateKey) -> Result<(), &'static str> {
+    use SignatureScheme::*;
+    const MESSAGE: &[u8] = b"stratum/server-tls-key-match/v1";
+    let signing_key =
+        sign::any_supported_type(private_key).map_err(|_| "unsupported TLS private key")?;
+    let signer = signing_key
+        .choose_scheme(&[
+            RSA_PSS_SHA256,
+            ECDSA_NISTP256_SHA256,
+            ECDSA_NISTP384_SHA384,
+            ED25519,
+        ])
+        .ok_or("unsupported TLS private key signature algorithm")?;
+    let algorithm = match signer.scheme() {
+        RSA_PSS_SHA256 => &webpki::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+        ECDSA_NISTP256_SHA256 => &webpki::ECDSA_P256_SHA256,
+        ECDSA_NISTP384_SHA384 => &webpki::ECDSA_P384_SHA384,
+        ED25519 => &webpki::ED25519,
+        _ => return Err("unsupported TLS private key signature algorithm"),
+    };
+    let signature = signer
+        .sign(MESSAGE)
+        .map_err(|_| "TLS private key could not sign")?;
+    let leaf = webpki::EndEntityCert::try_from(leaf.0.as_slice())
+        .map_err(|_| "invalid TLS leaf certificate")?;
+    leaf.verify_signature(algorithm, MESSAGE, &signature)
+        .map_err(|_| "TLS private key does not match leaf certificate")
 }
 
 pub async fn serve(addr: SocketAddr, app: Router, tls: Option<TlsAcceptor>) -> io::Result<()> {

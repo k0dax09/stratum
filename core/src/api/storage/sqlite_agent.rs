@@ -1,0 +1,419 @@
+//! SQLite agent claim/report transactions and heartbeat persistence.
+//! Shared lease policy, capability validation and task DTOs live in the parent.
+use super::{
+    agent_key_active, lease_seconds,
+    report_policy::{decide, Decision, ReportSnapshot},
+    write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent, TaskError,
+    ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
+    MODULE_TRUST_EVENT,
+};
+use crate::contract::{Action, Assignment, Report};
+use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
+
+impl TaskAgent<'_> {
+    fn require_active(&self, db: &Connection) -> Result<(), TaskError> {
+        // Recheck inside the same write transaction as the agent operation.
+        if !agent_key_active(db, self.credential, self.device, self.group)? {
+            return Err(TaskError::InactiveKey);
+        }
+        Ok(())
+    }
+}
+
+fn persist_heartbeat(db: &Connection, agent: &TaskAgent<'_>, now: i64, force: bool) -> Result<()> {
+    db.execute(
+        "UPDATE devices SET last_seen_at=?1 WHERE id=?2 AND group_id=?3
+         AND (?4 OR last_seen_at IS NULL OR last_seen_at<=?5 OR last_seen_at>?1)",
+        params![
+            now,
+            agent.device,
+            agent.group,
+            force,
+            now.saturating_sub(IDLE_HEARTBEAT_SECONDS)
+        ],
+    )?;
+    Ok(())
+}
+
+fn finish_idle_claim(
+    tx: rusqlite::Transaction<'_>,
+    agent: &TaskAgent<'_>,
+    now: i64,
+) -> std::result::Result<Option<Assignment>, TaskError> {
+    persist_heartbeat(&tx, agent, now, false)?;
+    tx.commit()?;
+    Ok(None)
+}
+
+pub(in crate::api) fn claim_task_verified(
+    db: &mut Connection,
+    agent: TaskAgent<'_>,
+    capabilities: ClaimCapabilities,
+    policy: &ModuleClaimPolicy<'_>,
+) -> Result<Option<Assignment>, TaskError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    agent.require_active(&tx)?;
+    let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let next = tx
+        .query_row(
+            "SELECT tasks.id, attempt, lease_until, action
+         FROM tasks JOIN batches ON batches.id = tasks.batch_id
+         WHERE tasks.device_id = ?1 AND batches.group_id = ?2
+           AND tasks.status IN ('queued', 'leased') ORDER BY tasks.id LIMIT 1",
+            params![agent.device, agent.group],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, previous_attempt, previous_lease, payload)) = next else {
+        return finish_idle_claim(tx, &agent, now);
+    };
+    if previous_lease.is_some_and(|until| until > now) {
+        return finish_idle_claim(tx, &agent, now);
+    }
+
+    // An expired issued task on a stopped rollout is uncertain, not retriable.
+    // Retain it at the front of this device queue until explicit recovery.
+    if previous_attempt > 0 && tx.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0))? >= 3
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM rollout_stages s JOIN rollout_plans p ON p.id=s.rollout_id JOIN tasks t ON t.batch_id=s.batch_id WHERE t.id=?1 AND p.phase='stopped')",[id],|r|r.get::<_,bool>(0))? {
+        return finish_idle_claim(tx, &agent, now);
+    }
+    let action: Action = serde_json::from_str(&payload)?;
+    if action.requires_managed_https() && !capabilities.secure_transport {
+        return finish_idle_claim(tx, &agent, now);
+    }
+    if !policy.permits(&action) {
+        // Do not allocate a lease or disclose the signed action. An expired
+        // previous attempt remains in the audit and is never reissued here.
+        tx.execute(
+            "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
+            params![MODULE_TRUST_DENIED, id],
+        )?;
+        write_event(
+            &tx,
+            agent.group,
+            MODULE_TRUST_ACTOR,
+            MODULE_TRUST_EVENT,
+            &id.to_string(),
+            Some(previous_attempt),
+        )?;
+        persist_heartbeat(&tx, &agent, now, true)?;
+        tx.commit()?;
+        return Ok(None);
+    }
+    if !capabilities.permits(&action) {
+        return finish_idle_claim(tx, &agent, now);
+    }
+
+    let action = action
+        .for_device(agent.device)
+        .ok_or(TaskError::MissingSnapshotTarget)?;
+    let attempt = previous_attempt
+        .checked_add(1)
+        .ok_or(TaskError::AttemptOverflow)?;
+    let lease_until = now + lease_seconds(&action);
+    persist_heartbeat(&tx, &agent, now, true)?;
+    tx.execute(
+        "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
+        params![attempt, lease_until, id],
+    )?;
+    write_event(
+        &tx,
+        agent.group,
+        agent.audit_actor,
+        "task.leased",
+        &id.to_string(),
+        Some(attempt),
+    )?;
+    if capabilities.artifact_retry_required && action.requires_artifact_download() {
+        write_event(
+            &tx,
+            agent.group,
+            agent.audit_actor,
+            ARTIFACT_RETRY_LEASE_EVENT,
+            &id.to_string(),
+            Some(attempt),
+        )?;
+    }
+    tx.commit()?;
+    Ok(Some(Assignment {
+        id,
+        attempt,
+        lease_until,
+        action,
+    }))
+}
+
+pub(in crate::api) fn report_task(
+    db: &mut Connection,
+    agent: TaskAgent<'_>,
+    id: i64,
+    input: Report,
+    secure_transport: bool,
+) -> Result<(), TaskError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    agent.require_active(&tx)?;
+    let row = tx.query_row(
+        "SELECT t.status,t.attempt,t.detail,t.lease_until > unixepoch(),b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3",
+        params![id, agent.device, agent.group],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,row.get::<_,String>(4)?)),
+    ).optional()?.ok_or(TaskError::Missing)?;
+    let (status, attempt, detail, lease_live, payload) = row;
+    let kind = match decide(
+        ReportSnapshot {
+            status: &status,
+            attempt,
+            detail: detail.as_deref(),
+            lease_live: lease_live == Some(true),
+            payload: &payload,
+        },
+        &input,
+        secure_transport,
+    )? {
+        Decision::Replay => return Ok(()),
+        Decision::Commit { audit_event } => audit_event,
+    };
+    let outcome = input.outcome.as_str();
+    tx.execute(
+        "UPDATE tasks SET status = ?1, detail = ?2, lease_until = NULL WHERE id = ?3",
+        params![outcome, input.detail, id],
+    )?;
+    tx.execute(
+        "UPDATE devices SET last_seen_at = unixepoch() WHERE id = ?1 AND group_id = ?2",
+        params![agent.device, agent.group],
+    )?;
+    write_event(
+        &tx,
+        agent.group,
+        agent.audit_actor,
+        kind,
+        &id.to_string(),
+        Some(attempt),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scoped_fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO groups VALUES ('lab'),('other');
+             INSERT INTO devices(id,group_id) VALUES ('pc','lab'),('peer','other');
+             INSERT INTO identities(digest,id,role,group_id)
+             VALUES (x'01','pc','agent','lab'),(x'02','peer','agent','other');",
+        )
+        .unwrap();
+        db
+    }
+
+    fn scoped_agent<'a>(device: &'a str, group: &'a str, credential: &'a [u8]) -> TaskAgent<'a> {
+        TaskAgent {
+            device,
+            group,
+            credential,
+            audit_actor: "agent/pc",
+        }
+    }
+
+    #[test]
+    fn sqlite_agent_claim_and_report_require_exact_transaction_identity() {
+        let mut db = scoped_fixture();
+        db.execute_batch(
+            r#"INSERT INTO batches(actor,request_key,group_id,action)
+               VALUES ('admin','job','lab','{"type":"inventory"}');
+               INSERT INTO tasks(batch_id,device_id) VALUES(1,'pc');"#,
+        )
+        .unwrap();
+        let policy = ModuleClaimPolicy::new(None);
+        for mismatched in [
+            scoped_agent("pc", "lab", &[2]),
+            scoped_agent("pc", "other", &[1]),
+            scoped_agent("peer", "lab", &[1]),
+        ] {
+            assert!(matches!(
+                claim_task_verified(&mut db, mismatched, ClaimCapabilities::default(), &policy),
+                Err(TaskError::InactiveKey)
+            ));
+        }
+        assert!(db
+            .query_row(
+                "SELECT last_seen_at IS NULL FROM devices WHERE id='pc'",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let correct = scoped_agent("pc", "lab", &[1]);
+        let assignment =
+            claim_task_verified(&mut db, correct, ClaimCapabilities::default(), &policy)
+                .unwrap()
+                .unwrap();
+        let report = || Report {
+            attempt: assignment.attempt,
+            outcome: crate::contract::Outcome::Applied,
+            detail: "{}".into(),
+        };
+        assert!(matches!(
+            report_task(
+                &mut db,
+                scoped_agent("pc", "lab", &[2]),
+                assignment.id,
+                report(),
+                true
+            ),
+            Err(TaskError::InactiveKey)
+        ));
+        assert_eq!(
+            db.query_row(
+                "SELECT status FROM tasks WHERE id=?1",
+                [assignment.id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "leased"
+        );
+        report_task(
+            &mut db,
+            scoped_agent("pc", "lab", &[1]),
+            assignment.id,
+            report(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn sqlite_agent_never_claims_mismatched_batch_group() {
+        let mut db = scoped_fixture();
+        // The API cannot create this mismatched relation, but the storage
+        // schema allows it. A damaged/imported row must not be disclosed.
+        db.execute_batch(
+            r#"INSERT INTO batches(actor,request_key,group_id,action)
+               VALUES ('admin','wrong','other','{"type":"inventory"}'),
+                      ('admin','right','lab','{"type":"inventory"}');
+               INSERT INTO tasks(batch_id,device_id) VALUES(1,'pc'),(2,'pc');"#,
+        )
+        .unwrap();
+        let policy = ModuleClaimPolicy::new(None);
+        let assignment = claim_task_verified(
+            &mut db,
+            scoped_agent("pc", "lab", &[1]),
+            ClaimCapabilities::default(),
+            &policy,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(assignment.id, 2, "wrong-group batch must not be leased");
+        assert_eq!(
+            db.query_row("SELECT status FROM tasks WHERE id=1", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "queued"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT group_id FROM events WHERE event='task.leased'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "lab"
+        );
+    }
+
+    #[test]
+    fn idle_heartbeat_coalesces_but_assignment_and_report_persist_exact_time() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO groups VALUES ('heartbeat');
+             INSERT INTO devices(id,group_id) VALUES ('pc','heartbeat');
+             INSERT INTO identities(digest,id,role,group_id) VALUES (x'01','pc','agent','heartbeat');
+             CREATE TEMP TABLE heartbeat_writes(device TEXT);
+             CREATE TEMP TRIGGER count_heartbeat AFTER UPDATE OF last_seen_at ON main.devices
+             BEGIN INSERT INTO heartbeat_writes VALUES(NEW.id); END;",
+        ).unwrap();
+        let agent = || TaskAgent {
+            device: "pc",
+            group: "heartbeat",
+            credential: &[1],
+            audit_actor: "agent/pc",
+        };
+        let policy = ModuleClaimPolicy::new(None);
+        let count = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM heartbeat_writes", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        let claim = |db: &mut Connection| {
+            claim_task_verified(db, agent(), ClaimCapabilities::default(), &policy)
+        };
+        assert!(claim(&mut db).unwrap().is_none());
+        assert_eq!(count(&db), 1);
+        assert!(claim(&mut db).unwrap().is_none());
+        assert_eq!(count(&db), 1, "idle poll wrote a second recent heartbeat");
+
+        for time in ["unixepoch()-11", "unixepoch()+60"] {
+            db.execute_batch(&format!(
+                "UPDATE devices SET last_seen_at={time} WHERE id='pc';
+                 DELETE FROM heartbeat_writes;"
+            ))
+            .unwrap();
+            assert!(claim(&mut db).unwrap().is_none());
+            assert_eq!(count(&db), 1);
+            assert!(db.query_row("SELECT last_seen_at BETWEEN unixepoch()-5 AND unixepoch() FROM devices WHERE id='pc'", [], |r| r.get::<_, bool>(0)).unwrap());
+        }
+
+        db.execute_batch(
+            r#"INSERT INTO batches(actor,request_key,group_id,action)
+               VALUES ('admin','job','heartbeat','{"type":"inventory"}');
+               INSERT INTO tasks(batch_id,device_id) VALUES(1,'pc');
+               DELETE FROM heartbeat_writes;"#,
+        )
+        .unwrap();
+        let assignment = claim(&mut db).unwrap().unwrap();
+        assert_eq!(count(&db), 1);
+        let seen: i64 = db
+            .query_row("SELECT last_seen_at FROM devices WHERE id='pc'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(assignment.lease_until - seen, 30);
+        let report = || Report {
+            attempt: assignment.attempt,
+            outcome: crate::contract::Outcome::Applied,
+            detail: "{}".into(),
+        };
+        report_task(&mut db, agent(), assignment.id, report(), true).unwrap();
+        assert_eq!(count(&db), 2);
+        report_task(&mut db, agent(), assignment.id, report(), true).unwrap();
+        assert_eq!(count(&db), 2, "identical report replay wrote heartbeat");
+        assert!(claim(&mut db).unwrap().is_none());
+        assert_eq!(count(&db), 2);
+        db.execute("INSERT INTO revoked_agent_keys(digest) VALUES(x'01')", [])
+            .unwrap();
+        assert!(matches!(claim(&mut db), Err(TaskError::InactiveKey)));
+        assert_eq!(count(&db), 2);
+    }
+}

@@ -166,6 +166,13 @@ impl TrustStore {
         })
     }
 
+    #[allow(dead_code)] // also compiled by standalone module fixtures
+    pub(crate) fn contains_key(&self, key: &[u8; 32]) -> bool {
+        self.legacy.as_ref().is_some_and(|(_, known)| known == key)
+            || self.by_id.values().any(|(_, known)| known == key)
+            || self.retired.values().any(|(_, known, _)| known == key)
+    }
+
     pub(crate) fn is_revoked(&self, id: &str) -> bool {
         self.revoked.contains(id)
     }
