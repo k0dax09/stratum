@@ -10,6 +10,8 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.links = []
+        self.brand_links = []
+        self.theme_modes = set()
         self.ids = set()
         self.classes = set()
         self.feed(path.read_text(encoding="utf-8"))
@@ -21,6 +23,10 @@ class Page(HTMLParser):
             self.ids.add(attrs["id"])
         if tag == "a" and attrs.get("href"):
             self.links.append(attrs["href"])
+            if "title" in (attrs.get("class") or "").split():
+                self.brand_links.append(attrs["href"])
+        if tag == "input" and attrs.get("type") == "radio" and (attrs.get("name") or "").endswith("-theme-mode"):
+            self.theme_modes.add(attrs.get("value"))
 
 
 def verify(dist, base):
@@ -42,6 +48,13 @@ def verify(dist, base):
     assert ".dark .stratum-landing .brand img{" in css, "Logo filter must be scoped to the logo"
     assert ".dark{filter:" not in css, "Theme filter must not affect the entire document"
     failures = []
+    for route, page in pages.items():
+        if route == "404.html":
+            continue
+        if page.theme_modes != {"auto", "light", "dark"}:
+            failures.append(f"{route}: missing shared three-state theme selector")
+        if route != "index.html" and base not in page.brand_links:
+            failures.append(f"{route}: logo must link to homepage")
     for route, page in pages.items():
         if route == "404.html":
             continue

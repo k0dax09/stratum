@@ -1,18 +1,6 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
-import { onMounted } from 'vue'
-import { useColorMode } from '@vueuse/core'
-
-// Both layouts share VitePress' stored preference; its app controls the root class.
-const mode = useColorMode({
-  storageKey: 'vitepress-theme-appearance',
-  initialValue: 'auto',
-  emitAuto: true,
-  onChanged: () => {},
-})
-onMounted(() => {
-  if (!['auto', 'light', 'dark'].includes(mode.value)) mode.value = 'auto'
-})
+import ThemeSelector from './ThemeSelector.vue'
 </script>
 
 <template>
@@ -20,12 +8,7 @@ onMounted(() => {
 
 <header class="site-header frame"><a class="brand" :href="withBase('/')" aria-label="Stratum"><img :src="withBase('/stratum.svg')" alt="">Stratum</a>
 <nav aria-label="Основная навигация"><a :href="withBase('/documentation/')">Документация</a><a :href="withBase('/roadmap.html')">Дорожная карта</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
-<fieldset class="theme-control" id="theme" aria-label="Цветовая тема">
-<legend class="sr-only">Цветовая тема</legend>
-<input id="theme-auto" type="radio" name="theme-mode" value="auto" v-model="mode"><label for="theme-auto" title="Системная"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg><span class="sr-only">Системная</span></label>
-<input id="theme-light" type="radio" name="theme-mode" value="light" v-model="mode"><label for="theme-light" title="Светлая"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1m0-14.2L17 7M7 17l-2.1 2.1"/></svg><span class="sr-only">Светлая</span></label>
-<input id="theme-dark" type="radio" name="theme-mode" value="dark" v-model="mode"><label for="theme-dark" title="Тёмная"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14a8.8 8.8 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"/></svg><span class="sr-only">Тёмная</span></label>
-</fieldset>
+<ThemeSelector id-prefix="landing" />
 </nav></header>
 <main class="frame">
 <section class="hero">
@@ -153,58 +136,6 @@ nav {
   gap:29px;
   font-size:15px;
   white-space:nowrap;
-}
-.theme-control {
-  display:flex;
-  align-items:center;
-  margin:0 0 0 4px;
-  padding:2px;
-  gap:2px;
-  border:1px solid var(--line);
-  border-radius:6px;
-  color:var(--muted);
-  min-width:0;
-  position:relative;
-}
-.sr-only,.theme-control input {
-  position:absolute;
-  clip-path:inset(50%);
-  width:1px;
-  height:1px;
-  overflow:hidden;
-  white-space:nowrap;
-  padding:0;
-  border:0;
-}
-.theme-control label {
-  display:grid;
-  place-items:center;
-  width:30px;
-  height:29px;
-  cursor:pointer;
-  border-radius:3px;
-  color:var(--muted);
-}
-.theme-control label:hover {
-  color:var(--ink);
-  background:color-mix(in srgb,var(--ink) 6%,transparent);
-}
-.theme-control input:checked+label {
-  background:color-mix(in srgb,var(--ink) 11%,transparent);
-  color:var(--ink);
-}
-.theme-control input:focus-visible+label {
-  outline:2px solid var(--focus);
-  outline-offset:1px;
-}
-.theme-control svg {
-  width:17px;
-  height:17px;
-  fill:none;
-  stroke:currentColor;
-  stroke-width:1.6;
-  stroke-linecap:round;
-  stroke-linejoin:round;
 }
 .hero {
   display:grid;
@@ -357,13 +288,6 @@ footer {
     gap:16px;
     flex-wrap:wrap;
     font-size:13px;
-  }
-  .theme-control {
-    margin-left:0;
-  }
-  .theme-control label {
-    width:29px;
-    height:29px;
   }
   .hero {
     grid-template-columns:1fr;

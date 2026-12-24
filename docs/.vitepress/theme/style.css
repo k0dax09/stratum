@@ -70,3 +70,12 @@
   .stratum-diagram { padding: 12px; }
   .stratum-diagram figcaption { padding-bottom: 12px; }
 }
+
+/* The same native radio control replaces VitePress' binary appearance switch. */
+.VPNavBarAppearance, .VPNavBarExtra, .VPNavScreenAppearance { display: none !important; }
+.docs-theme-control { display: none !important; margin-left: 12px !important; }
+.docs-mobile-theme { display: flex; align-items: center; justify-content: space-between; margin-top: 24px; font-size: 14px; }
+@media (min-width: 768px) { .docs-theme-control { display: flex !important; } }
+@media (min-width: 768px) and (max-width: 959px) {
+  .VPNavBarMenuLink { padding-inline: 6px !important; }
+}

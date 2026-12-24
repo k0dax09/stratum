@@ -31,8 +31,8 @@ export default defineConfig({
   },
   themeConfig: {
     logo: '/stratum.svg',
+    logoLink: process.env.DOCS_BASE || '/',
     nav: [
-      { text: 'Главная', link: '/' },
       { text: 'Документация', link: '/documentation/' },
       { text: 'Дорожная карта', link: '/roadmap' },
       { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
