@@ -137,6 +137,61 @@ class CandidateReviewTest(unittest.TestCase):
         self.assertEqual(index["releases"],[receipt["release"]])
         self.assertEqual((out/"packages"/(self.digest+".stratummod")).read_bytes(),self.raw)
 
+    def test_review_pin_prevents_substitution_by_another_valid_signed_package(self):
+        reviewed = self.run_review()
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        digest = json.loads(reviewed.stdout)["release"]["package_sha256"]
+        original_manifest = self.manifest.read_text()
+        pinned_manifest = original_manifest.replace(
+            "releases=[]", f'releases=[{{package="probe.stratummod",package_sha256="{digest}"}}]')
+        self.manifest.write_text(pinned_manifest)
+        with tempfile.TemporaryDirectory(prefix="registry-signing-key-") as keys:
+            key = Path(keys)/"registry.pem"
+            self.run_checked("openssl", "genpkey", "-algorithm", "ED25519", "-out", key)
+            def build(output):
+                return subprocess.run([sys.executable, SDK/"build_registry.py", "--manifest",
+                                       self.manifest, "--key", key, "--output", output,
+                                       "--core-bin", CORE], capture_output=True, text=True, timeout=30)
+
+            good = self.root/"exact"
+            result = build(good)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((good/"packages"/(digest+".stratummod")).read_bytes(), self.raw)
+
+            replacement = self.root/"replacement.stratummod"
+            self.artifact.write_text("print('different valid payload')\n")
+            self.run_checked(sys.executable, SDK/"pack_release.py", "--artifact", self.artifact,
+                             "--key", self.key, "--id", "probe", "--version", "1.0.0",
+                             "--publisher", "lab", "--author", "Lab", "--license", "MIT",
+                             "--schema", "ping", "--platform", "linux-x86_64-python3",
+                             "--package", replacement)
+            self.package.write_bytes(replacement.read_bytes())
+            blocked = self.root/"blocked"
+            result = build(blocked)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("package SHA-256 does not match review pin", result.stderr)
+            self.assertFalse(blocked.exists())
+            self.assertEqual(self.manifest.read_text(), pinned_manifest)
+
+            # This is a different *valid* package from the same publisher, not
+            # just a corrupted file that the existing signature check rejects.
+            self.manifest.write_text(original_manifest.replace(
+                "releases=[]", 'releases=[{package="probe.stratummod"}]'))
+            legacy = self.root/"legacy"
+            result = build(legacy)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            new_digest = hashlib.sha256(replacement.read_bytes()).hexdigest()
+            self.assertNotEqual(new_digest, digest)
+            self.assertEqual((legacy/"packages"/(new_digest+".stratummod")).read_bytes(),
+                             replacement.read_bytes())
+
+            for invalid in ('""', '"not-a-hash"', '"'+digest.upper()+'"', '123'):
+                with self.subTest(pin=invalid):
+                    self.manifest.write_text(pinned_manifest.replace('"'+digest+'"', invalid))
+                    result = build(self.root/"invalid")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((self.root/"invalid").exists())
+
     def test_unknown_publisher_refused_even_with_valid_signature_and_digest(self):
         self.write_manifest(None)
         self.assert_refused(self.run_review())
