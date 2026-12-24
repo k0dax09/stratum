@@ -62,31 +62,37 @@ def measure(db, query):
         db.set_progress_handler(None, 0)
 
 
+def add_semantic_cases(db):
+    db.executescript("""
+        UPDATE tasks SET detail='late' WHERE id=1;
+        INSERT INTO batches VALUES
+          (101000,'fixture','failed','lab','{"type":"inventory"}'),
+          (101001,'fixture','unrelated','lab','{"type":"os_release"}'),
+          (101002,'fixture','foreign','other','{"type":"inventory"}');
+        INSERT INTO tasks(id,batch_id,device_id,status,attempt,detail) VALUES
+          (101000,101000,'pc000','failed',1,'failed'),
+          (101001,101001,'pc000','applied',1,'unrelated'),
+          (101002,101002,'pc000','applied',1,'foreign');
+        INSERT INTO events(group_id,actor,event,object,attempt,at) VALUES
+          ('lab','agent/pc000','task.applied','1',1,100),
+          ('lab','agent/pc000','task.applied','01',1,101),
+          ('lab','agent/pc000','task.applied','1',2,102),
+          ('lab','agent/pc000','task.applied','invalid',1,102),
+          ('lab','agent/pc000','task.applied','99999999999999999999999999999',1,102),
+          ('lab','agent/pc000','task.applied','1',NULL,103),
+          ('lab','agent/pc001','task.applied','1',1,104),
+          ('other','agent/pc000','task.applied','1',1,105),
+          ('lab','agent/pc000','task.failed','1',1,106),
+          ('lab','agent/pc000','task.applied','101000',1,107),
+          ('lab','agent/pc000','task.applied','101001',1,108),
+          ('lab','agent/pc000','task.applied','101002',1,109);
+        DELETE FROM events WHERE actor='agent/pc002';
+    """)
+
+
 def semantics(query):
     with fixture(2) as db:
-        db.executescript("""
-            UPDATE tasks SET detail='late' WHERE id=1;
-            INSERT INTO batches VALUES
-              (1000,'fixture','failed','lab','{"type":"inventory"}'),
-              (1001,'fixture','unrelated','lab','{"type":"os_release"}'),
-              (1002,'fixture','foreign','other','{"type":"inventory"}');
-            INSERT INTO tasks(id,batch_id,device_id,status,attempt,detail) VALUES
-              (1000,1000,'pc000','failed',1,'failed'),
-              (1001,1001,'pc000','applied',1,'unrelated'),
-              (1002,1002,'pc000','applied',1,'foreign');
-            INSERT INTO events(group_id,actor,event,object,attempt,at) VALUES
-              ('lab','agent/pc000','task.applied','1',1,100),
-              ('lab','agent/pc000','task.applied','01',1,101),
-              ('lab','agent/pc000','task.applied','1',2,102),
-              ('lab','agent/pc000','task.applied','1',NULL,103),
-              ('lab','agent/pc001','task.applied','1',1,104),
-              ('other','agent/pc000','task.applied','1',1,105),
-              ('lab','agent/pc000','task.failed','1',1,106),
-              ('lab','agent/pc000','task.applied','1000',1,107),
-              ('lab','agent/pc000','task.applied','1001',1,108),
-              ('lab','agent/pc000','task.applied','1002',1,109);
-            DELETE FROM events WHERE actor='agent/pc002';
-        """)
+        add_semantic_cases(db)
         db.execute("PRAGMA query_only=ON")
         before = list(db.iterdump())
         for group in ("lab", "other", "empty", "missing"):

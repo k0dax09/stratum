@@ -70,17 +70,7 @@ pub(in crate::api) async fn policy_observations(
 ) -> Result<Option<Vec<PolicyObservationRow>>, Error> {
     let rows = db
         .query(
-            "SELECT d.id,d.last_seen_at,obs.at,obs.detail
-         FROM groups g LEFT JOIN devices d ON d.group_id=g.id
-         LEFT JOIN LATERAL (
-           SELECT ev.at,tt.detail FROM tasks tt JOIN batches b ON b.id=tt.batch_id
-           JOIN events ev ON ev.group_id=b.group_id AND ev.event='task.applied'
-               AND ev.actor='agent/' || tt.device_id AND ev.object=CAST(tt.id AS TEXT)
-               AND ev.attempt=tt.attempt
-           WHERE tt.device_id=d.id AND b.group_id=g.id AND tt.status='applied'
-             AND b.action::json ->> 'type'='inventory'
-           ORDER BY ev.id DESC LIMIT 1
-         ) obs ON true WHERE g.id=$1 ORDER BY d.id",
+            include_str!("sql/policy_observations.postgres.sql"),
             &[&group],
         )
         .await?;
