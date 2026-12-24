@@ -10,6 +10,9 @@ import sys
 import time
 from urllib.parse import urlencode
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from pack_release import MAX_PACKAGE
 
 TOPIC = "stratum-modules"

@@ -55,7 +55,7 @@ jobs:
           bash tests/sdk/python-wheel.sh "$PWD/sdk"
           bash tests/sdk/rust-crate.sh "$PWD"
           bash tests/sdk/go-source.sh "$PWD/sdk"
-          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry test_discover_github)
+          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry test_discover_github test_review_github_candidate)
           STRATUM_CORE_BIN="$GITHUB_WORKSPACE/core/target/debug/stratum-core" cargo +stable test --locked --manifest-path core/Cargo.toml registry_builder_static_tree_is_accepted_over_https -- --ignored --nocapture
       - name: Verify API drafts and disposable local HTTPS contracts
         run: |
