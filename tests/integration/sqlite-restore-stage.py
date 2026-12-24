@@ -27,7 +27,9 @@ def snapshot(path, extra=""):
         db.execute("INSERT INTO identities VALUES (?,'pc','agent','lab')", (b"x"*32,))
         db.execute("INSERT INTO batches VALUES (1,'admin','old-request','lab','{\"type\":\"inventory\"}')")
         db.execute("INSERT INTO tasks(batch_id,device_id,status,attempt,detail) VALUES (1,'pc','applied',1,'historical')")
-        db.execute("INSERT INTO events(group_id,actor,event,object,attempt) VALUES ('lab','agent/pc','task.applied','1',1)")
+        # The historical receipt has an explicit timestamp; system SQLite
+        # may predate unixepoch(), unlike the bundled core SQLite.
+        db.execute("INSERT INTO events(group_id,actor,event,object,attempt,at) VALUES ('lab','agent/pc','task.applied','1',1,1)")
         db.executescript(extra)
         db.commit()
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
