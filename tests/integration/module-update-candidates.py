@@ -136,7 +136,7 @@ def scenario(work, bounded=False):
                     (secrets.token_hex(8),group,json.dumps({"type":"module_status","id":id}))).fetchone()[0]
                 detail=json.dumps({"module":id,"state":state,"release":signed})
                 task=con.execute("INSERT INTO tasks(batch_id,device_id,status,attempt,detail) VALUES(?,?,'applied',1,?) RETURNING id",(batch,device,detail)).fetchone()[0]
-                con.execute("INSERT INTO events(group_id,actor,event,object,attempt,at) VALUES(?,?,'task.applied',?,1,coalesce(?,unixepoch()))",(group,"agent/"+device,str(task),at))
+                con.execute("INSERT INTO events(group_id,actor,event,object,attempt,at) VALUES(?,?,'task.applied',?,1,coalesce(?,CAST(strftime('%s','now') AS INTEGER)))",(group,"agent/"+device,str(task),at))
             return task
         seed("probe",None,"missing")
         assert get()["status"]=="missing"
