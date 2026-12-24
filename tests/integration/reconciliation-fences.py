@@ -94,20 +94,20 @@ def scenario(stand):
             ("pc-b","other",None,"stopped",1),("pc-d","lab",None,"open",1),
             ("pc-d","lab",None,"stopped",0)),1):
             rollout=f"roll-{index}"
-            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at) VALUES(?,?,?,?,?)",
+            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at,created_at) VALUES(?,?,?,?,?,1)",
                        (rollout,"{}",phase,"fixture" if phase=="stopped" else None,
                         1 if phase=="stopped" else None))
             bid=db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES('admin',?,?,?) RETURNING id",
                            (rollout,group,'{"type":"inventory"}')).fetchone()[0]
-            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES(?,'test',?)",(rollout,bid))
+            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id,approved_at) VALUES(?,'test',?,1)",(rollout,bid))
             db.execute("INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until) VALUES(?,?,?,?,?)",
                        (bid,device,"leased" if lease is not None else "queued",attempt,lease))
         # Exercise the real DB page limit/cursor in a separate scoped group.
         for index in range(53):
             rollout=f"page-{index}"
-            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at) VALUES(?,?,'stopped','fixture',1)",(rollout,"{}"))
+            db.execute("INSERT INTO rollout_plans(id,plan,phase,reason,stopped_at,created_at) VALUES(?,?,'stopped','fixture',1,1)",(rollout,"{}"))
             bid=db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES('admin',?,'other','{}') RETURNING id",(rollout,)).fetchone()[0]
-            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id) VALUES(?,'test',?)",(rollout,bid))
+            db.execute("INSERT INTO rollout_stages(rollout_id,stage,batch_id,approved_at) VALUES(?,'test',?,1)",(rollout,bid))
             db.execute("INSERT INTO tasks(batch_id,device_id,status,attempt) VALUES(?,'pc-b','queued',1)",(bid,))
         # Expired actual issue (synthetic DB-time advancement only; no host action).
         db.execute("UPDATE service_operation_issues SET issued_at=?,deadline=? WHERE operation_id=?",
