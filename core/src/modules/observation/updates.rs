@@ -94,7 +94,7 @@ fn observed_signed(row: &ModuleObservationRow) -> Option<module_bundle::SignedRe
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct UpdateCandidate {
     release: module_bundle::Release,
     permission_added: Vec<String>,
@@ -185,6 +185,37 @@ pub(crate) fn update_projection(
     now: i64,
     catalog: &crate::module_catalog::Catalog,
 ) -> UpdateResponse {
+    let (mut result, version) = review_current(group, module, device, row, now, catalog);
+    if let (Some(version), Some(installed)) = (version, result.installed.as_ref()) {
+        let (candidates, uncomparable, policy) = candidate_list(installed, catalog, version);
+        result.status = candidate_status(candidates.len(), uncomparable, policy);
+        result.candidates = candidates;
+        result.excluded_uncomparable = uncomparable;
+        result.excluded_policy = policy;
+    }
+    result
+}
+
+fn candidate_status(count: usize, uncomparable: usize, policy: usize) -> UpdateStatus {
+    if count > 0 {
+        UpdateStatus::Candidates
+    } else if uncomparable > 0 || policy > 0 {
+        UpdateStatus::NoComparableLater
+    } else {
+        UpdateStatus::NoLaterLocalRelease
+    }
+}
+
+/// Every device must independently prove freshness and its exact signed
+/// catalog release before any candidate result can be reused.
+fn review_current(
+    group: String,
+    module: String,
+    device: String,
+    row: ModuleObservationRow,
+    now: i64,
+    catalog: &crate::module_catalog::Catalog,
+) -> (UpdateResponse, Option<[u64; 3]>) {
     let observation = observe(&row, &module);
     let mut result = UpdateResponse {
         group,
@@ -201,7 +232,7 @@ pub(crate) fn update_projection(
         candidates: Vec::new(),
     };
     let Some(observed) = result.observation.as_ref() else {
-        return result;
+        return (result, None);
     };
     if result
         .latest_task
@@ -212,34 +243,34 @@ pub(crate) fn update_projection(
             .is_none_or(|age| !(0..=UPDATE_OBSERVATION_SECONDS).contains(&age))
     {
         result.status = UpdateStatus::Stale;
-        return result;
+        return (result, None);
     }
     match observed.state {
         LifecycleState::Installed => {}
         LifecycleState::Removed => {
             result.status = UpdateStatus::Removed;
-            return result;
+            return (result, None);
         }
         LifecycleState::Missing => {
             result.status = UpdateStatus::Missing;
-            return result;
+            return (result, None);
         }
         LifecycleState::InvalidReport => {
             result.status = UpdateStatus::InvalidReport;
-            return result;
+            return (result, None);
         }
     }
     let Some(signed) = observed_signed(&row) else {
         result.status = UpdateStatus::CurrentReleaseUnverified;
-        return result;
+        return (result, None);
     };
     let Some(pinned) = catalog.get(&signed.release.id, &signed.release.version) else {
         result.status = UpdateStatus::CurrentReleaseUnverified;
-        return result;
+        return (result, None);
     };
     if pinned.release.publisher != signed.release.publisher {
         result.status = UpdateStatus::PublisherMismatch;
-        return result;
+        return (result, None);
     }
     if pinned != &signed
         || catalog
@@ -248,25 +279,14 @@ pub(crate) fn update_projection(
             .is_err()
     {
         result.status = UpdateStatus::CurrentReleaseUnverified;
-        return result;
+        return (result, None);
     }
     result.installed = Some(signed.release.clone());
     let Some(version) = stable_version(&signed.release.version) else {
         result.status = UpdateStatus::UnsupportedVersion;
-        return result;
+        return (result, None);
     };
-    let (candidates, uncomparable, policy) = candidate_list(&signed.release, catalog, version);
-    result.status = if !candidates.is_empty() {
-        UpdateStatus::Candidates
-    } else if uncomparable > 0 || policy > 0 {
-        UpdateStatus::NoComparableLater
-    } else {
-        UpdateStatus::NoLaterLocalRelease
-    };
-    result.candidates = candidates;
-    result.excluded_uncomparable = uncomparable;
-    result.excluded_policy = policy;
-    result
+    (result, Some(version))
 }
 
 #[derive(Serialize)]
@@ -301,14 +321,40 @@ pub(crate) fn overview_projection(
     now: i64,
     catalog: &crate::module_catalog::Catalog,
 ) -> UpdateOverview {
+    overview_projection_with(group, module, rows, now, catalog, candidate_list)
+}
+struct CandidateSummary {
+    status: UpdateStatus,
+    excluded_uncomparable: usize,
+    excluded_policy: usize,
+    count: usize,
+    highest: Option<UpdateCandidate>,
+}
+
+fn overview_projection_with(
+    group: String,
+    module: String,
+    rows: Vec<ModuleObservationRow>,
+    now: i64,
+    catalog: &crate::module_catalog::Catalog,
+    mut compare: impl FnMut(
+        &module_bundle::Release,
+        &crate::module_catalog::Catalog,
+        [u64; 3],
+    ) -> (Vec<UpdateCandidate>, usize, usize),
+) -> UpdateOverview {
     let mut counts: std::collections::BTreeMap<_, _> = UpdateStatus::ALL
         .into_iter()
         .map(|status| (status.as_str(), 0))
         .collect();
     let mut items = Vec::with_capacity(rows.len());
+    // Request-local summary keyed by canonical installed version. One catalog
+    // and module apply to the entire roster; review_current already matched
+    // each release's full signed metadata against that immutable catalog.
+    // Never cache an observation or trust decision, only candidate comparison.
+    let mut summaries = std::collections::BTreeMap::<[u64; 3], CandidateSummary>::new();
     for row in rows {
-        // Exactly the same receipt and catalog comparison as the point call.
-        let projection = update_projection(
+        let (projection, version) = review_current(
             group.clone(),
             module.clone(),
             row.id.clone(),
@@ -316,18 +362,35 @@ pub(crate) fn overview_projection(
             now,
             catalog,
         );
-        *counts.entry(projection.status.as_str()).or_default() += 1;
+        let summary = match (version, projection.installed.as_ref()) {
+            (Some(version), Some(installed)) => {
+                Some(summaries.entry(version).or_insert_with(|| {
+                    let (candidates, uncomparable, policy) = compare(installed, catalog, version);
+                    let count = candidates.len();
+                    CandidateSummary {
+                        status: candidate_status(count, uncomparable, policy),
+                        excluded_uncomparable: uncomparable,
+                        excluded_policy: policy,
+                        count,
+                        highest: candidates.into_iter().next(),
+                    }
+                }))
+            }
+            _ => None,
+        };
+        let status = summary.as_ref().map_or(projection.status, |s| s.status);
+        *counts.entry(status.as_str()).or_default() += 1;
         items.push(UpdateOverviewItem {
             device: projection.device,
-            status: projection.status,
+            status,
             last_seen_at: projection.last_seen_at,
             latest_task: projection.latest_task,
             observation: projection.observation,
             installed: projection.installed,
-            excluded_uncomparable: projection.excluded_uncomparable,
-            excluded_policy: projection.excluded_policy,
-            candidate_count: projection.candidates.len(),
-            highest_candidate: projection.candidates.into_iter().next(),
+            excluded_uncomparable: summary.as_ref().map_or(0, |s| s.excluded_uncomparable),
+            excluded_policy: summary.as_ref().map_or(0, |s| s.excluded_policy),
+            candidate_count: summary.as_ref().map_or(0, |s| s.count),
+            highest_candidate: summary.and_then(|s| s.highest.clone()),
         });
     }
     items.sort_by(|a, b| a.device.cmp(&b.device));
@@ -465,5 +528,128 @@ mod projection_contract_tests {
         assert_eq!(json["items"][1]["device"], "z");
         assert_eq!(json["items"][1]["status"], "stale");
         assert_eq!(json["roster_limit"], 64);
+    }
+
+    #[test]
+    fn overview_reuses_candidates_per_verified_install_and_preserves_point_contract() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let temp = tempfile::tempdir().unwrap();
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+        let key = signer.public_key().as_ref().try_into().unwrap();
+        let mut releases = Vec::new();
+        for (version, permissions) in [
+            ("1.0.0", vec!["inventory.read"]),
+            ("2.0.0", vec!["os_release.read"]),
+            ("10.0.0", vec!["inventory.read", "service.read"]),
+            ("3.0.0-rc1", vec!["inventory.read"]),
+        ] {
+            let artifact = format!("# {version}\n");
+            let digest = ring::digest::digest(&ring::digest::SHA256, artifact.as_bytes());
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let release = module_bundle::Release {
+                id: "probe".into(),
+                version: version.into(),
+                protocol: 1,
+                schema: "read_report".into(),
+                platform: "linux-x86_64-python3".into(),
+                publisher: "lab".into(),
+                author: "Lab".into(),
+                license: "Apache-2.0".into(),
+                permissions: permissions.into_iter().map(str::to_owned).collect(),
+                size: artifact.len() as u64,
+                sha256: hex(digest.as_ref()),
+            };
+            let signature = hex(signer
+                .sign(&module_bundle::signing_bytes(&release))
+                .as_ref());
+            let signed = module_bundle::SignedRelease { release, signature };
+            let dir = temp.path().join("probe").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("release.json"),
+                serde_json::to_vec(&signed).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(dir.join("module"), artifact).unwrap();
+            releases.push(signed);
+        }
+        let catalog = crate::module_catalog::Catalog::open(temp.path(), "lab".into(), key).unwrap();
+        let installed = |id: &str, signed: &module_bundle::SignedRelease, received| {
+            let mut row = missing(id, received, 1, "applied");
+            row.detail =
+                Some(json!({"module":"probe","state":"installed","release":signed}).to_string());
+            row
+        };
+        let mut forged = releases[0].clone();
+        forged.signature = "aa".repeat(64);
+        let make_rows = || {
+            let mut rows: Vec<_> = (0..60)
+                .map(|i| installed(&format!("pc{i:02}"), &releases[0], 1000))
+                .collect();
+            rows.push(installed("second", &releases[1], 1000));
+            rows.push(installed("stale", &releases[0], 699));
+            rows.push(installed("forged", &forged, 1000));
+            rows.push(missing("missing", 1000, 1, "applied"));
+            rows
+        };
+        let mut comparisons = 0;
+        let overview = overview_projection_with(
+            "lab".into(),
+            "probe".into(),
+            make_rows(),
+            1000,
+            &catalog,
+            |release, catalog, version| {
+                comparisons += 1;
+                candidate_list(release, catalog, version)
+            },
+        );
+        assert_eq!(
+            comparisons, 2,
+            "only distinct exact installed releases require comparison"
+        );
+        let overview = serde_json::to_value(overview).unwrap();
+        assert_eq!(overview["counts"]["candidates"], 61);
+        assert_eq!(overview["counts"]["stale"], 1);
+        assert_eq!(overview["counts"]["current_release_unverified"], 1);
+        assert_eq!(overview["counts"]["missing"], 1);
+        for row in make_rows() {
+            let device = row.id.clone();
+            let point = serde_json::to_value(update_projection(
+                "lab".into(),
+                "probe".into(),
+                device.clone(),
+                row,
+                1000,
+                &catalog,
+            ))
+            .unwrap();
+            let item = overview["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["device"] == device)
+                .unwrap();
+            for field in [
+                "status",
+                "installed",
+                "observation",
+                "latest_task",
+                "last_seen_at",
+                "excluded_uncomparable",
+                "excluded_policy",
+            ] {
+                assert_eq!(item[field], point[field], "{device}: {field}");
+            }
+            let candidates = point["candidates"].as_array().unwrap();
+            assert_eq!(item["candidate_count"], candidates.len());
+            assert_eq!(
+                item["highest_candidate"],
+                candidates
+                    .first()
+                    .unwrap_or(&serde_json::Value::Null)
+                    .clone()
+            );
+        }
     }
 }
