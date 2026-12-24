@@ -13,7 +13,7 @@ enum Manager {
 fn manager(os: &str) -> Option<Manager> {
     let id = os_field(os, "ID")?;
     match id {
-        "cachyos" | "architecture" => Some(Manager::Pacman),
+        "architecture" => Some(Manager::Pacman),
         "altlinux" | "alt" => Some(Manager::Rpm),
         _ => None,
     }
@@ -255,7 +255,8 @@ mod tests {
             manager("ID=\"altlinux\"\nVERSION_ID=11.0"),
             Some(Manager::Rpm)
         );
-        assert_eq!(manager("ID=cachyos\nID_LIKE=arch"), Some(Manager::Pacman));
+        assert_eq!(manager("ID=architecture"), Some(Manager::Pacman));
+        assert_eq!(manager("ID=unknown\nID_LIKE=arch"), None);
         assert_eq!(manager("ID=debian"), None);
     }
 
