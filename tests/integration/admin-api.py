@@ -115,6 +115,14 @@ def scenario(client, work):
     assert all(task["status"] == "applied" and task["attempt"] == 1 for task in results)
     after = api("GET", "/v1/devices/{id}", 200, token=viewer, path=card_path)
     assert after["last_seen_at"] is not None and after["last_inventory"] is not None
+    observed = after["last_inventory"]
+    assert observed == json.loads(next(task["detail"] for task in results if task["device"] == "pc-a"))
+    assert observed["logical_cpus"] > 0 and observed["ram_bytes"] > 0
+    assert 0 <= observed["root_available_bytes"] <= observed["root_total_bytes"]
+    assert observed["distribution"] and observed["architecture"]
+    assert observed["module_read_report_protocol"] == 1
+    assert isinstance(observed["module_install_platforms"], list)
+    assert isinstance(observed["script_engines"], list)
 
     # An issued batch cannot be cancelled. A read-only package task is
     # cancelled before claim, so no package command is executed.
