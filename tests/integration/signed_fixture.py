@@ -18,8 +18,8 @@ def prepare_module_releases(work, versions=("1.0.0", "2.0.0")):
     assert len(der) == 44 and der[:12].hex() == "302a300506032b6570032100"
     artifact = work / "probe"
     subprocess.run(
-        ["go", "-C", str(REPO / "sdk/go"), "build", "-trimpath", "-buildvcs=false",
-         "-o", artifact, "./cmd/probe"],
+        ["go", "build", "-trimpath", "-buildvcs=false",
+         "-o", artifact, "./cmd/probe"], cwd=REPO / "sdk/go",
         env={**CLEAN_ENV, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local",
              "GOPROXY": "off", "GOSUMDB": "off"}, check=True, capture_output=True, timeout=60)
     staging = work / "catalog"
