@@ -1,5 +1,6 @@
 {
   "devDependencies": {
-    "vitepress": "^1.6.4"
+    "vitepress": "^1.6.4",
+    "@vueuse/core": "12.8.2"
   }
 }

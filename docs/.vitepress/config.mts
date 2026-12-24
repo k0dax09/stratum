@@ -32,23 +32,31 @@ export default defineConfig({
   themeConfig: {
     logo: '/stratum.svg',
     nav: [
-      { text: 'Документация', link: '/guide/status' },
+      { text: 'Главная', link: '/' },
+      { text: 'Документация', link: '/documentation/' },
       { text: 'Дорожная карта', link: '/roadmap' },
       { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
     ],
-    search: { provider: 'local' },
+    search: { provider: 'local', options: { translations: {
+      button: { buttonText: 'Поиск', buttonAriaLabel: 'Поиск по документации' },
+      modal: {
+        noResultsText: 'Ничего не найдено',
+        resetButtonTitle: 'Сбросить поиск',
+        footer: { selectText: 'выбрать', navigateText: 'перемещение', closeText: 'закрыть' }
+      }
+    } } },
     outline: { label: 'На этой странице', level: [2, 3] },
     sidebar: [
       { text: 'Начало работы', items: [
-        { text: 'Обзор', link: '/' },
+        { text: 'Обзор', link: '/documentation/' },
         { text: 'Текущее состояние', link: '/guide/status' },
+        { text: 'Первый запуск', link: '/guide/first-run' },
+        { text: 'Установка и агенты', link: '/guide/installation' },
         { text: 'Приёмка alpha-показа', link: '/guide/alpha-demo' },
         { text: 'Нативная приёмка кандидата', link: '/guide/alpha-candidate' },
         { text: 'Репетиция восстановления SQLite', link: '/guide/sqlite-restore-stage' },
         { text: 'Сборка и проверка', link: '/guide/core' },
         { text: 'Разработка и проверки', link: '/guide/development' },
-        { text: 'Первый запуск', link: '/guide/first-run' },
-        { text: 'Установка и агенты', link: '/guide/installation' },
         { text: 'Командная строка', link: '/guide/cli' },
         { text: 'Сводка для диагностики', link: '/guide/support-export' },
       ] },
@@ -78,6 +86,8 @@ export default defineConfig({
     ],
     docFooter: { prev: 'Предыдущая', next: 'Следующая' },
     darkModeSwitchLabel: 'Тема',
+    lightModeSwitchTitle: 'Светлая тема',
+    darkModeSwitchTitle: 'Тёмная тема',
     sidebarMenuLabel: 'Разделы',
     returnToTopLabel: 'Наверх',
   },

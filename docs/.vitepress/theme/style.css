@@ -1,8 +1,72 @@
 :root {
-  --vp-c-brand-1: #6046d8;
-  --vp-c-brand-2: #745ce0;
-  --vp-c-brand-3: #8a76e7;
-  --vp-c-brand-soft: rgba(96, 70, 216, .12);
-  --vp-home-hero-name-color: #6046d8;
+  --vp-font-family-base: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --vp-c-bg: #fafafa;
+  --vp-c-bg-alt: #f3f3f5;
+  --vp-c-bg-elv: #fff;
+  --vp-c-bg-soft: #f1f1f4;
+  --vp-c-text-1: #242424;
+  --vp-c-text-2: #5d5e67;
+  --vp-c-text-3: #70717b;
+  --vp-c-divider: #d9d9df;
+  --vp-c-gutter: #e1e1e6;
+  --vp-c-border: #d4d4dc;
+  --vp-c-brand-1: #5942c0;
+  --vp-c-brand-2: #6851d4;
+  --vp-c-brand-3: #6d56d9;
+  --vp-c-brand-soft: #ece8ff;
+  --vp-code-block-bg: #efeff3;
+  --stratum-figure-bg: #f5f5f7;
+  --stratum-node-bg: #fff;
+  --stratum-primary-bg: #ece8ff;
+  --stratum-stop: #a13838;
 }
-.VPDoc .content-container { max-width: 760px !important; }
+.dark {
+  --vp-c-bg: #161719;
+  --vp-c-bg-alt: #1d1e22;
+  --vp-c-bg-elv: #24252a;
+  --vp-c-bg-soft: #222328;
+  --vp-c-text-1: #f0f0f2;
+  --vp-c-text-2: #b5b5bf;
+  --vp-c-text-3: #9697a2;
+  --vp-c-divider: #383940;
+  --vp-c-gutter: #303139;
+  --vp-c-border: #44454e;
+  --vp-c-brand-1: #b8aafa;
+  --vp-c-brand-2: #a597f0;
+  --vp-c-brand-3: #8b79e8;
+  --vp-c-brand-soft: #30294c;
+  --vp-code-block-bg: #202126;
+  --stratum-figure-bg: #1d1e22;
+  --stratum-node-bg: #25262c;
+  --stratum-primary-bg: #332c51;
+  --stratum-stop: #f2a2a2;
+}
+.VPNavBarTitle .title { font-size: 19px; font-weight: 700; letter-spacing: -.035em; }
+.dark .VPNavBarTitle .logo { filter: brightness(1.65); }
+.VPDoc .content-container { max-width: 790px !important; }
+.VPSidebar .group + .group { border-top-color: var(--vp-c-divider); }
+.VPSidebarItem.level-0 > .item .text { font-size: 12px; letter-spacing: .025em; font-weight: 700; }
+.VPSidebarItem.level-1 .text { font-size: 13px; line-height: 1.55; }
+.VPSidebarItem.is-active > .item .link .text { font-weight: 650; }
+.vp-doc h1 { font-size: clamp(30px, 4vw, 42px); letter-spacing: -.042em; line-height: 1.15; }
+.vp-doc h2 { letter-spacing: -.025em; padding-top: 30px; }
+.vp-doc p, .vp-doc li { line-height: 1.75; }
+.vp-doc div[class*="language-"] { border: 1px solid var(--vp-c-divider); border-radius: 7px; }
+.vp-doc table { border-radius: 4px; }
+.stratum-diagram { margin: 24px 0 30px; padding: 22px; background: var(--stratum-figure-bg); border: 1px solid var(--vp-c-divider); border-radius: 8px; }
+.stratum-diagram figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding-bottom: 19px; }
+.stratum-diagram figcaption strong { font-size: 16px; letter-spacing: -.025em; }
+.stratum-diagram figcaption span { color: var(--vp-c-text-2); font-size: 12px; }
+.vp-doc .stratum-diagram-note { border-top: 1px solid var(--vp-c-divider); margin: 18px 0 0; padding-top: 12px; color: var(--vp-c-text-2); font-size: 12px; line-height: 1.55; }
+.stratum-stop { color: var(--stratum-stop); font-weight: 650; margin-right: 5px; }
+.stratum-diagram:has(.stratum-topology) { background: transparent; border: 0; padding: 0; }
+.stratum-topology { width: 100%; height: auto; display: block; color: var(--vp-c-text-2); }
+.stratum-topology text { font-family: var(--vp-font-family-base); }
+/* Diagrams maintain readable labels; only the figure viewport scrolls on narrow screens. */
+.stratum-diagram-scroll { overflow-x: auto; max-width: 100%; }
+.stratum-diagram-scroll:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 3px; }
+.stratum-topology { min-width: 560px; }
+@media (max-width: 560px) {
+  .stratum-diagram { padding: 12px; }
+  .stratum-diagram figcaption { padding-bottom: 12px; }
+}

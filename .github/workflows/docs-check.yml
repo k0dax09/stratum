@@ -16,6 +16,7 @@ on:
       - 'core/src/scripts/**'
       - 'core/src/runtime/publisher_policy_document.rs'
       - 'tools/check-docs.py'
+      - 'tools/check-site-build.py'
       - 'tools/test_check_docs.py'
       - 'tools/check-module-api.py'
       - 'tools/generate-module-api.py'
@@ -48,6 +49,7 @@ jobs:
       - run: ./docs/node_modules/.bin/vitepress build docs
         env:
           DOCS_BASE: /stratum/
+      - run: python3 tools/check-site-build.py docs/.vitepress/dist
       - name: Check repository map and privacy boundary
         run: |
           test -f docs/.vitepress/dist/architecture/repository.html
