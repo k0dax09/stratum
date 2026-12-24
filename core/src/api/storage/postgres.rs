@@ -1,9 +1,9 @@
 //! PostgreSQL v1 implementation of server storage.
 //! HTTP authorization, validation and JSON interpretation belong to the API.
 use super::{
-    lease_seconds, DeviceCard, DeviceSummary, ModuleClaimPolicy, PolicyObservationRow,
-    ScopedIdentity, TaskAgent, TaskError, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
-    MODULE_TRUST_EVENT,
+    lease_seconds, ClaimCapabilities, DeviceCard, DeviceSummary, ModuleClaimPolicy,
+    ModuleObservationRow, PolicyObservationRow, ScopedIdentity, TaskAgent, TaskError,
+    MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
 use tokio_postgres::{Client, Error, Transaction};
@@ -101,6 +101,79 @@ pub(in crate::api) async fn policy_observations(
     Ok(Some(result))
 }
 
+pub(in crate::api) async fn module_observations(
+    db: &impl tokio_postgres::GenericClient,
+    group: &str,
+    module: &str,
+    device: Option<&str>,
+) -> Result<Option<Vec<ModuleObservationRow>>, Error> {
+    let rows = db
+        .query(
+            include_str!("sql/module_observations.postgres.sql"),
+            &[&group, &module, &device],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut result = Vec::new();
+    for row in rows {
+        if let Some(id) = row.try_get(0)? {
+            result.push(ModuleObservationRow {
+                id,
+                last_seen_at: row.try_get(1)?,
+                latest_task_id: row.try_get(2)?,
+                latest_task_status: row.try_get(3)?,
+                observed_task_id: row.try_get(4)?,
+                received_at: row.try_get(5)?,
+                action: row.try_get(6)?,
+                detail: row.try_get(7)?,
+            });
+        }
+    }
+    Ok(Some(result))
+}
+
+pub(in crate::api) async fn module_overview(
+    db: &mut Client,
+    group: &str,
+    module: &str,
+) -> Result<Option<(Vec<ModuleObservationRow>, i64)>, crate::api::ApiError> {
+    use super::MODULE_OVERVIEW_LIMIT;
+    use crate::api::ApiError;
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    let count: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM (SELECT id FROM devices WHERE group_id=$1 LIMIT $2) AS bounded",
+            &[&group, &(MODULE_OVERVIEW_LIMIT + 1)],
+        )
+        .await?
+        .try_get(0)?;
+    if count > MODULE_OVERVIEW_LIMIT {
+        return Err(ApiError::conflict(
+            "group update overview exceeds 64 devices",
+        ));
+    }
+    let rows = module_observations(&tx, group, module, None).await?;
+    if rows.as_ref().is_some_and(|rows| rows.len() as i64 != count) {
+        return Err(ApiError::internal("module overview roster mismatch"));
+    }
+    let now = tx
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint",
+            &[],
+        )
+        .await?
+        .try_get::<_, i64>(0)?;
+    tx.commit().await?;
+    Ok(rows.map(|rows| (rows, now)))
+}
+
 pub(in crate::api) async fn device_card(
     db: &impl tokio_postgres::GenericClient,
     id: &str,
@@ -130,7 +203,7 @@ pub(in crate::api) async fn device_card(
 
 // Every PostgreSQL writer must share this gate; sequence values alone
 // do not establish commit ordering for cursor reads.
-const WRITER_GATE: &str = "SELECT pg_advisory_xact_lock(821243, 1)";
+pub(super) const WRITER_GATE: &str = "SELECT pg_advisory_xact_lock(821243, 1)";
 
 mod admin;
 pub(in crate::api) use admin::{
@@ -143,11 +216,15 @@ pub(in crate::api) use credentials::{
     credential_reserved, enroll, issue_invitation, reissue, revoke, CredentialError,
 };
 mod dispatch;
-pub(in crate::api) use dispatch::{cancel_batch, dispatch, DispatchActor, DispatchError};
+pub(in crate::api) use dispatch::{
+    cancel_batch, dispatch, preview_install, DispatchActor, DispatchError,
+};
 mod recovery;
+mod recovery_health;
 pub(in crate::api) use recovery::{
     accept_recovery_proof, inspect_recovery_proof, issue_recovery_challenge, register_recovery_key,
 };
+pub(in crate::api) use recovery_health::{accept_health_proof, issue_health_challenge};
 mod rollout;
 pub(in crate::api) use rollout::{
     create_rollout, get_rollout, get_stage, list_rollouts, recovery_view, stop_rollout,
@@ -155,8 +232,8 @@ pub(in crate::api) use rollout::{
 };
 mod tasks;
 #[cfg(test)]
-pub(in crate::api) use tasks::claim_task;
-pub(in crate::api) use tasks::{claim_task_capable, report_task};
+pub(in crate::api) use tasks::{claim_task, report_task};
+pub(in crate::api) use tasks::{claim_task_capable, report_task_verified};
 
 #[cfg(test)]
 mod tests {
@@ -292,6 +369,51 @@ mod tests {
         assert_eq!(observations[1].id, "z-pc");
         assert_eq!(observations[1].received_at, Some(211));
         assert_eq!(observations[1].detail.as_deref(), Some("older"));
+        // Same group/exact module and receipt-order projection, without new schema.
+        db.batch_execute(
+            "INSERT INTO batches(actor,request_key,group_id,action) VALUES
+                ('op','obs-install','z-lab','{\"type\":\"module_install\",\"release\":{\"release\":{\"id\":\"probe\"}}}'),
+                ('op','obs-status','z-lab','{\"type\":\"module_status\",\"id\":\"probe\"}'),
+                ('op','obs-failed','z-lab','{\"type\":\"module_remove\",\"id\":\"probe\"}'),
+                ('op','obs-other','z-lab','{\"type\":\"module_status\",\"id\":\"other\"}'),
+                ('op','obs-foreign','A-other','{\"type\":\"module_status\",\"id\":\"probe\"}');
+             INSERT INTO tasks(batch_id,device_id,status,attempt,detail)
+               SELECT id,'z-pc',CASE WHEN request_key='obs-failed' THEN 'failed' ELSE 'applied' END,1,request_key
+               FROM batches WHERE request_key LIKE 'obs-%' ORDER BY id;
+             INSERT INTO events(group_id,actor,event,object,attempt,at)
+               SELECT b.group_id,'agent/z-pc','task.applied',t.id::text,1,310
+               FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key='obs-status';
+             INSERT INTO events(group_id,actor,event,object,attempt,at)
+               SELECT b.group_id,'agent/z-pc','task.applied',t.id::text,1,311
+               FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key='obs-install';
+             INSERT INTO events(group_id,actor,event,object,attempt,at)
+               SELECT b.group_id,'agent/z-pc','task.applied',t.id::text,1,312
+               FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key IN ('obs-other','obs-foreign');",
+        ).await.unwrap();
+        assert!(module_observations(&db, "missing", "probe", None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(module_observations(&db, "empty", "probe", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        let modules = module_observations(&db, "z-lab", "probe", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(modules.len(), 2);
+        assert_eq!(modules[0].id, "A-pc");
+        assert_eq!(modules[0].observed_task_id, None);
+        assert_eq!(modules[1].id, "z-pc");
+        assert_eq!(modules[1].received_at, Some(311));
+        assert_eq!(modules[1].detail.as_deref(), Some("obs-install"));
+        assert_eq!(modules[1].latest_task_status.as_deref(), Some("failed"));
+        assert_ne!(modules[1].observed_task_id, modules[1].latest_task_id);
+        db.batch_execute("DELETE FROM events WHERE at IN (310,311,312);
+            DELETE FROM tasks WHERE batch_id IN (SELECT id FROM batches WHERE request_key LIKE 'obs-%');
+            DELETE FROM batches WHERE request_key LIKE 'obs-%';").await.unwrap();
         // Keep original fixture event counts for the following tests.
         db.execute("DELETE FROM events WHERE at IN (210,211,212)", &[])
             .await
@@ -304,6 +426,7 @@ mod tests {
         // Upgrade only after every v1 test finishes.
         rollout::tests::verify(&mut db).await;
         tasks::tests::verify_catalog_fence(&mut db).await;
+        tasks::tests::verify_service_capability_fence(&mut db).await;
         drop(db);
         io.await.unwrap().unwrap();
         println!("PASS: production PostgreSQL v1 read + task storage on the private PostgreSQL 18 socket");

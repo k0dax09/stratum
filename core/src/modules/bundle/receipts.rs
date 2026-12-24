@@ -1,6 +1,6 @@
 //! Typed release pins and bounded receipt/operation contracts, without filesystem access.
 use super::metadata::{decode_hex, valid_signed_shape, valid_version, Release, SignedRelease};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +116,16 @@ pub(crate) fn valid_status_receipt(id: &str, detail: &str) -> bool {
             }
     })
 }
+fn present_service_names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::<String>::deserialize(d)?;
+    if names.is_empty() {
+        return Err(serde::de::Error::custom(
+            "present services must not be empty",
+        ));
+    }
+    Ok(names)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InvokeInput {
@@ -124,6 +134,12 @@ pub(crate) enum InvokeInput {
         inventory: bool,
         os_release: bool,
         packages: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "present_service_names"
+        )]
+        services: Vec<String>,
     },
     PackageAssess {
         package: String,
@@ -137,10 +153,11 @@ impl InvokeInput {
                 inventory,
                 os_release,
                 packages,
+                services,
             } => {
                 use stratum_module_sdk::read_report as report;
                 release.schema == report::SCHEMA
-                    && (*inventory || *os_release || !packages.is_empty())
+                    && (*inventory || *os_release || !packages.is_empty() || !services.is_empty())
                     && packages.len() <= report::MAX_PACKAGES
                     && packages.iter().all(|p| report::package_name(p))
                     && packages
@@ -148,6 +165,13 @@ impl InvokeInput {
                         .collect::<std::collections::BTreeSet<_>>()
                         .len()
                         == packages.len()
+                    && services.len() <= report::MAX_SERVICES
+                    && services.iter().all(|name| report::service_name(name))
+                    && services
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == services.len()
                     && self
                         .requested_capabilities()
                         .iter()
@@ -173,6 +197,7 @@ impl InvokeInput {
             inventory,
             os_release,
             packages,
+            services,
         } = self
         {
             let mut capabilities = Vec::new();
@@ -184,6 +209,9 @@ impl InvokeInput {
             }
             if !packages.is_empty() {
                 capabilities.push("package.read");
+            }
+            if !services.is_empty() {
+                capabilities.push("service.read");
             }
             capabilities
         } else {
@@ -239,4 +267,58 @@ pub(crate) fn valid_invoke_receipt(release: &Release, input: &InvokeInput, detai
                 _ => false,
             }
     })
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn service_invocation_requires_exact_declared_read_capability_and_bounded_units() {
+        let mut release = Release {
+            id: "report".into(),
+            version: "1.0.0".into(),
+            protocol: 1,
+            schema: "read_report".into(),
+            platform: "linux-x86_64-static".into(),
+            publisher: "lab".into(),
+            author: "Lab".into(),
+            license: "Apache-2.0".into(),
+            permissions: vec!["service.read".into()],
+            size: 128,
+            sha256: "ab".repeat(32),
+        };
+        let invocation = |services: serde_json::Value| json!({"kind":"read_report","inventory":false,"os_release":false,"packages":[],"services":services});
+        let input: InvokeInput =
+            serde_json::from_value(invocation(json!(["sshd.service"]))).unwrap();
+        assert!(input.valid_for(&release));
+        assert_eq!(input.requested_capabilities(), vec!["service.read"]);
+        for bad in [
+            json!(["sshd.service", "sshd.service"]),
+            json!(["/tmp/evil.service"]),
+            json!(["x.socket"]),
+            json!(["--help.service"]),
+            json!([
+                "a.service",
+                "b.service",
+                "c.service",
+                "d.service",
+                "e.service"
+            ]),
+        ] {
+            let input: InvokeInput = serde_json::from_value(invocation(bad)).unwrap();
+            assert!(!input.valid_for(&release));
+        }
+        for bad in [json!([]), json!(null)] {
+            assert!(serde_json::from_value::<InvokeInput>(invocation(bad)).is_err());
+        }
+        release.permissions = vec!["inventory.read".into()];
+        assert!(!input.valid_for(&release));
+        let legacy =
+            json!({"kind":"read_report","inventory":true,"os_release":false,"packages":[]});
+        let parsed: InvokeInput = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(parsed.valid_for(&release));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+    }
 }

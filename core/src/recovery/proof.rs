@@ -73,7 +73,7 @@ pub(crate) fn decode_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
     }
     Some(bytes)
 }
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -108,6 +108,33 @@ impl Challenge {
     }
 }
 
+impl Observation {
+    // Independent self-consistency checks for local transport. Exact version,
+    // snapshot, prior proof and provider signature are server-side decisions.
+    pub(crate) fn valid_restored_shape(&self) -> bool {
+        self.provider == "btrfs-v1"
+            && crate::contract::valid_pin(&crate::contract::PackagePin {
+                name: self.package.clone(),
+                version: self.version.clone(),
+            })
+            && self.rpm_verified
+            && self.snapshot_readonly
+            && self.snapshot_generation > 0
+            && self.snapshot_change_transaction > 0
+            && self.snapshot_creation_transaction == self.snapshot_change_transaction
+            && self.snapshot_generation >= self.snapshot_change_transaction
+            && nonzero::<16>(&self.fsid)
+            && nonzero::<16>(&self.source_uuid)
+            && nonzero::<16>(&self.snapshot_uuid)
+            && nonzero::<16>(&self.restored_uuid)
+            && nonzero::<16>(&self.boot_id)
+            && self.restored_parent_uuid == self.snapshot_uuid
+            && self.source_uuid != self.snapshot_uuid
+            && self.restored_uuid != self.source_uuid
+            && self.restored_uuid != self.snapshot_uuid
+    }
+}
+
 pub(crate) fn verify(
     expected: &Challenge,
     proof: &Proof,
@@ -121,24 +148,10 @@ pub(crate) fn verify(
         return Err("invalid_or_expired_challenge");
     }
     let obs = &proof.observation;
-    if obs.provider != "btrfs-v1"
+    if !obs.valid_restored_shape()
         || obs.package != expected.package
         || obs.version != expected.from_version
-        || !obs.rpm_verified
-        || !obs.snapshot_readonly
-        || obs.snapshot_generation == 0
-        || obs.snapshot_change_transaction == 0
-        || obs.snapshot_creation_transaction != obs.snapshot_change_transaction
-        || obs.snapshot_generation < obs.snapshot_change_transaction
-        || !nonzero::<16>(&obs.fsid)
-        || !nonzero::<16>(&obs.source_uuid)
-        || !nonzero::<16>(&obs.restored_uuid)
-        || !nonzero::<16>(&obs.boot_id)
         || obs.snapshot_uuid != expected.snapshot_id
-        || obs.restored_parent_uuid != obs.snapshot_uuid
-        || obs.source_uuid == obs.snapshot_uuid
-        || obs.restored_uuid == obs.source_uuid
-        || obs.restored_uuid == obs.snapshot_uuid
     {
         return Err("invalid_restore_observation");
     }

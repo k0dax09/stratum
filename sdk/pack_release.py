@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Build an offline protocol-1 catalog release from an existing static executable."""
 import argparse
+import base64
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import struct
@@ -11,8 +14,12 @@ import sys
 import tempfile
 import unicodedata
 
+from staging import _open_path, write_package, write_release
+
 MAX_ARTIFACT = 8 * 1024 * 1024
 MAX_SCRIPT = 1024 * 1024
+MAX_PACKAGE = 12 * 1024 * 1024
+MAX_KEY = 64 * 1024
 PLATFORMS = ("linux-x86_64-static", "linux-x86_64-python3")
 DOMAIN = b"STRATUM-MODULE-RELEASE-V1\0"
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -53,7 +60,7 @@ def static_elf(data):
     return loaded
 
 
-def metadata(*, id, version_id, schema, publisher, author, license_id, data, platform="linux-x86_64-static", permissions=()):
+def validate_metadata(*, id, version_id, schema, publisher, author, license_id, platform="linux-x86_64-static", permissions=()):
     if not ID.fullmatch(id) or id in ("os_release", "os-release"):
         raise ValueError("invalid or reserved module ID")
     if not version(version_id) or not version(license_id):
@@ -64,7 +71,7 @@ def metadata(*, id, version_id, schema, publisher, author, license_id, data, pla
             or any(unicodedata.category(char) == "Cc" for char in author)):
         raise ValueError("invalid author")
     permissions = list(permissions)
-    allowed = ("inventory.read", "os_release.read", "package.read")
+    allowed = ("inventory.read", "os_release.read", "package.read", "service.read")
     if schema == "read_report":
         if not permissions or any(p not in allowed for p in permissions) or permissions != sorted(set(permissions)):
             raise ValueError("read_report needs sorted, unique read capabilities")
@@ -72,6 +79,13 @@ def metadata(*, id, version_id, schema, publisher, author, license_id, data, pla
         raise ValueError("legacy schemas cannot request host capabilities")
     if platform not in PLATFORMS:
         raise ValueError("unsupported module platform; Bash/Lua are automation scripts, not module releases")
+    return permissions
+
+
+def metadata(*, id, version_id, schema, publisher, author, license_id, data, platform="linux-x86_64-static", permissions=()):
+    permissions = validate_metadata(id=id, version_id=version_id, schema=schema,
+                                    publisher=publisher, author=author, license_id=license_id,
+                                    platform=platform, permissions=permissions)
     if platform == "linux-x86_64-static":
         if not static_elf(data):
             raise ValueError("expected a 64 B–8 MiB static Linux x86_64 ELF without PT_INTERP")
@@ -90,45 +104,93 @@ def openssl(*args):
     return subprocess.check_output(["openssl", *map(str, args)])
 
 
+def read_signing_key(path):
+    """Capture one bounded regular private key, never reopen a mutable path."""
+    path = Path(path).absolute()
+    parent = _open_path(path.parent, create=False)
+    try:
+        descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                             dir_fd=parent)
+        with os.fdopen(descriptor, "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or not 1 <= meta.st_size <= MAX_KEY:
+                raise ValueError("publisher key must be a bounded regular file")
+            key = stream.read(MAX_KEY + 1)
+            if not 1 <= len(key) <= MAX_KEY:
+                raise ValueError("publisher key must be a bounded regular file")
+            return key
+    finally:
+        os.close(parent)
+
+
+def sign_release(path, data, release):
+    key = read_signing_key(path)
+    whitespace = b" \t\r\n\v\f"
+    normalized = key.translate(None, whitespace)
+    # This is an accidental same-key disclosure guard, not a secret scanner.
+    # The whitespace-normalized comparison also catches copied PEM blocks.
+    if normalized and (key in data or normalized in data.translate(None, whitespace)):
+        raise ValueError("module artifact contains the signing key; no release written")
+    # Keep both OpenSSL operations bound to the same captured bytes, and avoid
+    # a second disk copy or leaking key bytes in argv. On Linux memfd allows
+    # OpenSSL to read the key while preserving its normal passphrase prompt.
+    descriptor = os.memfd_create("stratum-publisher", os.MFD_CLOEXEC)
+    try:
+        with os.fdopen(os.dup(descriptor), "wb") as stream:
+            stream.write(key)
+        key_file = f"/proc/self/fd/{descriptor}"
+        def openssl(*args):
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            return subprocess.check_output(["openssl", *map(str, args)], pass_fds=(descriptor,))
+        der = openssl("pkey", "-in", key_file, "-pubout", "-outform", "DER")
+        if len(der) != 44 or not der.startswith(ED25519_SPKI):
+            raise ValueError("publisher key must be Ed25519")
+        with tempfile.TemporaryDirectory() as tmp:
+            message = Path(tmp) / "message"
+            message.write_bytes(canonical(release))
+            signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", key_file, "-in", message)
+        if len(signature) != 64:
+            raise ValueError("invalid Ed25519 signature size")
+        return der[len(ED25519_SPKI):].hex(), signature
+    finally:
+        os.close(descriptor)
+
+
 def pack(args):
     with args.artifact.open("rb") as source:
         data = source.read(MAX_ARTIFACT + 1)
+    return pack_bytes(args, data)
+
+
+def pack_bytes(args, data):
+    """Sign the exact already captured bytes using the existing V1 contract."""
     release = metadata(id=args.id, version_id=args.version, schema=args.schema,
                        publisher=args.publisher, author=args.author,
                        license_id=args.license, data=data, platform=args.platform, permissions=args.permission or ())
-    der = openssl("pkey", "-in", args.key, "-pubout", "-outform", "DER")
-    if len(der) != 44 or not der.startswith(ED25519_SPKI):
-        raise ValueError("publisher key must be Ed25519")
-    with tempfile.TemporaryDirectory() as tmp:
-        message = Path(tmp) / "message"
-        message.write_bytes(canonical(release))
-        signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", args.key, "-in", message)
-    if len(signature) != 64:
-        raise ValueError("invalid Ed25519 signature size")
-    # Exclusively create the destination; no overwrite of an existing release.
-    # This is an offline staging directory, not a live server catalog.
-    destination = args.output / args.id / args.version
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.mkdir(mode=0o700)
-    try:
-        (destination / "module").write_bytes(data)
-        (destination / "module").chmod(0o700)
-        (destination / "release.json").write_text(
-            json.dumps(dict(release=release, signature=signature.hex()),
-                       ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        (destination / "release.json").chmod(0o600)
-    except BaseException:
-        for path in destination.iterdir():
-            path.unlink()
-        destination.rmdir()
-        raise
-    return destination, der[len(ED25519_SPKI):].hex()
+    public_key, signature = sign_release(args.key, data, release)
+    # Offline staging only: no symlink traversal or replacing an old release.
+    signed = dict(release=release, signature=signature.hex())
+    if args.package is not None:
+        envelope = dict(signed_release=signed,
+                        artifact_base64=base64.b64encode(data).decode("ascii"))
+        record = (json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(record) > MAX_PACKAGE:
+            raise ValueError("package exceeds 12 MiB")
+        destination = write_package(args.package, record)
+    else:
+        record = (json.dumps(signed, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        destination = write_release(args.output, args.id, args.version,
+                                    {"module": (data, 0o700),
+                                     "release.json": (record, 0o600)})
+    return destination, public_key
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True, help="offline staging root")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--output", type=Path, help="legacy offline staging root")
+    output.add_argument("--package", type=Path, help="one portable .stratummod file in an existing real directory")
     parser.add_argument("--key", type=Path, required=True, help="offline Ed25519 private key PEM")
     parser.add_argument("--platform", choices=PLATFORMS)
     parser.add_argument("--permission",action="append",help="read capability (repeat in sorted order)")
@@ -165,7 +227,7 @@ def main():
         destination, public_key = pack(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"pack-release: {error}\n")
-    print(json.dumps({"directory": str(destination), "publisher": args.publisher,
+    print(json.dumps({"package" if args.package is not None else "directory": str(destination), "publisher": args.publisher,
                       "public_key": public_key}))
 
 

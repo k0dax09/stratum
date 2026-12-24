@@ -100,7 +100,9 @@ impl Catalog {
                 .parent()
                 .ok_or("invalid catalog directory")?,
         )?;
-        let artifact = safe_read(&entry.executable, MAX_SCRIPT)?;
+        // The requested metadata equals the already verified catalog pin.
+        let limit = signed.script.size.min(MAX_SCRIPT as u64) as usize;
+        let artifact = safe_read(&entry.executable, limit)?;
         let (publisher, key) = self
             .trust
             .select(&signed.script.id, Some(&signed.script.publisher))?;
@@ -149,6 +151,14 @@ mod tests {
         }
         let catalog = Catalog::open_with_trust(root, trust.clone()).unwrap();
         assert_eq!(catalog.list().len(), 2);
+        assert_eq!(catalog.artifact(&two).unwrap(), bytes);
+        let source = root.join("assess/1.0.0/script");
+        fs::write(&source, [bytes.as_slice(), b"x"].concat()).unwrap();
+        assert_eq!(
+            catalog.artifact(&two),
+            Err("unsafe or oversized catalog file")
+        );
+        fs::write(&source, bytes).unwrap();
         assert_eq!(catalog.artifact(&two).unwrap(), bytes);
         let impostor = sign(meta("assess", "first", "lua54"), &a);
         fs::write(

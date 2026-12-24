@@ -45,7 +45,7 @@ install -m 0644 postgres/*.sql %{buildroot}%{_datadir}/stratum/postgres/
 install -m 0755 postgres/bootstrap-alt.sh %{buildroot}%{_datadir}/stratum/postgres/
 
 %files
-%doc LICENSE LICENSE-SDK-APACHE-2.0 LICENSE-DOCS-CC-BY-SA-4.0 LICENSES.md README.md
+%doc LICENSE LICENSE-SDK-APACHE-2.0 LICENSE-DOCS-CC-BY-SA-4.0 LICENSES.md README.md THIRD-PARTY
 %{_bindir}/stratum-core
 %{_bindir}/stratumctl
 %{_sbindir}/stratum-prepare

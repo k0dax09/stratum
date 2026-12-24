@@ -23,6 +23,7 @@ pub(in crate::api) fn dispatch_locked(
     key: &str,
     request: storage::DispatchRequest,
 ) -> Result<(bool, storage::DispatchResult), ApiError> {
+    let artifact_retry_required = request.artifact_retry_required;
     let action = request.canonical_action;
     let input = request.input;
     let expected = input.expected_devices.as_ref();
@@ -58,23 +59,7 @@ pub(in crate::api) fn dispatch_locked(
         }
         (false, id)
     } else {
-        if let Some(expected) = expected {
-            let mut query = tx.prepare("SELECT id FROM devices WHERE group_id = ?1 ORDER BY id")?;
-            let rows = query.query_map([&input.group], |row| row.get::<_, String>(0))?;
-            if &rows.collect::<Result<Vec<_>, _>>()? != expected {
-                return Err(ApiError::conflict("group differs from expected devices"));
-            }
-        }
-        let compatibility = storage::compatibility::Compatibility::for_action(&input.action);
-        if let Some(missing_roster) = compatibility.roster_requirement() {
-            for id in expected.ok_or_else(|| ApiError::bad(missing_roster))? {
-                let detail = storage::device_card(tx, id, &input.group)?
-                    .and_then(|card| card.inventory_detail);
-                compatibility
-                    .check(detail.as_deref())
-                    .map_err(ApiError::conflict)?;
-            }
-        }
+        check_new_roster(tx, &input, artifact_retry_required)?;
         if let Some(packages) = input.action.catalog_packages() {
             if catalog::read(tx, &input.group)? != packages {
                 return Err(ApiError::conflict(
@@ -111,6 +96,58 @@ pub(in crate::api) fn dispatch_locked(
         rows.collect::<Result<Vec<_>, _>>()?
     };
     Ok((created, storage::DispatchResult { batch_id, task_ids }))
+}
+
+fn check_new_roster(
+    tx: &rusqlite::Transaction<'_>,
+    input: &storage::DispatchInput,
+    artifact_retry_required: bool,
+) -> Result<(), ApiError> {
+    let expected = input.expected_devices.as_ref();
+    if let Some(expected) = expected {
+        let mut query = tx.prepare("SELECT id FROM devices WHERE group_id = ?1 ORDER BY id")?;
+        let rows = query.query_map([&input.group], |row| row.get::<_, String>(0))?;
+        if &rows.collect::<Result<Vec<_>, _>>()? != expected {
+            return Err(ApiError::conflict("group differs from expected devices"));
+        }
+    }
+    let compatibility = storage::compatibility::Compatibility::for_action(&input.action);
+    if let Some(missing_roster) = compatibility.roster_requirement() {
+        for id in expected.ok_or_else(|| ApiError::bad(missing_roster))? {
+            let detail =
+                storage::device_card(tx, id, &input.group)?.and_then(|card| card.inventory_detail);
+            compatibility
+                .check(detail.as_deref())
+                .map_err(ApiError::conflict)?;
+            if artifact_retry_required
+                && !storage::compatibility::artifact_retry_compatible(detail.as_deref())
+            {
+                return Err(ApiError::conflict(
+                    storage::compatibility::ARTIFACT_RETRY_INCOMPATIBLE,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::api) fn preview_install(
+    db: &mut Connection,
+    request: &storage::DispatchRequest,
+) -> Result<(), ApiError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    require_group(&tx, &request.input.group)?;
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT id FROM devices WHERE group_id=?1 LIMIT 65)",
+        [&request.input.group],
+        |r| r.get(0),
+    )?;
+    if count > 64 {
+        return Err(ApiError::conflict("group differs from expected devices"));
+    }
+    check_new_roster(&tx, &request.input, request.artifact_retry_required)?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(in crate::api) fn cancel_batch(

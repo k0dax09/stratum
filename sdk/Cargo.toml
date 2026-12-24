@@ -3,7 +3,11 @@ name = "stratum-module-sdk"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+description = "Strict local wire codecs for Stratum modules"
+readme = "rust/README.md"
+repository = "https://github.com/k0dax09/stratum"
 publish = false
+include = ["Cargo.toml", "LICENSE", "rust/README.md", "src/**", "examples/*.rs", "tests/*.rs", "conformance/*.json"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

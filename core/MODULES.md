@@ -96,13 +96,13 @@ requested through Stratum.
 The existing probe expects an exact `pong` with the request's ID, version
 and schema. The six static fixtures under `core/tests` verify success,
 wrong payload, wrong protocol, malformed JSON, a 513-byte reply and the
-3-second timeout. They do not test a new action or extend permissions.
+3-second timeout. The flood case must be rejected as oversized output rather than waiting for a full pipe to drain. The shared launcher permits the existing read_report request limit (4096 bytes), with the smaller schema-specific limits enforced by codecs; responses remain limited to 512 bytes. They do not test a new action or extend permissions.
 
 With `localhost/stratum-b1-bwrap-systemd` prepared from
 `localhost/stratum-a2-systemd` with ALT's `bubblewrap` package, build
 the reply fixtures into a project-local directory using `rustc` with
 `-C target-feature=+crt-static`. Set `STRATUM_REPLY_CASE` at compile
-time for each of `ok wrong-payload wrong-protocol malformed oversized slow`
+time for each of `ok wrong-payload wrong-protocol malformed oversized flood slow`
 and name each output after that case. Run:
 
 ```bash

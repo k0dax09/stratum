@@ -1,24 +1,30 @@
 //! Shared, pure compatibility policy for both transactional storage adapters.
 
-use crate::contract::Action;
+use crate::{contract::Action, module_bundle::Release};
 use serde_json::Value;
+
+pub(in crate::api) const ARTIFACT_RETRY_INCOMPATIBLE: &str =
+    "bounded artifact transfer requires compatible agent retry inventory";
+
+pub(in crate::api) fn artifact_retry_compatible(detail: Option<&str>) -> bool {
+    detail
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|v| v.get("artifact_retry_protocol").and_then(Value::as_u64) == Some(1))
+}
 
 pub(in crate::api) enum Compatibility<'a> {
     None,
-    Install { platform: &'a str, schema: &'a str },
-    Lifecycle(Option<(&'a str, &'a str)>),
+    Install(&'a Release),
+    Lifecycle(Option<&'a Release>),
     Script { engine: &'a str },
 }
 
 impl<'a> Compatibility<'a> {
     pub(in crate::api) fn for_action(action: &'a Action) -> Self {
         match action {
-            Action::ModuleInstall { release } => Self::Install {
-                platform: &release.release.platform,
-                schema: &release.release.schema,
-            },
+            Action::ModuleInstall { release } => Self::Install(&release.release),
             Action::ModuleReplace { release, .. } | Action::ModuleInvoke { release, .. } => {
-                Self::Lifecycle(Some((&release.release.platform, &release.release.schema)))
+                Self::Lifecycle(Some(&release.release))
             }
             Action::ModuleRemove { .. } | Action::ModuleStatus { .. } => Self::Lifecycle(None),
             Action::ScriptRun { script, .. } => Self::Script {
@@ -32,7 +38,7 @@ impl<'a> Compatibility<'a> {
     pub(in crate::api) fn roster_requirement(&self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Install { .. } => Some("module install requires roster"),
+            Self::Install(_) => Some("module install requires roster"),
             Self::Lifecycle(_) => Some("module lifecycle requires roster"),
             Self::Script { .. } => Some("script run requires roster"),
         }
@@ -41,8 +47,8 @@ impl<'a> Compatibility<'a> {
     pub(in crate::api) fn check(&self, detail: Option<&str>) -> Result<(), &'static str> {
         let (compatible, reason) = match self {
             Self::None => return Ok(()),
-            Self::Install { platform, schema } => (
-                module_compatible(detail, platform, schema),
+            Self::Install(release) => (
+                module_compatible(detail, release),
                 "module installation requires compatible agent inventory",
             ),
             Self::Lifecycle(platform) => (
@@ -58,31 +64,37 @@ impl<'a> Compatibility<'a> {
     }
 }
 
-fn module_compatible(detail: Option<&str>, platform: &str, schema: &str) -> bool {
+fn module_compatible(detail: Option<&str>, release: &Release) -> bool {
     detail
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .is_some_and(|v| {
             v.get("architecture").and_then(Value::as_str) == Some("x86_64")
                 && v.get("module_install_protocol").and_then(Value::as_u64) == Some(1)
-                && (schema != "read_report"
+                && (release.schema != "read_report"
                     || v.get("module_read_report_protocol").and_then(Value::as_u64) == Some(1))
-                && (platform == "linux-x86_64-static"
+                && (!release.requires_service_report()
+                    || v.get("module_service_report_protocol")
+                        .and_then(Value::as_u64)
+                        == Some(1))
+                && (release.platform == "linux-x86_64-static"
                     || v.get("module_install_platforms")
                         .and_then(Value::as_array)
                         .is_some_and(|items| {
-                            items.iter().any(|item| item.as_str() == Some(platform))
+                            items
+                                .iter()
+                                .any(|item| item.as_str() == Some(release.platform.as_str()))
                         }))
         })
 }
 
-fn lifecycle_compatible(detail: Option<&str>, platform: Option<(&str, &str)>) -> bool {
+fn lifecycle_compatible(detail: Option<&str>, release: Option<&Release>) -> bool {
     detail
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .is_some_and(|v| {
             v.get("module_lifecycle_protocol").and_then(Value::as_u64) == Some(1)
                 && v.get("architecture").and_then(Value::as_str) == Some("x86_64")
         })
-        && platform.is_none_or(|(p, s)| module_compatible(detail, p, s))
+        && release.is_none_or(|r| module_compatible(detail, r))
 }
 fn script_compatible(detail: Option<&str>, engine: &str) -> bool {
     detail
@@ -99,6 +111,23 @@ fn script_compatible(detail: Option<&str>, engine: &str) -> bool {
 #[cfg(test)]
 mod compatibility_tests {
     use super::Compatibility;
+
+    #[test]
+    fn artifact_retry_inventory_requires_exact_numeric_protocol() {
+        for missing in [
+            None,
+            Some("{}"),
+            Some(r#"{"artifact_retry_protocol":0}"#),
+            Some(r#"{"artifact_retry_protocol":"1"}"#),
+            Some(r#"{"artifact_retry_protocol":2}"#),
+        ] {
+            assert!(!super::artifact_retry_compatible(missing));
+        }
+        assert!(super::artifact_retry_compatible(Some(
+            r#"{"artifact_retry_protocol":1}"#
+        )));
+    }
+
     use crate::contract::Action;
     use crate::module_bundle::{Release, SignedRelease};
     use crate::script_contract::{ScriptInput, ScriptRelease, SignedScript};
@@ -146,6 +175,55 @@ mod compatibility_tests {
         );
         assert_eq!(requirement.check(Some(new)), Ok(()));
         assert!(requirement.check(Some("{}")).is_err());
+    }
+
+    #[test]
+    fn service_report_manifest_requires_new_inventory_protocol_for_all_release_actions() {
+        let mut release = signed("read_report", "linux-x86_64-static");
+        release.release.permissions.push("service.read".into());
+        let actions = [
+            Action::ModuleInstall {
+                release: release.clone(),
+            },
+            Action::ModuleReplace {
+                release: release.clone(),
+                previous: crate::module_bundle::ReleasePin {
+                    version: "0.9.0".into(),
+                    sha256: "aa".repeat(32),
+                },
+                restore: false,
+            },
+            Action::ModuleReplace {
+                release: release.clone(),
+                previous: crate::module_bundle::ReleasePin {
+                    version: "0.9.0".into(),
+                    sha256: "aa".repeat(32),
+                },
+                restore: true,
+            },
+            Action::ModuleInvoke {
+                release,
+                input: crate::module_bundle::InvokeInput::ReadReport {
+                    inventory: true,
+                    os_release: false,
+                    packages: vec![],
+                    services: vec![],
+                },
+            },
+        ];
+        let mut advertised = serde_json::json!({"architecture":"x86_64","module_install_protocol":1,
+            "module_lifecycle_protocol":1,"module_read_report_protocol":1});
+        for action in &actions {
+            let requirement = Compatibility::for_action(action);
+            assert!(requirement.check(Some(&advertised.to_string())).is_err());
+        }
+        advertised["module_service_report_protocol"] = serde_json::json!(1);
+        for action in &actions {
+            assert_eq!(
+                Compatibility::for_action(action).check(Some(&advertised.to_string())),
+                Ok(())
+            );
+        }
     }
 
     #[test]

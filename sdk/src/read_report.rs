@@ -9,6 +9,7 @@ pub const SCHEMA: &str = "read_report";
 pub const REQUEST_LIMIT: usize = 4096;
 pub const RESPONSE_LIMIT: usize = 512;
 pub const MAX_PACKAGES: usize = 4;
+pub const MAX_SERVICES: usize = 4;
 pub const MAX_METRICS: usize = 8;
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid read-report contract")
@@ -115,6 +116,43 @@ pub fn package_name(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
 }
+/// Explicit read-only system service observation. No command, arguments or
+/// transport details are supplied to modules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceState {
+    Active,
+    Inactive,
+    Failed,
+    Missing,
+    Unknown,
+    QueryError,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    pub state: ServiceState,
+}
+pub fn service_name(name: &str) -> bool {
+    (9..=128).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.ends_with(".service")
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
+}
+fn present_services<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Service>, D::Error> {
+    let values = Vec::<Service>::deserialize(d)?;
+    if values.is_empty() {
+        return Err(serde::de::Error::custom(
+            "present services must not be empty",
+        ));
+    }
+    Ok(values)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -126,6 +164,14 @@ pub struct Request {
     #[serde(deserialize_with = "present")]
     pub os_release: Option<OsRelease>,
     pub packages: Vec<Package>,
+    // Omit when no service observation was requested, preserving v1 wire
+    // compatibility for existing modules.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "present_services"
+    )]
+    pub services: Vec<Service>,
 }
 impl Request {
     pub fn new(
@@ -134,6 +180,15 @@ impl Request {
         os_release: Option<OsRelease>,
         packages: Vec<Package>,
     ) -> io::Result<Self> {
+        Self::new_with_services(id, inventory, os_release, packages, Vec::new())
+    }
+    pub fn new_with_services(
+        id: &str,
+        inventory: Option<Inventory>,
+        os_release: Option<OsRelease>,
+        packages: Vec<Package>,
+        services: Vec<Service>,
+    ) -> io::Result<Self> {
         let request = Self {
             id: id.into(),
             protocol: 1,
@@ -141,6 +196,7 @@ impl Request {
             inventory,
             os_release,
             packages,
+            services,
         };
         if !request.valid(id) {
             return Err(invalid());
@@ -152,7 +208,10 @@ impl Request {
             && self.id == id
             && self.protocol == 1
             && self.schema == SCHEMA
-            && (self.inventory.is_some() || self.os_release.is_some() || !self.packages.is_empty())
+            && (self.inventory.is_some()
+                || self.os_release.is_some()
+                || !self.packages.is_empty()
+                || !self.services.is_empty())
             && self.inventory.as_ref().is_none_or(Inventory::valid)
             && self.os_release.as_ref().is_none_or(OsRelease::valid)
             && self.packages.len() <= MAX_PACKAGES
@@ -164,6 +223,15 @@ impl Request {
                 .collect::<BTreeSet<_>>()
                 .len()
                 == self.packages.len()
+            && self.services.len() <= MAX_SERVICES
+            && self.services.iter().all(|s| service_name(&s.name))
+            && self
+                .services
+                .iter()
+                .map(|s| &s.name)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == self.services.len()
     }
     pub fn read(r: impl Read, id: &str) -> io::Result<Self> {
         let request: Self = read(r, REQUEST_LIMIT)?;

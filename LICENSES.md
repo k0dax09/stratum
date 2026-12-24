@@ -12,3 +12,10 @@ Stratum is a multi-license repository. Unless explicitly stated otherwise, first
 | Official logo and icon assets in `branding/` and corresponding consumer copies | Existing [AGPL-3.0-only](LICENSE) copyright terms; see the separate [brand usage policy](branding/README.md) |
 
 The documentation license does not cover executable code, configuration/build tooling, separately licensed specifications, logos, or third-party material. The Apache-licensed SDK can be used independently in independently licensed modules; use of the SDK does not itself change the license of Stratum's AGPL core or grant rights to unrelated code. Individual module releases declare their own license in their signed manifest. The project grants no trademark rights through its software or documentation licenses.
+
+The native deployment archive includes `THIRD-PARTY/DEPENDENCIES.json` and
+upstream notice files discovered in the locked, target-filtered Cargo
+normal/build dependency graph. This is a source-based inventory, not an exact
+binary linkage map, complete license audit, or approval to redistribute. The
+original license texts and declarations are retained; review the inventory
+and applicable upstream terms for a particular release.

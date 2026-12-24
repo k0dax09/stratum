@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Exercise packaging inputs only. A fixture binary replaces compilation, not
+# the real release build; CI still performs the ordinary locked Rust build.
+set -euo pipefail
+[[ $# == 1 ]] || { echo 'usage: reproducible-archive.sh /absolute/build.sh' >&2; exit 2; }
+build=$(realpath -e -- "$1")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/bin" "$work/target/release"
+# Compile is mocked; dependency metadata still uses the real cached Cargo graph.
+export STRATUM_TEST_REAL_CARGO="$(command -v cargo)"
+cat > "$work/bin/cargo" <<'SH'
+#!/bin/sh
+if [ "$1" = metadata ]; then
+  exec "$STRATUM_TEST_REAL_CARGO" "$@"
+fi
+exit 0
+SH
+printf '#!/bin/sh\nexit 0\n' > "$work/target/release/stratum-core"
+chmod 755 "$work/bin/cargo" "$work/target/release/stratum-core"
+export PATH="$work/bin:$PATH" CARGO_TARGET_DIR="$work/target" SOURCE_DATE_EPOCH=1700000000
+archive="stratum-linux-$(uname -m).tar.gz"
+(umask 077; bash "$build" --offline)
+cp "$work/target/dist/$archive" "$work/first.tar.gz"
+sleep 1
+(umask 022; bash "$build" --offline)
+(cd "$work/target/dist"; sha256sum -c "$archive.sha256")
+if ! cmp "$work/first.tar.gz" "$work/target/dist/$archive"; then
+  echo 'FAIL: identical staged content yielded different archive bytes' >&2; exit 1
+fi
+python3 - "$work/target/dist/$archive" "$(dirname "$build")/../tools/first-run-check.py" <<'PY'
+import sys,tarfile
+from pathlib import Path
+with tarfile.open(sys.argv[1]) as archive:
+    members=archive.getmembers()
+    names=[member.name for member in members]
+    assert names==sorted(names), names
+    checker = [m for m in members if m.name.endswith("/first-run-check.py")]
+    assert len(checker) == 1 and checker[0].isreg() and checker[0].mode == 0o755
+    assert archive.extractfile(checker[0]).read() == Path(sys.argv[2]).read_bytes()
+    assert all(member.mtime==1700000000 and member.uid==0 and member.gid==0 for member in members)
+    for member in members:
+        assert member.mode in (0o644,0o755), (member.name,member.mode)
+print('PASS: deterministic archive bytes, sorted paths, normalized timestamp, owner and modes')
+PY
+
+# Reject malformed timestamps before overwriting the valid archive.
+if SOURCE_DATE_EPOCH=not-a-timestamp bash "$build" --offline; then
+  echo 'FAIL: malformed SOURCE_DATE_EPOCH accepted' >&2; exit 1
+fi
+cmp "$work/first.tar.gz" "$work/target/dist/$archive"
+[[ $(stat -c %a "$work/target/dist/$archive") == 644 && $(stat -c %a "$work/target/dist/$archive.sha256") == 644 ]]
+
+# The previous verified archive must survive errors before publication.
+out="$work/target/dist"
+final="$out/$archive"
+sum="$final.sha256"
+cp "$sum" "$work/first.sha256"
+printf '#!/bin/sh\necho different-fixture\n' > "$work/target/release/stratum-core"
+failures=0
+fail_case() { printf 'FAIL: %s\n' "$1" >&2; ((failures+=1)); }
+assert_pair() {
+  cmp -s "$work/first.tar.gz" "$final" && cmp -s "$work/first.sha256" "$sum" ||
+    fail_case "$1 changed the previous archive/checksum"
+  [[ -z $(find "$out" -maxdepth 1 -name '.stratum-linux-*' -print -quit) ]] ||
+    fail_case "$1 left a partial artifact"
+}
+restore_pair() {
+  cp -- "$work/first.tar.gz" "$final"
+  cp -- "$work/first.sha256" "$sum"
+}
+cat > "$work/bin/tar" <<'MOCK'
+#!/bin/sh
+printf 'partial tar output'
+exit 42
+MOCK
+chmod 755 "$work/bin/tar"
+if bash "$build" --offline; then fail_case 'failing tar accepted'; fi
+rm -- "$work/bin/tar"
+assert_pair 'tar failure'
+restore_pair
+
+cat > "$work/bin/sha256sum" <<'MOCK'
+#!/bin/sh
+exit 43
+MOCK
+chmod 755 "$work/bin/sha256sum"
+if bash "$build" --offline; then fail_case 'failing checksum accepted'; fi
+rm -- "$work/bin/sha256sum"
+assert_pair 'checksum failure'
+restore_pair
+
+# A derived output link must not redirect bytes into an unrelated file or dir.
+for link in "$final" "$sum"; do
+  outside=$(mktemp "$work/outside.XXXXXXXX")
+  printf 'untouched sentinel\n' > "$outside"
+  cp "$outside" "$outside.original"
+  rm -- "$link"
+  ln -s "$outside" "$link"
+  if bash "$build" --offline; then fail_case 'output file symlink accepted'; fi
+  [[ -L $link ]] && cmp -s "$outside.original" "$outside" ||
+    fail_case 'output file symlink or target modified'
+  rm -- "$link"
+  restore_pair
+done
+outside_dir=$(mktemp -d "$work/outside-dir.XXXXXXXX")
+printf 'untouched sentinel\n' > "$outside_dir/marker"
+mv -- "$out" "$work/real-dist"
+ln -s "$outside_dir" "$out"
+if bash "$build" --offline; then fail_case 'derived dist symlink accepted'; fi
+[[ -L $out && $(find "$outside_dir" -mindepth 1 -maxdepth 1 | wc -l) == 1 ]] ||
+  fail_case 'derived dist link or outside directory modified'
+grep -Fx 'untouched sentinel' "$outside_dir/marker" >/dev/null || fail_case 'outside marker changed'
+rm -- "$out"
+mv -- "$work/real-dist" "$out"
+assert_pair 'dist symlink refusal'
+((failures == 0))
+echo 'PASS: failed tar/checksum preserved previous bytes; derived symlinks rejected; no partial artifacts'

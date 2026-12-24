@@ -4,6 +4,9 @@ mod contract;
 mod db;
 mod host;
 mod recovery;
+#[path = "contract/service_operations.rs"]
+mod service_operations_contract;
+mod support_export;
 mod transport;
 
 mod modules;
@@ -47,6 +50,30 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Ok::<_, Box<dyn Error>>(())
                 })?;
         }
+        Some("module-package-inspect") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let (path, signer) = match args.as_slice() {
+                [path] => (path, None),
+                [path, publisher_flag, publisher, key_flag, key] if publisher_flag == "--publisher" && key_flag == "--public-key" => {
+                    let publisher = publisher.to_str().ok_or("invalid publisher identifier")?;
+                    let key = key.to_str().and_then(module_bundle::decode_hex::<32>)
+                        .filter(|key| key != &[0; 32]).ok_or("invalid Ed25519 public key (expected nonzero lowercase hex)")?;
+                    (path, Some((publisher, key)))
+                }
+                _ => return Err("usage: stratum-core module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]".into()),
+            };
+            let inspected = modules::package::inspect(std::path::Path::new(path), signer.as_ref().map(|(publisher,key)|(*publisher,key)))?;
+            println!("{}", serde_json::to_string_pretty(&inspected)?);
+        }
+        Some("module-package-envelope") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else {
+                return Err("usage: stratum-core module-package-envelope FILE.stratummod".into());
+            };
+            use std::io::Write;
+            let bytes = modules::package::read(std::path::Path::new(path))?;
+            std::io::stdout().lock().write_all(&bytes)?;
+        }
         Some("catalog-import") => {
             let args: Vec<_> = env::args_os().skip(2).collect();
             let (path, apply) = match args.as_slice() {
@@ -56,6 +83,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let result = modules::admission::configured(std::path::Path::new(path), apply)?;
             println!("{}", serde_json::to_string(&result)?);
+        }
+        Some("module-registry-cache-init") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else { return Err("usage: stratum-core module-registry-cache-init /absolute/private/index.json".into()); };
+            modules::registry_cache::Cache::initialize(std::path::Path::new(path))?;
+            println!("registry cache initialized");
+        }
+        Some("catalog-admission-audit-init") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else { return Err("usage: stratum-core catalog-admission-audit-init /absolute/private/import-errors.json".into()); };
+            let history = modules::admission_journal::AdmissionJournal::initialize(std::path::Path::new(path))?;
+            println!("{}",serde_json::to_string(&history)?);
         }
         Some("catalog-trust-apply") => {
             let args: Vec<_> = env::args_os().skip(2).collect();
@@ -81,6 +120,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             let args: Vec<_> = env::args_os().skip(2).collect();
             let [path] = args.as_slice() else { return Err("usage: stratum-core agent-trust-plan /absolute/root-owned/candidate.json".into()); };
             let result = modules::agent_trust_plan::configured(std::path::Path::new(path))?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Some("support-export") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [group,path] = args.as_slice() else {return Err("usage: stratum-core support-export GROUP /absolute/private/new.json".into());};
+            let group=group.to_str().ok_or("invalid support group")?;
+            support_export::run(group,std::path::Path::new(path))?;
+            println!("Support report written locally.");
+        }
+        Some("sqlite-snapshot-check") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else {
+                return Err("usage: stratum-core sqlite-snapshot-check /absolute/private/snapshot.sqlite".into());
+            };
+            let result = db::sqlite_snapshot::check(std::path::Path::new(path))?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Some("migrate-sqlite") => {
@@ -128,10 +182,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("os-release-check") => {
             println!("{}", external_module::read_os_release()?);
         }
-        Some("agent-once" | "agent-run" | "agent-recovery-proof-submit") => {
+        Some("service-lease-public-key") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let [path] = args.as_slice() else {return Err("expected private lease seed file path".into());};
+            println!("{}",api::service_lease_signer::public_key(std::path::Path::new(path))?);
+        }
+        Some("agent-service-operation-observe") => {
+            if env::args_os().count()!=2 { return Err("agent-service-operation-observe takes no arguments".into()); }
+            agent::service_operations::observe()?;
+        }
+        Some("agent-service-operation-run") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            let [id,epoch]=args.as_slice() else { return Err("expected operation ID and epoch".into()); };
+            agent::service_operations::run(id,epoch)?;
+        }
+        Some("agent-once" | "agent-run" | "agent-recovery-proof-submit" | "agent-recovery-health-proof-submit") => {
             if command.as_deref() == Some("agent-recovery-proof-submit") {
                 if env::args_os().count()!=2 {return Err("agent-recovery-proof-submit reads JSON from stdin only".into());}
                 if env::var("STRATUM_CORE_RECOVERY_PROOF_GRANT").as_deref()!=Ok("recovery.proof.submit"){return Err("recovery.proof.submit is not granted".into());}
+            } else if command.as_deref() == Some("agent-recovery-health-proof-submit") {
+                if env::args_os().count()!=2 {return Err("agent-recovery-health-proof-submit reads JSON from stdin only".into());}
+                if env::var("STRATUM_CORE_RECOVERY_HEALTH_PROOF_GRANT").as_deref()!=Ok("recovery.health.proof.submit"){return Err("recovery.health.proof.submit is not granted".into());}
             }
             let base = env::var("STRATUM_CORE_URL")?;
             let db = env::var("STRATUM_CORE_AGENT_DB")?;
@@ -146,6 +217,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             if command.as_deref() == Some("agent-recovery-proof-submit") {
                 let receipt = agent::submit_recovery_proof(&base,&token,ca.as_deref(),std::io::stdin().lock())?;
                 println!("{}",serde_json::to_string(&receipt)?);
+            } else if command.as_deref() == Some("agent-recovery-health-proof-submit") {
+                let receipt=agent::recovery_health::submit(&base,&token,ca.as_deref(),std::io::stdin().lock())?;
+                println!("{}",serde_json::to_string(&receipt)?);
             } else if command.as_deref() == Some("agent-once") {
                 agent::run_once(&base, &token, &db, ca.as_deref())?;
             } else {
@@ -154,7 +228,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "usage: stratum-core {server|catalog-import [--apply] RELEASE|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
+                "usage: stratum-core {server|module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]|module-package-envelope FILE.stratummod|catalog-import [--apply] RELEASE|catalog-admission-audit-init PATH|module-registry-cache-init PATH|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|support-export GROUP OUTPUT.json|sqlite-snapshot-check SNAPSHOT|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|agent-recovery-health-proof-submit|service-lease-public-key PATH|agent-service-operation-observe|agent-service-operation-run OP_ID EPOCH|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}"
                     .into(),
             )
         }

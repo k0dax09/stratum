@@ -519,6 +519,86 @@ mod tests {
     }
 
     #[test]
+    fn managed_store_rejects_hardlinked_release_files_and_lock() {
+        use module_bundle::{
+            install_bundle, remove_bundle, replace_bundle, restore_bundle, InstallOutcome,
+            ReleasePin, ReplaceOutcome,
+        };
+        use std::fs;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("managed");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let key = signer();
+        let public: &[u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let resolve = |_: &SignedRelease| Ok(("stratum-lab".to_owned(), *public));
+        let bytes = elf();
+        let old = sign(release(&bytes), &key);
+        let old_pin = ReleasePin::from_release(&old.release);
+        install_bundle(&root, &old, "stratum-lab", public, &bytes).unwrap();
+        let installed = root.join(&old.release.id);
+        let alias = tmp.path().join("external-alias");
+        let mut accepted = Vec::new();
+        for path in [
+            installed.join("module"),
+            installed.join("manifest.json"),
+            installed.join("release.json"),
+            root.join(".install.lock"),
+        ] {
+            let before = fs::read(&path).unwrap();
+            let inode = fs::metadata(&path).unwrap().ino();
+            fs::hard_link(&path, &alias).unwrap();
+            if install_bundle(&root, &old, "stratum-lab", public, &bytes).is_ok()
+                || module_bundle::inspect_store_with_keys(&root, &resolve).is_ok()
+            {
+                accepted.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+            assert_eq!(fs::read(&alias).unwrap(), before);
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+            fs::remove_file(&alias).unwrap();
+            assert_eq!(
+                install_bundle(&root, &old, "stratum-lab", public, &bytes),
+                Ok(InstallOutcome::AlreadyInstalled)
+            );
+        }
+        let mut next = release(&bytes);
+        next.version = "2.0.0".into();
+        let next = sign(next, &key);
+        let next_pin = ReleasePin::from_release(&next.release);
+        replace_bundle(&root, &old_pin, &next, "stratum-lab", public, &bytes).unwrap();
+        let transition = installed.join("transition.json");
+        let before = fs::read(&transition).unwrap();
+        fs::hard_link(&transition, &alias).unwrap();
+        if replace_bundle(&root, &old_pin, &next, "stratum-lab", public, &bytes).is_ok() {
+            accepted.push("transition.json".into());
+        }
+        assert_eq!(fs::read(&alias).unwrap(), before);
+        fs::remove_file(&alias).unwrap();
+        assert_eq!(
+            replace_bundle(&root, &old_pin, &next, "stratum-lab", public, &bytes),
+            Ok(ReplaceOutcome::AlreadyUpdated)
+        );
+        remove_bundle(&root, &next.release.id, &next_pin, "stratum-lab", public).unwrap();
+        let removed = installed.join("removed.json");
+        let before = fs::read(&removed).unwrap();
+        fs::hard_link(&removed, &alias).unwrap();
+        if module_bundle::inspect_store_with_keys(&root, &resolve).is_ok() {
+            accepted.push("removed.json".into());
+        }
+        assert_eq!(fs::read(&alias).unwrap(), before);
+        fs::remove_file(&alias).unwrap();
+        assert_eq!(
+            restore_bundle(&root, &next_pin, &next, "stratum-lab", public, &bytes),
+            Ok(ReplaceOutcome::Updated)
+        );
+        assert!(
+            accepted.is_empty(),
+            "accepted hardlinked private files: {accepted:?}"
+        );
+    }
+
+    #[test]
     fn curated_catalog_rejects_tamper_and_pin_mismatch() {
         use crate::module_catalog::Catalog;
         use std::fs;

@@ -8,24 +8,44 @@ trap 'printf "BTRFS_CONNECTED_SERVER_FAIL=line-%s\n" "$LINENO" >&2' ERR
 fixture=/opt/fleet-fixture
 if [[ ! -d /sys/module/e1000 ]];then "$fixture/insmod" "$fixture/e1000.ko";fi
 ip link set lo up
-iface=$(ls /sys/class/net|grep -Fxv lo);[[ $(wc -l <<<"$iface") == 1 ]]
+# e1000 may appear asynchronously after module insertion/udev. Never
+# broaden the permitted network topology: wait for exactly one NIC.
+iface=""
+for _ in {1..80};do
+  mapfile -t interfaces < <(ls /sys/class/net|grep -Fxv lo || :)
+  (( ${#interfaces[@]} <= 1 )) || exit 1
+  if (( ${#interfaces[@]} == 1 ));then iface=${interfaces[0]};break;fi
+  sleep .2
+done
+[[ -n $iface ]] || { echo 'FAIL: private e1000 NIC did not enumerate' >&2;exit 1; }
 ip addr add 192.168.231.1/32 dev lo
 ip link set "$iface" up;ip addr add 192.168.240.1/30 dev "$iface"
 [[ -z $(ip route show default) ]]
 install -m 0755 /opt/connected-core /usr/local/bin/stratum-core
+install -m 0755 /opt/connected-ctl /usr/local/bin/stratumctl
 export STRATUM_CORE_URL=https://stratum-fleet.test:8092 STRATUM_CORE_CA_CERT=/etc/stratum/ca.pem
 admin=$(sed -n 's/^STRATUM_CORE_ADMIN_TOKEN=//p' /etc/stratum/server.env)
 tmp=$(mktemp -d /tmp/stratum-connected-server.XXXXXX); trap 'rm -rf "$tmp"' EXIT
 api(){ printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -fsS --max-time 4 -H @- "$STRATUM_CORE_URL$1" "${@:2}"; }
 status(){ printf 'Authorization: Bearer %s\n' "$admin"|curl -q --noproxy '*' --cacert "$STRATUM_CORE_CA_CERT" -sS --max-time 4 -H @- -o "$tmp/response" -w '%{http_code}' "$STRATUM_CORE_URL$1" "${@:2}"; }
-ready(){ for _ in {1..140};do if api /v1/groups >/dev/null 2>&1;then return;fi;sleep .5;done;return 1; }
+ready(){ for _ in {1..140};do if api /v1/groups >/dev/null 2>&1;then return;fi;sleep .5;done;api /v1/groups >/dev/null;return 1; }
 pg(){ runuser -u postgres -- psql -X --host=/run/stratum-pg --port=5432 --username=postgres --dbname=stratum -v ON_ERROR_STOP=1 "$@"; }
-if [[ $(</proc/cmdline) != *stratum_connected_restored=1* ]];then
+cmd=$(</proc/cmdline)
+if [[ $cmd != *stratum_connected_restored=1* ]];then
   # Starting the normal server pulls in the private PostgreSQL service.
   systemctl start stratum-server;ready
   systemctl stop stratum-server
-  for schema in rollout-schema-apply.sql rollout-stage-schema-apply.sql rollout-probe-schema-apply.sql recovery-schema-apply.sql;do pg -qf "/opt/registry-schema/$schema";done
-  [[ $(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 5 ]]
+  # The synthetic fleet seed may already be at v2–v4. Apply only the
+  # sequential missing migrations; the migration scripts reject downgrades.
+  version=$(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations')
+  [[ $version =~ ^[1-5]$ ]]
+  schemas=(rollout-schema-apply.sql rollout-stage-schema-apply.sql rollout-probe-schema-apply.sql recovery-schema-apply.sql recovery-health-schema-apply.sql)
+  while (( version < 6 ));do
+    pg -qf "/opt/registry-schema/${schemas[version-1]}"
+    next=$(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations')
+    [[ $next == $((version+1)) ]];version=$next
+  done
+  [[ $(pg -Atc 'SELECT max(version) FROM stratum_schema_migrations') == 6 ]]
   started=$(date +%s);systemctl start stratum-server;ready
   sid=$(jq -er '.snapshot_id' /opt/connected-handoff.json);key=$(jq -er '.public_key' /opt/connected-handoff.json)
   [[ $sid =~ ^[0-9a-f]{32}$ && $key =~ ^[0-9a-f]{64}$ ]]
@@ -59,6 +79,23 @@ else
   started=$(date +%s);systemctl start stratum-server;ready
   task=$(jq -er '.task_id' /opt/connected-challenge.json); nonce=$(jq -er '.nonce' /opt/connected-challenge.json)
   [[ $task =~ ^[0-9]+$ && $nonce =~ ^[0-9a-f]{64}$ ]]
+  if [[ $cmd == *stratum_connected_health=1* ]];then
+    health_nonce=$(jq -er '.nonce' /opt/connected-health-challenge.json)
+    [[ $health_nonce =~ ^[0-9a-f]{64}$ ]]
+    [[ $(pg -Atc "SELECT count(*) FROM recovery_health_challenges WHERE nonce='$health_nonce' AND recovery_nonce='$nonce'") == 1 ]]
+    accepted=0;for _ in {1..220};do
+      if [[ $(pg -Atc "SELECT count(*) FROM recovery_health_proofs WHERE nonce='$health_nonce'") == 1 ]];then accepted=1;break;fi;sleep .5
+    done;[[ $accepted == 1 ]]
+    pg -Atc "SELECT proof FROM recovery_proofs WHERE nonce='$nonce'" >"$tmp/prior.json"
+    pg -Atc "SELECT proof FROM recovery_health_proofs WHERE nonce='$health_nonce'" >"$tmp/health.json"
+    jq -e --slurpfile prior "$tmp/prior.json" --slurpfile challenge /opt/connected-health-challenge.json '
+      .challenge==$challenge[0] and .observation.boot_id!=$prior[0].observation.boot_id
+      and (.observation|del(.boot_id))==($prior[0].observation|del(.boot_id))
+      and .observation.version=="1.0-alt1" and .observation.rpm_verified
+    ' "$tmp/health.json" >/dev/null
+    [[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.health_proof_verified' AND object='$task'") == 1 ]]
+    [[ $(pg -Atc "SELECT count(*) FROM events WHERE event='recovery.health_challenge_issued' AND object='$task'") == 1 ]]
+  fi
   accepted=0;for _ in {1..200};do
     if [[ $(pg -Atc "SELECT count(*) FROM recovery_proofs WHERE nonce='$nonce'") == 1 ]];then accepted=1;break;fi;sleep .5
   done;[[ $accepted == 1 ]]
@@ -67,7 +104,22 @@ else
   seen=0;for _ in {1..80};do if api '/v1/devices?group=fleet-test'|jq -e --argjson now "$started" 'length==1 and .[0].id=="vm-test" and (.[0].last_seen_at//0)>=$now' >/dev/null;then seen=1;break;fi;sleep .5;done;[[ $seen == 1 ]]
   api /v1/rollouts/connected-btrfs/recovery |jq -e --argjson id "$task" '.phase=="stopped" and (.tasks|length)==1 and .tasks[0].task_id==$id and .tasks[0].disposition=="uncertain_fenced"' >/dev/null
   api '/v1/tasks?group=fleet-test' |jq -e '[.[]|select(.action.type=="device_label" and .action.label=="blocked-after-restore")]|length==1 and .[0].status=="queued" and .[0].attempt==0' >/dev/null
-  echo 'PASS: real Btrfs recovery proof accepted with original vm-test identity and fresh heartbeat, later task still fenced'
+  if [[ $cmd == *stratum_connected_health=1* ]];then
+    [[ $(pg -Atc "SELECT status||':'||attempt FROM tasks WHERE id=$task") == leased:1 ]]
+    echo 'PASS: PG18 accepted fresh health proof from same restored root on distinct boot, one durable receipt, original task and queued later work remain fenced'
+  else
+    echo 'PASS: real Btrfs recovery proof accepted with original vm-test identity and fresh heartbeat, later task still fenced'
+    STRATUM_CORE_TOKEN="$admin" /usr/local/bin/stratumctl rollout-health-challenge connected-btrfs "$task" >"$tmp/health-challenge.json"
+    restored_uuid=$(pg -Atc "SELECT proof FROM recovery_proofs WHERE nonce='$nonce'"|jq -er '.observation.restored_uuid')
+    jq -e --arg nonce "$nonce" --arg uuid "$restored_uuid" --argjson task "$task" '
+      .recovery_nonce==$nonce and .restored_uuid==$uuid and .task_id==$task and .attempt==1
+      and .device=="vm-test" and .expires_at-.issued_at==120 and .nonce!=$nonce
+      and (has("credential")|not)
+    ' "$tmp/health-challenge.json" >/dev/null
+    install -m 0600 "$tmp/health-challenge.json" /opt/connected-health-challenge.json
+    [[ $(pg -Atc 'SELECT count(*) FROM recovery_health_proofs') == 0 ]]
+    echo 'PASS: administrator stock CLI issued fresh V6 health challenge for exact accepted recovery proof, no fence change'
+  fi
   sleep 6
 fi
 systemctl stop stratum-server

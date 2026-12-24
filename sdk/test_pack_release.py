@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,8 @@ class PackTests(unittest.TestCase):
         data = b"print('report')\n"
         fields = dict(id="report", version_id="1.0", schema="read_report", publisher="lab", author="Lab", license_id="AGPL-3.0-only", data=data, platform="linux-x86_64-python3")
         assert pack.metadata(**fields, permissions=["inventory.read", "package.read"])["permissions"] == ["inventory.read", "package.read"]
-        for permissions in ([], ["root.shell"], ["package.read", "inventory.read"], ["inventory.read", "inventory.read"]):
+        assert pack.metadata(**fields, permissions=["service.read"])["permissions"] == ["service.read"]
+        for permissions in ([], ["root.shell"], ["service.write"], ["package.read", "inventory.read"], ["inventory.read", "inventory.read"]):
             with self.assertRaises(ValueError): pack.metadata(**fields, permissions=permissions)
     def test_script_platform_shape(self):
         body = 'print("Привет")'.encode()
@@ -115,6 +117,65 @@ class PackTests(unittest.TestCase):
                 envelope["release"] = signed
                 self.assertNotEqual(subprocess.run([Path(os.environ["STRATUM_TEST_BUNDLE_FIXTURE"]).resolve(), directory / "module"],
                                     input=json.dumps(envelope).encode(), capture_output=True).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_service_report_manifest_signs_exact_read_capability(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            key, artifact = root / "key.pem", root / "report.py"
+            artifact.write_bytes(b"print('fixture')\n")
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            result = subprocess.check_output([sys.executable, ROOT / "pack_release.py", "--artifact", artifact,
+                    "--key", key, "--output", root / "out", "--manifest", ROOT / "examples/manifests/health-report-services.toml"])
+            record = json.loads(result)
+            directory = Path(record["directory"])
+            signed = json.loads((directory / "release.json").read_text())
+            self.assertEqual(signed["release"]["permissions"], ["inventory.read", "os_release.read", "package.read", "service.read"])
+            self.assertEqual(signed["release"]["version"], "4.0.0")
+            if os.environ.get("STRATUM_TEST_BUNDLE_FIXTURE"):
+                envelope = dict(release=signed, publisher=record["publisher"], public_key=record["public_key"])
+                subprocess.run([Path(os.environ["STRATUM_TEST_BUNDLE_FIXTURE"]).resolve(), directory / "module"],
+                               input=json.dumps(envelope).encode(), capture_output=True, check=True)
+                signed["release"]["permissions"][-1] = "service.write"
+                self.assertNotEqual(subprocess.run([Path(os.environ["STRATUM_TEST_BUNDLE_FIXTURE"]).resolve(), directory / "module"],
+                               input=json.dumps(envelope).encode(), capture_output=True).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_single_package_sign_verify_exclusive(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            key, pub, artifact = root/"key.pem", root/"pub.pem", root/"fixture"
+            artifact.write_bytes(elf())
+            subprocess.run(["openssl","genpkey","-algorithm","Ed25519","-out",key],check=True)
+            subprocess.run(["openssl","pkey","-in",key,"-pubout","-out",pub],check=True)
+            package = root/"probe.stratummod"
+            cmd = [sys.executable, ROOT/"pack_release.py", "--artifact", artifact,
+                   "--key", key, "--manifest", ROOT/"examples/manifests/probe.toml"]
+            result = json.loads(subprocess.check_output([*cmd,"--package",package]))
+            self.assertEqual(Path(result["package"]),package)
+            self.assertNotIn("directory",result)
+            raw=package.read_bytes()
+            envelope=json.loads(raw)
+            self.assertEqual(set(envelope),{"signed_release","artifact_base64"})
+            self.assertEqual(envelope["artifact_base64"],base64.b64encode(elf()).decode("ascii"))
+            self.assertEqual(package.stat().st_mode & 0o777,0o600)
+            signed=envelope["signed_release"]
+            message, signature=root/"message",root/"signature"
+            message.write_bytes(pack.canonical(signed["release"]))
+            signature.write_bytes(bytes.fromhex(signed["signature"]))
+            subprocess.run(["openssl","pkeyutl","-verify","-rawin","-pubin","-inkey",pub,
+                            "-in",message,"-sigfile",signature],check=True,capture_output=True)
+            other=root/"another.stratummod"
+            other.symlink_to(package)
+            alias=root/"parent-link";alias.symlink_to(root,target_is_directory=True)
+            for invalid in (package,other,alias/"new.stratummod",root/"missing"/"new.stratummod",root/"wrong.zip"):
+                self.assertNotEqual(subprocess.run([*cmd,"--package",invalid],capture_output=True).returncode,0)
+            self.assertNotEqual(subprocess.run([*cmd,"--package",root/"dual.stratummod","--output",root/"dir"],capture_output=True).returncode,0)
+            self.assertEqual(package.read_bytes(),raw)
+            self.assertFalse((root/"new.stratummod").exists())
+            self.assertFalse((root/"missing").exists())
+            self.assertFalse((root/"dual.stratummod").exists())
+            self.assertFalse(any(p.name.startswith(".stratummod-") for p in root.iterdir()))
 
     @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
     def test_cli_sign_verify_and_refuse_overwrite(self):

@@ -211,7 +211,8 @@ mod tests {
         let trust =
             crate::publisher_trust::TrustStore::parse(&serde_json::to_vec(&candidate).unwrap())
                 .unwrap();
-        let after = serde_json::to_value(plan(&root, current, trust).unwrap()).unwrap();
+        let after =
+            serde_json::to_value(plan(&root, current.clone(), trust.clone()).unwrap()).unwrap();
         assert_eq!(after["store_verification_compatible"], true);
         assert_eq!(after["unverifiable"], 0);
         assert_eq!(after["policy_blocked"], 1);
@@ -222,5 +223,42 @@ mod tests {
             artifact
         );
         assert!(!root.join("z-removed/module").exists());
+
+        // The offline review helper consumes the actual serialized planner
+        // shapes from this synthetic, signed fixture. Never read host policy
+        // files or expose keys. The configured commands add this canonical
+        // candidate digest after planning; reproduce that field in memory.
+        if std::env::var("STRATUM_TEST_TRUST_REVIEW").as_deref() == Ok("1") {
+            let catalog = tmp.path().join("catalog");
+            std::fs::create_dir(&catalog).unwrap();
+            for signed in [&installed, &removed] {
+                let directory = catalog
+                    .join(&signed.release.id)
+                    .join(&signed.release.version);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(
+                    directory.join("release.json"),
+                    serde_json::to_vec(signed).unwrap(),
+                )
+                .unwrap();
+                std::fs::write(directory.join("module"), artifact).unwrap();
+            }
+            let digest = PolicyDocument::parse(&serde_json::to_vec(&candidate).unwrap())
+                .unwrap()
+                .policy_sha256();
+            let mut catalog_report = serde_json::to_value(
+                crate::modules::trust_plan::plan(&catalog, current, trust).unwrap(),
+            )
+            .unwrap();
+            let mut agent_report = after;
+            catalog_report["candidate_policy_sha256"] = json!(digest);
+            agent_report["candidate_policy_sha256"] = json!(digest);
+            println!(
+                "STRATUM_TRUST_REVIEW_FIXTURE:{}",
+                json!({
+                    "candidate":digest, "catalog":catalog_report, "agent":agent_report
+                })
+            );
+        }
     }
 }

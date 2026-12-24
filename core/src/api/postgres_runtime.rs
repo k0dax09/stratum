@@ -18,7 +18,7 @@ impl App {
                 .transaction()
                 .await
                 .map_err(|_| "PostgreSQL startup validation failed")?;
-            tx.batch_execute("SET TRANSACTION READ ONLY; SET LOCAL stratum.schema_target TO '5';")
+            tx.batch_execute("SET TRANSACTION READ ONLY; SET LOCAL stratum.schema_target TO '7';")
                 .await
                 .map_err(|_| "PostgreSQL startup validation failed")?;
             tx.batch_execute(include_str!("../../deploy/postgres/schema-check.sql"))

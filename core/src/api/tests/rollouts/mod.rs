@@ -4,3 +4,4 @@ mod execution;
 mod probes;
 mod recovery;
 mod registry;
+mod schema;

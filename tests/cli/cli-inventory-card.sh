@@ -9,6 +9,10 @@ export STRATUM_CORE_URL=http://127.0.0.1:8092 STRATUM_CORE_TOKEN FIXTURE="$work/
 printf -v STRATUM_CORE_TOKEN '%064d' 0
 cat >"$work/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
+set -euo pipefail
+IFS= read -r header
+[[ $header == "Authorization: Bearer $(printf '%064d' 0)" ]] || exit 98
+if IFS= read -r extra; then exit 98; fi
 case "${!#}" in
   */v1/devices/pc-01\?group=classroom) cat "$FIXTURE";;
   */v1/tasks\?group=classroom\&device=pc-01\&recent=true) printf '[]';;

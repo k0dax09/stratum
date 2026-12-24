@@ -2,13 +2,17 @@ use super::*;
 
 #[tokio::test]
 async fn server_owned_test_stage_stop_fences_claims_and_persists_receipt() {
-    exercise_server_owned_stage(false).await;
+    exercise_server_owned_stage(false, false).await;
 }
 #[tokio::test]
 async fn recovery_challenge_binds_exact_uncertain_task_and_is_replay_safe() {
-    exercise_server_owned_stage(true).await;
+    exercise_server_owned_stage(true, false).await;
 }
-async fn exercise_server_owned_stage(challenge: bool) {
+#[tokio::test]
+async fn experimental_health_storage_preserves_recovery_proof_replay_and_fence() {
+    exercise_server_owned_stage(true, true).await;
+}
+async fn exercise_server_owned_stage(challenge: bool, health: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stage.sqlite");
     let app = App::open(path.to_str().unwrap(), ADMIN).unwrap();
@@ -194,6 +198,15 @@ async fn exercise_server_owned_stage(challenge: bool) {
             )),
         ] {
             app.db().unwrap().execute_batch(migration).unwrap();
+        }
+        if health {
+            app.db()
+                .unwrap()
+                .execute_batch(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/deploy/recovery-health-schema-sqlite.sql"
+                )))
+                .unwrap();
         }
         assert_eq!(
             request(
@@ -480,6 +493,45 @@ async fn exercise_server_owned_stage(challenge: bool) {
             .unwrap()
         };
         let good = proof_for(second.clone(), 7, false);
+        if health {
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    "/v1/rollouts/stage-1/recovery/health-challenges",
+                    ADMIN,
+                    json!({"task_id":second["task_id"]}),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+        }
+
+        // The stock recovery client already requires pinned HTTPS. Raw
+        // developer HTTP must not bypass that boundary or consume the proof.
+        assert_eq!(
+            send(
+                router(app.clone()),
+                "POST",
+                proof_url,
+                DEVICE_A,
+                good.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            app.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM recovery_proofs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         assert_eq!(
             request(&app, "POST", proof_url, ADMIN, good.clone(), None)
                 .await
@@ -589,6 +641,317 @@ async fn exercise_server_owned_stage(challenge: bool) {
         assert_eq!(view["disposition"], "uncertain_fenced");
         assert_eq!(view["snapshot_id"], second["snapshot_id"]);
         assert!(view.get("signature").is_none());
+
+        let health_url = "/v1/rollouts/stage-1/recovery/health-challenges";
+        let health_body = json!({"task_id": second["task_id"]});
+        if health {
+            for token in [VIEWER, OPERATOR, DEVICE_A] {
+                assert_eq!(
+                    request(&app, "POST", health_url, token, health_body.clone(), None)
+                        .await
+                        .0,
+                    StatusCode::FORBIDDEN
+                );
+            }
+            let (code, fresh) =
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None).await;
+            assert_eq!(code, StatusCode::CREATED);
+            assert_eq!(fresh["recovery_nonce"], second["nonce"]);
+            assert_eq!(fresh["restored_uuid"], view["restored_uuid"]);
+            assert_eq!(fresh["task_id"], second["task_id"]);
+            assert_eq!(fresh["attempt"], second["attempt"]);
+            assert_ne!(fresh["nonce"], second["nonce"]);
+            assert_eq!(
+                fresh["expires_at"].as_i64().unwrap() - fresh["issued_at"].as_i64().unwrap(),
+                120
+            );
+            assert!(fresh.get("credential").is_none());
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None).await,
+                (StatusCode::OK, fresh.clone())
+            );
+            let health_proof_url = "/v1/agent/recovery-health-proofs";
+            // Two live challenges are deliberately ambiguous, not "last wins".
+            app.db().unwrap().execute(
+                "INSERT INTO recovery_health_challenges SELECT ?1,recovery_nonce,prior_accepted_at,payload,issued_at,expires_at FROM recovery_health_challenges WHERE nonce=?2",
+                params!["77".repeat(32),fresh["nonce"].as_str().unwrap()]
+            ).unwrap();
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            app.db()
+                .unwrap()
+                .execute(
+                    "DELETE FROM recovery_health_challenges WHERE nonce=?1",
+                    ["77".repeat(32)],
+                )
+                .unwrap();
+            // Expired challenge may be renewed, but never used for a receipt.
+            app.db()
+                .unwrap()
+                .execute(
+                    "UPDATE recovery_health_challenges SET expires_at=issued_at+1 WHERE nonce=?1",
+                    [fresh["nonce"].as_str().unwrap()],
+                )
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let (status, renewed) =
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None).await;
+            assert_eq!(status, StatusCode::CREATED);
+            assert_ne!(renewed["nonce"], fresh["nonce"]);
+            let stale_nonce = fresh["nonce"].clone();
+            let fresh = renewed;
+
+            let challenge: crate::recovery::health::HealthChallenge =
+                serde_json::from_value(fresh).unwrap();
+            let original: crate::recovery_proof::Proof =
+                serde_json::from_value(good.clone()).unwrap();
+            let mut observation = original.observation;
+            observation.boot_id = "66".repeat(16);
+            let sign = |seed: u8, obs: &crate::recovery_proof::Observation| {
+                let key =
+                    ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+                let signature = key
+                    .sign(&crate::recovery::health::signing_bytes(&challenge, obs))
+                    .as_ref()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                json!({"challenge":challenge,"observation":obs,"signature":signature})
+            };
+            let signed = sign(7, &observation);
+            let mut stale = signed.clone();
+            stale["challenge"]["nonce"] = stale_nonce;
+            assert_eq!(
+                request(&app, "POST", health_proof_url, DEVICE_A, stale, None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+
+            assert_eq!(
+                send(
+                    router(app.clone()),
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+            let mut altered = signed.clone();
+            altered["challenge"]["attempt"] = json!(999);
+            assert_eq!(
+                request(&app, "POST", health_proof_url, DEVICE_A, altered, None)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            let mut altered = signed.clone();
+            altered["challenge"]["restored_uuid"] = json!("ff".repeat(16));
+            assert_eq!(
+                request(&app, "POST", health_proof_url, DEVICE_A, altered, None)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            // Adding a second active identity is ambiguous, even for a valid token.
+            let other = vec![171u8; 32];
+            app.db().unwrap().execute("INSERT INTO identities(digest,id,role,group_id) VALUES(?1,'pc-a','agent','class-a')",[&other]).unwrap();
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            app.db()
+                .unwrap()
+                .execute("DELETE FROM identities WHERE digest=?1", [&other])
+                .unwrap();
+            // Re-enrolment cannot transfer a still-live challenge to a new credential.
+            let replacement_token = "ab".repeat(32);
+            let replacement = crate::api::auth::fingerprint(&replacement_token);
+            let previous = crate::api::auth::fingerprint(DEVICE_A);
+            app.db().unwrap().execute("INSERT INTO identities(digest,id,role,group_id) VALUES(?1,'pc-a','agent','class-a')",[replacement.as_ref()]).unwrap();
+            app.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO revoked_agent_keys(digest) VALUES(?1)",
+                    [previous.as_ref()],
+                )
+                .unwrap();
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    &replacement_token,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            app.db()
+                .unwrap()
+                .execute(
+                    "DELETE FROM revoked_agent_keys WHERE digest=?1",
+                    [previous.as_ref()],
+                )
+                .unwrap();
+            app.db()
+                .unwrap()
+                .execute(
+                    "DELETE FROM identities WHERE digest=?1",
+                    [replacement.as_ref()],
+                )
+                .unwrap();
+            // Even valid proof does not survive a failed audit insert.
+            app.db().unwrap().execute_batch("CREATE TRIGGER deny_health_audit BEFORE INSERT ON events WHEN NEW.event='recovery.health_proof_verified' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+            assert_eq!(
+                app.db()
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM recovery_health_proofs", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            app.db()
+                .unwrap()
+                .execute_batch("DROP TRIGGER deny_health_audit")
+                .unwrap();
+
+            assert_eq!(
+                request(&app, "POST", health_proof_url, ADMIN, signed.clone(), None)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_B,
+                    signed.clone(),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    sign(8, &observation),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+            let mut wrong = observation.clone();
+            wrong.version = "2.0-alt1".into();
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    health_proof_url,
+                    DEVICE_A,
+                    sign(7, &wrong),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+            let (code, receipt) = request(
+                &app,
+                "POST",
+                health_proof_url,
+                DEVICE_A,
+                signed.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(code, StatusCode::CREATED);
+            assert_eq!(receipt["nonce"], challenge.nonce);
+            assert_eq!(receipt["fence_cleared"], false);
+            assert_eq!(
+                request(&app, "POST", health_proof_url, DEVICE_A, signed, None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+        } else {
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body.clone(), None)
+                    .await
+                    .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
         app.db()
             .unwrap()
             .execute(
@@ -596,6 +959,14 @@ async fn exercise_server_owned_stage(challenge: bool) {
                 [second["nonce"].as_str().unwrap()],
             )
             .unwrap();
+        if health {
+            assert_eq!(
+                request(&app, "POST", health_url, ADMIN, health_body, None)
+                    .await
+                    .0,
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
         assert_eq!(
             request(&app, "GET", &proof_view_url, ADMIN, Value::Null, None)
                 .await

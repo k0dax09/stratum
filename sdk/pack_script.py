@@ -9,6 +9,7 @@ import tempfile
 import unicodedata
 
 from pack_release import ED25519_SPKI, ID, MAX_SCRIPT, openssl, version
+from staging import write_release
 
 DOMAIN = b"STRATUM-SCRIPT-RELEASE-V1\0"
 ENGINES = ("bash", "lua54")
@@ -19,7 +20,7 @@ def canonical(script):
     return DOMAIN + json.dumps(script, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def metadata(*, id, version_id, engine, schema, publisher, author, license_id, data):
+def validate_metadata(*, id, version_id, engine, schema, publisher, author, license_id):
     if not ID.fullmatch(id) or id in ("os_release", "os-release"):
         raise ValueError("invalid or reserved script ID")
     if not version(version_id) or not version(license_id):
@@ -29,6 +30,11 @@ def metadata(*, id, version_id, engine, schema, publisher, author, license_id, d
     if (not 1 <= len(author.encode("utf-8")) <= 128 or author.strip() != author
             or any(unicodedata.category(char) == "Cc" for char in author)):
         raise ValueError("invalid author")
+
+
+def metadata(*, id, version_id, engine, schema, publisher, author, license_id, data):
+    validate_metadata(id=id, version_id=version_id, engine=engine, schema=schema,
+                      publisher=publisher, author=author, license_id=license_id)
     if not 1 <= len(data) <= MAX_SCRIPT or b"\0" in data:
         raise ValueError("expected a nonempty UTF-8 script (up to 1 MiB, no NUL)")
     data.decode("utf-8")
@@ -52,21 +58,11 @@ def pack(args):
         signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", args.key, "-in", message)
     if len(signature) != 64:
         raise ValueError("invalid Ed25519 signature size")
-    destination = args.output / args.id / args.version
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.mkdir(mode=0o700)
-    try:
-        (destination / "script").write_bytes(data)
-        (destination / "script").chmod(0o600)
-        (destination / "script.json").write_text(json.dumps(
-            dict(script=script, signature=signature.hex()), ensure_ascii=False,
-            indent=2) + "\n", encoding="utf-8")
-        (destination / "script.json").chmod(0o600)
-    except BaseException:
-        for path in destination.iterdir():
-            path.unlink()
-        destination.rmdir()
-        raise
+    record = (json.dumps(dict(script=script, signature=signature.hex()),
+                         ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    destination = write_release(args.output, args.id, args.version,
+                                {"script": (data, 0o600),
+                                 "script.json": (record, 0o600)})
     return destination, der[len(ED25519_SPKI):].hex()
 
 
