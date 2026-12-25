@@ -33,11 +33,13 @@ packages="$repo/x86_64/RPMS.classic"
 for pkg in "$packages"/stratum-0.1.0-{alt1,alt2}.x86_64.rpm; do
   rpm -K "$pkg"
   [[ -z $(rpm -qp --scripts "$pkg") ]]
+  rpm -qpl "$pkg" | grep -Fx '/usr/share/stratum/first-run-check.py' >/dev/null
   if rpm -qpl "$pkg" | grep -Eq '^/(etc/stratum|var/lib/stratum-)'; then exit 1; fi
 done
 apt update
 apt -y --no-remove install stratum=0.1.0-alt1
 [[ $(rpm -q stratum) == stratum-0.1.0-alt1.x86_64 ]]
+[[ -f /usr/share/stratum/first-run-check.py && $(stat -c %a /usr/share/stratum/first-run-check.py) == 644 ]]
 [[ ! -e /etc/stratum/server.env && ! -e /var/lib/stratum-server/server.sqlite ]]
 for service in stratum-server stratum-agent postgresql; do
   if systemctl is-active --quiet "$service"; then exit 1; fi
@@ -78,6 +80,7 @@ for service in stratum-server stratum-agent postgresql; do
   if systemctl is-active --quiet "$service"; then exit 1; fi
 done
 rpm -V stratum
+[[ -f /usr/share/stratum/first-run-check.py && $(stat -c %a /usr/share/stratum/first-run-check.py) == 644 ]]
 start_legacy
 legacy_http /v1/groups | jq -e '. == ["before-rpm-upgrade"]' >/dev/null
 stop_legacy

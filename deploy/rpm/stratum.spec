@@ -41,6 +41,8 @@ for role in agent server; do
 done
 install -d -m 0755 %{buildroot}%{_datadir}/stratum/postgres
 install -m 0644 *.env.example %{buildroot}%{_datadir}/stratum/
+# Optional read-only operator preflight; run explicitly with Python 3.
+install -m 0644 first-run-check.py %{buildroot}%{_datadir}/stratum/
 install -m 0644 postgres/*.sql %{buildroot}%{_datadir}/stratum/postgres/
 install -m 0755 postgres/bootstrap-alt.sh %{buildroot}%{_datadir}/stratum/postgres/
 

@@ -44,8 +44,14 @@ sudo python3 ./first-run-check.py /etc/stratum/server.env
 bind, штатные TLS пути, выделенный Unix socket и пользователя
 stratum_app, два разных 64-символьных hex credential (выдаёт bootstrap).
 Она не читает сертификаты/БД, не выводит значения токенов/пароля, не
-исполняет конфигурацию и не меняет файлов. Для RPM можно использовать
-точно соответствующий исходникам tools/first-run-check.py.
+исполняет конфигурацию и не меняет файлов. При поставке RPM тот же
+скрипт установлен в `/usr/share/stratum/first-run-check.py`. Для этой
+необязательной статической проверки нужен Python 3; сервер и агент
+не требуют Python для своей штатной работы.
+
+```sh
+sudo python3 /usr/share/stratum/first-run-check.py /etc/stratum/server.env
+```
 
 Результат configuration_only, runtime_verified:false не означает, что
 PG запущен, сертификаты согласованы или служба готова: это проверяет только
@@ -67,6 +73,9 @@ PG запущен, сертификаты согласованы или служ
 ```sh
 sudo python3 ./first-run-check.py /etc/stratum/agent.env --profile agent-enroll
 ```
+
+Для RPM используйте `/usr/share/stratum/first-run-check.py` вместо
+`./first-run-check.py`.
 
 Проверка `agent-enroll` принимает только literal HTTPS origin и путь к
 CA, отклоняет placeholder, HTTP, дубликаты, сохранённые токены и прочие
