@@ -147,6 +147,47 @@ stratumctl module-report classroom services-01 service-health 0.1.0 "$ARTIFACT_S
 `python3 tests/integration/service-health-module.py --artifact "$artifact"`.
 Публичный релиз и полноценная приёмка на ALT p11 не выполнены.
 
+## Чек-лист установленных программ: package-checklist {#package-checklist}
+
+Отдельный Rust-модуль версии 0.1.0 использует существующий контракт
+`read_report` и только `package.read`. Администратор выбирает от одной до
+четырёх требуемых программ в кабинете. Модуль различает найденные,
+отсутствующие и непроверенные из-за ошибки пакеты; не обращается к
+пакетному менеджеру самостоятельно и ничего не устанавливает.
+
+| Результат | Статус |
+| --- | --- |
+| Все выбранные пакеты установлены | `ok` |
+| Нет отсутствующих, но есть ошибки чтения | `warning` |
+| Есть хотя бы один отсутствующий пакет | `critical` |
+
+Четыре метрики: `requested`, `installed`, `missing`, `query_error`.
+Метки `package_1`…`package_4` содержат индивидуальные состояния в
+порядке списка пакетов в задании. Имена остаются в задании, а не повторяются
+в ответе до 512 байт. Совпадение с требуемой версией этот модуль не
+проверяет: для этого предусмотрен отдельный package-assess.
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --offline \
+  -p stratum-package-checklist --release --target x86_64-unknown-linux-gnu
+artifact="$PWD/core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist"
+python3 sdk/stratum_module.py check --directory modules/package-checklist --artifact "$artifact"
+python3 sdk/stratum_module.py pack --directory modules/package-checklist \
+  --artifact "$artifact" --key "$PUBLISHER_KEY" --output /absolute/staging/package-checklist-0.1.0.stratummod
+```
+
+После проверки подписи, явного доверия издателю, установки модуля и
+выдачи локальных прав `module.run`, `package.read` и политики ID:
+
+```sh
+stratumctl module-report classroom packages-01 package-checklist 0.1.0 "$ARTIFACT_SHA256" --package bash --package coreutils
+```
+
+Результат информационный: автоматическая установка или обновление не выполняются.
+Офлайн проверка подписанного артефакта:
+`python3 tests/integration/package-checklist-module.py --artifact "$artifact"`.
+Нативная приёмка на ALT p11 и публичный релиз пока не выполнены.
+
 ## Концепции модулей {#module-concepts}
 
 В текущем ядре испытан внешний модуль [сбора версии Linux](/architecture/modules#os-release-contract). Ниже перечислены проектные применения общей очереди, групп и журнала.

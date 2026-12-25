@@ -1,0 +1,4 @@
+# Optional unsigned registry metadata; reviewed separately from the release.
+title = "Package checklist"
+description = "Check the presence of up to four explicitly requested packages; distinguish missing software from query failure."
+source_repo = "https://github.com/k0dax09/stratum"

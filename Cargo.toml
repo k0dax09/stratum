@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "core/service-lease", "sdk", "modules/os-release", "modules/capacity-report", "modules/service-health"]
+members = ["core", "core/service-lease", "sdk", "modules/os-release", "modules/capacity-report", "modules/service-health", "modules/package-checklist"]
 default-members = ["core"]
 exclude = ["core/tests/package-helper-experiment", "core/tests/service-helper-experiment", "core/tests/postgres-experiment"]
 resolver = "2"

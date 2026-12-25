@@ -1314,6 +1314,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratum-package-checklist"
+version = "0.1.0"
+dependencies = [
+ "stratum-module-sdk",
+]
+
+[[package]]
 name = "stratum-service-health"
 version = "0.1.0"
 dependencies = [
