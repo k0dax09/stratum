@@ -130,7 +130,12 @@ fn analyze(
             continue;
         };
         match containing_mount(&rows, path) {
-            Ok(mount) if mount.id == root.id => {}
+            Ok(mount)
+                if mount.id == root.id
+                    // Checking only the directory itself misses descendant
+                    // mount boundaries. A snapshot of @ cannot attest to
+                    // those mounts, even on the same Btrfs filesystem.
+                    && !rows.iter().any(|row| row.id != root.id && row.path.starts_with(path)) => {}
             Ok(_) => uncovered_critical.push((*label).to_owned()),
             Err(_) => missing_critical.push((*label).to_owned()),
         }
@@ -225,6 +230,34 @@ mod tests {
         ]
     }
     #[test]
+    fn nested_mounts_inside_critical_paths_block_snapshot_candidate() {
+        let root = "10 1 0:25 /@ / rw - btrfs /dev/sda1 rw\n";
+        // A mounted subvolume on the same filesystem is not part of the @
+        // snapshot; a separate filesystem or bind mount is not covered either.
+        for (mount, label) in [
+            (
+                "11 10 0:25 /@usr-lib /usr/lib rw - btrfs /dev/sda1 rw",
+                "usr",
+            ),
+            ("11 10 8:2 / /var/lib/data rw - ext4 /dev/sda2 rw", "var"),
+            (
+                "11 10 0:25 /@home/cache /boot/cache ro - btrfs /dev/sda1 rw",
+                "boot",
+            ),
+        ] {
+            let input = format!("{root}{mount}\n");
+            let result = analyze(&input, &paths(), "block", Some(1000)).unwrap();
+            assert_eq!(result.candidate, None, "{mount}");
+            assert_eq!(result.uncovered_critical, [label], "{mount}");
+            assert!(!result.verified);
+        }
+        let unrelated = format!("{root}11 10 0:25 /@home /home rw - btrfs /dev/sda1 rw\n12 10 8:2 / /usr-local rw - ext4 /dev/sda2 rw\n");
+        let result = analyze(&unrelated, &paths(), "block", Some(1000)).unwrap();
+        assert_eq!(result.candidate.as_deref(), Some("btrfs_root_at"));
+        assert!(result.uncovered_critical.is_empty());
+    }
+
+    #[test]
     fn refuses_unverified_layouts_and_only_labels_btrfs_at_root_a_candidate() {
         let ext4 = "10 1 8:1 / / rw - ext4 /dev/sda1 rw\n";
         let r = analyze(ext4, &paths(), "block", Some(10_000)).unwrap();
@@ -244,7 +277,7 @@ mod tests {
             analyze(&separate, &paths(), "block", Some(1))
                 .unwrap()
                 .uncovered_critical,
-            ["rpm_db"]
+            ["var", "rpm_db"]
         );
         let r = analyze(btrfs, &[("rpm_db", None)], "block", Some(1)).unwrap();
         assert_eq!(r.missing_critical, ["rpm_db"]);

@@ -348,7 +348,12 @@ stratum-core snapshot-preflight
 (block / lvm / crypt / unknown), фактический RPM DB path и оценку
 доступного места. Проверяются `/boot`, `/boot/efi` при наличии,
 `/usr`, `/etc`, `/var`, `/opt`, RPM DB; отдельные/неизвестные
-критические монтирования блокируют кандидата. Выводит JSON с
+критические монтирования блокируют кандидата, в том числе отдельные
+монтирования внутри этих каталогов (например, `/usr/lib` или
+`/var/lib/rpm`), даже если они на том же Btrfs-устройстве. В
+`uncovered_critical` включаются все затронутые критические пути:
+отдельный RPM DB под `/var` отмечает и `var`, и `rpm_db`.
+Выводит JSON с
 `uncovered_critical`, `missing_critical`, `available_bytes_estimate`.
 
 Обычный ext4 (включая возможный LVM) не получает разрешения на
