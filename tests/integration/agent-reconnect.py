@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stock HTTPS agent outage/recovery/revocation test, only on loopback."""
 
+import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
@@ -282,8 +283,15 @@ def scenario(work, report_retry_only=False):
 
 
 if __name__ == "__main__":
-    if os.getuid() == 0 or not BINARY.is_file() or not __debug__:
-        raise SystemExit("run unprivileged with assertions and a local debug build")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=BINARY,
+                        help="exact stock server/agent binary (debug or installed release)")
+    parser.add_argument("--report-retry-only", action="store_true")
+    args = parser.parse_args()
+    BINARY = args.binary.resolve()
+    if os.getuid() == 0 or not __debug__:
+        parser.error("run unprivileged with assertions")
+    if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
+        parser.error(f"binary is not an executable file: {BINARY}")
     with tempfile.TemporaryDirectory(prefix="agent-reconnect-", dir=REPO / "core/target") as path:
-        import sys
-        scenario(Path(path), report_retry_only="--report-retry-only" in sys.argv[1:])
+        scenario(Path(path), report_retry_only=args.report_retry_only)

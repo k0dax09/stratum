@@ -3,6 +3,7 @@
 
 No network registry, package installation or actual devices are involved.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from api_fixture import ContractClient, tls_fixture
 
 REPO = Path(__file__).resolve().parents[2]
 CORE = REPO / "core/target/debug/stratum-core"
+CLI = REPO / "cli/stratumctl"
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("STRATUM_")}
 SPEC = json.loads((REPO / "docs/public/api/modules-draft.openapi.json").read_text())
 
@@ -95,7 +97,7 @@ def run(work):
             else:
                 raise RuntimeError("fixture did not start")
             assert len(snapshot["releases"]) == 2 and snapshot["status"] == "fresh"
-            result = subprocess.run([REPO/"cli/stratumctl", "module-registry-search",
+            result = subprocess.run([CLI, "module-registry-search",
                                      "--query", "ПАКЕТОВ", "--publisher", "lab"],
                                     env=cli_env, capture_output=True, check=True, timeout=15)
             found = json.loads(result.stdout)
@@ -115,7 +117,7 @@ def run(work):
                                "local_release":None, "publisher_policy":"identity_allowed",
                                "historical_version_reserved":False, "import_enabled":False,
                                "package_verification":"not_checked"}, preview
-            result = subprocess.run([REPO/"cli/stratumctl", "module-registry-import-preview",
+            result = subprocess.run([CLI, "module-registry-import-preview",
                                      str(selector["sequence"]), selector["id"], selector["version"],
                                      selector["package_sha256"]], env=cli_env, capture_output=True,
                                      check=True, timeout=15)
@@ -136,6 +138,16 @@ def run(work):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=CORE)
+    parser.add_argument("--cli", type=Path, default=CLI)
+    args = parser.parse_args()
+    CORE, CLI = args.binary.resolve(), args.cli.resolve()
+    if os.getuid() == 0 or not __debug__:
+        parser.error("run unprivileged with assertions")
+    for path in (CORE, CLI):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f"not an executable file: {path}")
     with tempfile.TemporaryDirectory(prefix="stratum-registry-search-") as directory:
         run(Path(directory).resolve())
     print("PASS: stock CLI, signed cached registry search over HTTPS, Cyrillic query, exact preview and pins, no catalog/cache changes")
