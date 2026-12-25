@@ -1,0 +1,4 @@
+# Optional unsigned registry metadata; reviewed separately from the release.
+title = "Maintenance readiness"
+description = "One advisory report on root disk space, selected package presence and selected service health before maintenance."
+source_repo = "https://github.com/k0dax09/stratum"

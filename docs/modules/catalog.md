@@ -188,6 +188,46 @@ stratumctl module-report classroom packages-01 package-checklist 0.1.0 "$ARTIFAC
 `python3 tests/integration/package-checklist-module.py --artifact "$artifact"`.
 Нативная приёмка на ALT p11 и публичный релиз пока не выполнены.
 
+## Сводная проверка перед обслуживанием: maintenance-readiness {#maintenance-readiness}
+
+Модуль `modules/maintenance-readiness/` версии 0.1.0 объединяет три
+явно запрошенных наблюдения в одном `read_report`: свободное место на
+корневой файловой системе, наличие 1–4 указанных пакетов и состояние
+1–4 указанных systemd-служб. Нужны все три набора; частичный запрос
+не превращается в успешный результат. Чтение выполняет агент,
+модуль не получает команд или доступа к хосту.
+
+- `critical`: свободно не более 5%, отсутствует пакет, служба не найдена или завершилась с ошибкой.
+- `warning`: свободно не более 10%, проверка пакета не удалась, служба неактивна или её состояние не подтверждено (если нет критических признаков).
+- `ok`: среди запрошенных наблюдений не обнаружено перечисленных проблем.
+
+Семь метрик содержат `root_available_bp` (сотые доли процента),
+`packages_requested`, `packages_missing`, `packages_unknown`,
+`services_requested`, `services_bad`, `services_uncertain`. Это сводка
+в границах 512 байт, а не проверка необходимых версий, резервной копии,
+транзакции установки или гарантия безопасного обновления. Никакие
+права не выдаются и новые задания не создаются автоматически.
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --offline \
+  -p stratum-maintenance-readiness --release --target x86_64-unknown-linux-gnu
+artifact="$PWD/core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness"
+python3 sdk/stratum_module.py check --directory modules/maintenance-readiness --artifact "$artifact"
+python3 sdk/stratum_module.py pack --directory modules/maintenance-readiness \
+  --artifact "$artifact" --key "$PUBLISHER_KEY" --output /absolute/staging/maintenance-readiness-0.1.0.stratummod
+```
+
+После явной проверки подписи, установки и назначения локальных grants
+`module.run`, `inventory.read`, `package.read`, `service.read` и политики ID:
+
+```sh
+stratumctl module-report classroom readiness-01 maintenance-readiness 0.1.0 "$ARTIFACT_SHA256" --inventory --package bash --service sshd.service
+```
+
+Офлайн проверка точного подписанного статического артефакта:
+`python3 tests/integration/maintenance-readiness-module.py --artifact "$artifact"`.
+Выполнение в реальном sandbox на ALT p11 и публичный релиз ещё не проверены.
+
 ## Концепции модулей {#module-concepts}
 
 В текущем ядре испытан внешний модуль [сбора версии Linux](/architecture/modules#os-release-contract). Ниже перечислены проектные применения общей очереди, групп и журнала.
