@@ -176,7 +176,13 @@ pub(crate) fn submit_recovery_proof(
 fn parse_assignment(input: impl Read) -> Result<Assignment, Box<dyn Error>> {
     let bytes = read_bounded(input, ASSIGNMENT_BODY_LIMIT as u64)
         .map_err(|e| e.into_boxed("assignment response exceeds size limit"))?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let assignment: Assignment = serde_json::from_slice(&bytes)?;
+    // Match the assigned-task wire contract before entering any local action.
+    // The server owns lease time; do not compare it to the agent's clock.
+    if assignment.id <= 0 || assignment.attempt <= 0 || assignment.lease_until < 0 {
+        return Err("invalid assignment envelope".into());
+    }
+    Ok(assignment)
 }
 
 fn poll(

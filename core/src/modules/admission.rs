@@ -194,16 +194,28 @@ fn rename_noreplace(from: &Path, to: &Path) -> Result<(), AdmissionFailure> {
     ))
 }
 
-fn lock_catalog_classified(root: &Path) -> Result<File, AdmissionFailure> {
+#[derive(Debug)]
+pub(crate) struct CatalogLock(File);
+
+impl Drop for CatalogLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain the open-file description,
+        // even with close-on-exec. End the critical section explicitly.
+        // SAFETY: the owned directory descriptor is still valid here.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn lock_catalog_classified(root: &Path) -> Result<CatalogLock, AdmissionFailure> {
     catalog_fs::real_directory(root).map_err(AdmissionFailure::unavailable)?;
     let file = File::open(root).map_err(|_| {
         AdmissionFailure::unavailable("cannot open catalog directory for admission lock")
     })?;
     // SAFETY: file is a live directory descriptor; flock's scope is this
-    // open file description and the lock releases when the File is dropped.
+    // open file description. The guard explicitly unlocks on drop.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
-        return Ok(file);
+        return Ok(CatalogLock(file));
     }
     if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
         Err(AdmissionFailure::conflict(
@@ -216,7 +228,7 @@ fn lock_catalog_classified(root: &Path) -> Result<File, AdmissionFailure> {
     }
 }
 
-pub(crate) fn lock_catalog(root: &Path) -> Result<File, &'static str> {
+pub(crate) fn lock_catalog(root: &Path) -> Result<CatalogLock, &'static str> {
     lock_catalog_classified(root).map_err(|failure| failure.message)
 }
 

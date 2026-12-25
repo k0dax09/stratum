@@ -62,6 +62,23 @@ fn catalog_lock_classifies_missing_storage_separately_from_busy() {
     drop(guard);
     assert!(lock_catalog_classified(&root).is_ok());
 }
+#[test]
+fn dropped_catalog_guard_releases_lock_even_if_descriptor_is_inherited() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("catalog");
+    fs::create_dir(&root).unwrap();
+    let guard = lock_catalog_classified(&root).unwrap();
+    // Model a concurrent fork retaining the open-file description until exec.
+    let inherited = guard.0.try_clone().unwrap();
+    assert!(lock_catalog_classified(&root).is_err());
+    drop(guard);
+    let next = lock_catalog_classified(&root).unwrap();
+    drop(inherited);
+    assert!(lock_catalog_classified(&root).is_err());
+    drop(next);
+    assert!(lock_catalog_classified(&root).is_ok());
+}
+
 use std::{
     fs,
     path::{Path, PathBuf},
