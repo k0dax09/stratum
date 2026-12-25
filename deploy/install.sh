@@ -43,17 +43,29 @@ if [[ -n $root ]]; then
 fi
 
 config="$root/etc/stratum/$role.env"
-if [[ $role == server && ! -e $config && ! -L $config ]]; then
-  for prior in "$root/etc/systemd/system/stratum-server.service" "$root/usr/lib/systemd/system/stratum-server.service"; do
+if [[ ! -e $config && ! -L $config ]]; then
+  # Both roles may already have durable identity or task state. A missing
+  # config is not a fresh install when either role has existing evidence.
+  for prior in "$root/etc/systemd/system/stratum-$role.service" "$root/usr/lib/systemd/system/stratum-$role.service"; do
     if [[ -e $prior || -L $prior ]]; then
-      printf 'Existing Stratum service has no configuration; supply its previous configuration explicitly.\n' >&2
+      printf 'Existing Stratum %s service has no configuration; supply its previous configuration explicitly.\n' "$role" >&2
       exit 1
     fi
   done
-  state="$root/var/lib/stratum-server"
-  if [[ -L $state ]] || { [[ -d $state ]] && [[ -n $(find "$state" -mindepth 1 -maxdepth 1 -print -quit) ]]; }; then
-    printf 'Existing Stratum server state has no configuration; restore the previous configuration or migrate explicitly.\n' >&2
+  state="$root/var/lib/stratum-$role"
+  if [[ -L $state || ( -e $state && ! -d $state ) ]]; then
+    printf 'Cannot safely inspect existing Stratum %s state without configuration.\n' "$role" >&2
     exit 1
+  fi
+  if [[ -d $state ]]; then
+    if ! entry=$(find "$state" -mindepth 1 -maxdepth 1 -print -quit); then
+      printf 'Cannot safely inspect existing Stratum %s state without configuration.\n' "$role" >&2
+      exit 1
+    fi
+    if [[ -n $entry ]]; then
+      printf 'Existing Stratum %s state has no configuration; restore the previous configuration or migrate explicitly.\n' "$role" >&2
+      exit 1
+    fi
   fi
 fi
 
