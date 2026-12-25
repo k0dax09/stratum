@@ -17,6 +17,7 @@ Stratum. Управление группами компьютеров
   module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]  Офлайн метаданные и проверка пакета (JSON)
   module-import FILE.stratummod|КАТАЛОГ  Подключить подписанный релиз к каталогу (admin, HTTPS)
   module-registry-list             Сохранённый публичный индекс (admin, JSON)
+  module-registry-search [--query TEXT] [--id ID] [--version VERSION] [--publisher ID]  Поиск в сохранённом индексе
   module-registry-refresh          Обновить подписанный индекс (admin, HTTPS)
   module-registry-import SEQUENCE ID VERSION PACKAGE_SHA256  Подключить точный релиз (admin, HTTPS)
   module-admissions                Квитанции приёма подписанных релизов (admin, JSON)
@@ -198,7 +199,7 @@ case "$action" in
   module-results|script-results)
     [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
     ;;
-  module-search)
+  module-search|module-registry-search)
     [[ $# -ge 3 && $# -le 15 ]] && (( $# % 2 == 1 )) || fail 'укажите хотя бы один поисковый фильтр с аргументом'
     declare -A search_seen=()
     search_query=''
@@ -217,12 +218,15 @@ case "$action" in
           [[ $value =~ $module_version_pattern && $value != *..* ]] || fail 'неверная версия'
           name=version;;
         --schema)
+          [[ $action == module-search ]] || fail 'фильтр доступен только для локального каталога'
           [[ $value == ping || $value == package_assess || $value == read_report ]] || fail 'неизвестная схема модуля'
           name=schema;;
         --platform)
+          [[ $action == module-search ]] || fail 'фильтр доступен только для локального каталога'
           [[ $value == linux-x86_64-static || $value == linux-x86_64-python3 ]] || fail 'неизвестная платформа модуля'
           name=platform;;
         --capability)
+          [[ $action == module-search ]] || fail 'фильтр доступен только для локального каталога'
           [[ $value == inventory.read || $value == os_release.read || $value == package.read || $value == service.read ]] || fail 'неизвестное право модуля'
           name=capability;;
         *) fail 'неизвестный поисковый фильтр';;
@@ -628,6 +632,9 @@ case "$action" in
     ;;
   module-registry-list)
     request "$url/v1/module-registry/releases" | jq -ae .
+    ;;
+  module-registry-search)
+    request "$url/v1/module-registry/releases?$search_query" | jq -ae .
     ;;
   module-registry-refresh)
     request "$url/v1/module-registry/refresh" --request POST --max-time 25 | jq -ae .

@@ -65,6 +65,7 @@ jobs:
       - name: Verify API drafts and disposable local HTTPS contracts
         run: |
           python -m pip install -r tools/doc-requirements.txt
+          python tests/integration/module-registry-search.py
           python tools/generate-module-api.py --check
           python tools/check-module-api.py --require-jsonschema
           python tools/generate-admin-api.py --check

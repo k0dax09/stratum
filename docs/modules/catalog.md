@@ -357,12 +357,15 @@ STRATUM_CORE_MODULE_IMPORT=1
 ```sh
 stratumctl module-registry-refresh
 stratumctl module-registry-list
+stratumctl module-registry-search --query "проверка" --publisher lab
 stratumctl module-registry-import 12 probe 1.0.0 <package-sha256>
 stratumctl modules
 ```
 
 Первый вызов явно обновляет cache (без добавления в каталог), второй
-читает его без сети. Третий требует свежую точную запись выбранного
+читает его без сети. Поиск также работает только по сохранённому
+подписанному индексу; фильтры сочетаются и сохраняют статус свежести,
+номер и точные SHA-256 результатов. Импорт требует свежую точную запись выбранного
 номера/ID/версии/SHA-256 **файла**; сервер скачивает только
 `/packages/<package_sha256>.stratummod`, проверяет длину, хеш файла и
 соответствие подписанных метаданных ID/версии/издателю/хешу артефакта.

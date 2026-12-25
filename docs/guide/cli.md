@@ -369,8 +369,15 @@ stratumctl module-trust-history
 ```sh
 stratumctl module-registry-refresh
 stratumctl module-registry-list
+stratumctl module-registry-search --query "проверка" --publisher lab
 stratumctl module-registry-import 12 probe 1.0.0 PACKAGE_SHA256
 ```
+
+Поиск читает только сохранённый индекс, без обновления и загрузки пакетов.
+Фильтры `--query`, `--id`, `--version`, `--publisher` можно сочетать;
+текст ищется без учёта регистра, включая кириллицу. Статус свежести и
+точные SHA-256 сохраняются. Неизвестный или просроченный релиз не
+становится доверенным из-за совпадения поиска.
 
 Выберите точные номер, ID, версию и SHA-256 файла из свежего ответа. Это
 добавляет пакет в общий каталог, не назначает установку. Отдельная

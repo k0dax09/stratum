@@ -566,7 +566,7 @@
         "tags": [
           "Modules"
         ],
-        "description": "Cached verified discovery index only; never contacts network. Empty or expired snapshot cannot be imported. Separate registry opt-in required.",
+        "description": "Cached verified discovery index only; never contacts network. Optional AND filters return a subset of the signed index preserving sequence, freshness, original order and exact release pins. Empty or expired snapshot cannot be imported. Search is not publisher admission or installation. Separate registry opt-in required.",
         "x-stratum-role": "admin",
         "x-stratum-requires-https": true,
         "responses": {
@@ -589,10 +589,50 @@
           "500": {
             "$ref": "#/components/responses/Internal"
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Case-insensitive substring of signed registry metadata (ID, version, publisher, title, description, source URL); UTF-8 byte limit, no outer whitespace or controls."
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Version"
+            }
+          },
+          {
+            "name": "publisher",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ]
       }
     },
     "/v1/module-registry/refresh": {

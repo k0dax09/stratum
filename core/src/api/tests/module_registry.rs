@@ -93,7 +93,10 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     let foreign = Ed25519KeyPair::from_seed_unchecked(&[15; 32]).unwrap();
     let registry = index_fixture::signer();
     let key = index_fixture::key(&registry);
-    let (good, body) = packet("probe", "lab", &publisher);
+    let (mut good, body) = packet("probe", "lab", &publisher);
+    good["title"] = json!("Проверка пакетов");
+    good["description"] = json!("Package presence");
+    good["source_repo"] = json!("https://github.com/lab/probe");
     let (unknown, unknown_body) = packet("unknown", "foreign", &foreign);
     let (revoked, revoked_body) = packet("revoked", "lab", &publisher);
     let (tampered, mut tampered_body) = packet("tampered", "lab", &publisher);
@@ -190,11 +193,95 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
         request(&app, "GET", LIST, ADMIN, Value::Null, None).await.1["status"],
         "empty"
     );
+    let (_, empty_filtered) = request(
+        &app,
+        "GET",
+        &format!("{LIST}?id=probe"),
+        ADMIN,
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(empty_filtered["status"], "empty");
+    assert_eq!(empty_filtered["releases"], json!([]));
+    assert!(empty_filtered["sequence"].is_null());
     let (status, view) = request(&app, "POST", REFRESH, ADMIN, Value::Null, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["sequence"], 7);
     assert_eq!(view["releases"].as_array().unwrap().len(), 6);
     assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    for (query, expected) in [
+        (
+            "q=%D0%9F%D0%90%D0%9A%D0%95%D0%A2%D0%9E%D0%92",
+            vec![good.clone()],
+        ),
+        (
+            "q=PRESENCE&id=probe&publisher=lab&version=1.0.0",
+            vec![good.clone()],
+        ),
+        ("q=github.com%2Flab%2Fprobe", vec![good.clone()]),
+        ("id=unknown&publisher=foreign", vec![unknown.clone()]),
+        ("q=presence&publisher=foreign", vec![]),
+        ("id=absent", vec![]),
+    ] {
+        let (status, filtered) = request(
+            &app,
+            "GET",
+            &format!("{LIST}?{query}"),
+            ADMIN,
+            Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let mut wanted = view.clone();
+        wanted["releases"] = json!(expected);
+        assert_eq!(filtered, wanted, "{query}");
+    }
+    for query in [
+        "q=",
+        "q=%20x",
+        "q=x%0A",
+        "id=bad%2Fid",
+        "version=1..2",
+        "publisher=lab&publisher=foreign",
+        "group=class-a",
+        "schema=ping",
+    ] {
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("{LIST}?{query}"),
+                ADMIN,
+                Value::Null,
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("{LIST}?id=probe"),
+            VIEWER,
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "GET", LIST, ADMIN, Value::Null, None).await.1,
+        view
+    );
+    assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    assert!(app.module_catalog().unwrap().list().is_empty());
     for expected in [
         StatusCode::CONFLICT,
         StatusCode::CONFLICT,

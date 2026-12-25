@@ -3,7 +3,7 @@ use super::*;
 use crate::modules::{
     package,
     registry_cache::Cache,
-    registry_index::{self, Selector, VerifiedIndex, MAX_INDEX},
+    registry_index::{self, SearchFilters, Selector, VerifiedIndex, MAX_INDEX},
     registry_transport::RegistryTransport,
 };
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path};
@@ -118,10 +118,10 @@ impl Registry {
         }
         Ok(state)
     }
-    fn view(&self) -> Result<Json<Value>, ApiError> {
+    fn view(&self, filters: &SearchFilters) -> Result<Json<Value>, ApiError> {
         let state = self.snapshot()?;
         let now = registry_index::now().map_err(ApiError::internal)?;
-        Ok(Json(state.index.as_ref().map(|index| index.view(now)).unwrap_or_else(|| json!({
+        Ok(Json(state.index.as_ref().map(|index| index.search_view(now, filters)).unwrap_or_else(|| json!({
             "registry_id":self.id,"sequence":null,"generated_at":null,"expires_at":null,"status":"empty","releases":[]
         }))))
     }
@@ -181,9 +181,17 @@ fn upstream() -> ApiError {
 fn registry(app: &App) -> Result<&Registry, ApiError> {
     app.0.module_registry.as_ref().ok_or_else(unavailable)
 }
-pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
+pub(super) async fn list(
+    actor: Actor,
+    State(app): State<App>,
+    filters: Result<Query<SearchFilters>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
-    registry(&app)?.view()
+    let Query(filters) = filters.map_err(|_| ApiError::bad("invalid registry search query"))?;
+    if !filters.valid() {
+        return Err(ApiError::bad("invalid registry search filter"));
+    }
+    registry(&app)?.view(&filters)
 }
 pub(super) async fn refresh(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
