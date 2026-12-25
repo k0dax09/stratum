@@ -35,9 +35,25 @@ impl Default for PollBackoff {
 
 impl PollBackoff {
     fn after_failure(&mut self) -> Duration {
-        let delay = self.next_failure_delay;
-        self.next_failure_delay = (delay * 2).min(MAX_RETRY_INTERVAL);
-        delay
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut sample = [0u8; 4];
+        // Independent OS entropy, never derived from credentials. If entropy
+        // is unavailable, retain the previous nominal retry interval.
+        if SystemRandom::new().fill(&mut sample).is_err() {
+            sample = [0u8; 4];
+        }
+        self.after_failure_with_sample(u32::from_le_bytes(sample))
+    }
+
+    fn after_failure_with_sample(&mut self, sample: u32) -> Duration {
+        let nominal = self.next_failure_delay;
+        self.next_failure_delay = (nominal * 2).min(MAX_RETRY_INTERVAL);
+        // Spread simultaneous failure retries without increasing their rate
+        // or exceeding the existing 30-second cap. Healthy polls remain 3s.
+        let lower = nominal.as_millis() as u64;
+        let upper = (nominal + nominal / 3).min(MAX_RETRY_INTERVAL).as_millis() as u64;
+        let jitter = (u64::from(sample) * (upper - lower + 1)) >> 32;
+        Duration::from_millis(lower + jitter)
     }
 
     fn after_success(&mut self) -> Duration {
@@ -90,7 +106,10 @@ pub fn run(
                     std::process::exit(77);
                 }
                 let delay = backoff.after_failure();
-                eprintln!("agent poll failed: {error}; retry in {}s", delay.as_secs());
+                eprintln!(
+                    "agent poll failed: {error}; retry in {}ms",
+                    delay.as_millis()
+                );
                 delay
             }
         };
@@ -223,19 +242,71 @@ mod tests {
     use crate::contract::Action;
 
     #[test]
+    fn simultaneous_agent_failures_do_not_retry_in_lockstep() {
+        let first_delays: std::collections::HashSet<_> = (0..64)
+            .map(|_| PollBackoff::default().after_failure())
+            .collect();
+        assert!(
+            first_delays.len() > 1,
+            "all 64 agents retry at the same instant"
+        );
+        assert!(first_delays
+            .iter()
+            .all(|delay| { *delay >= POLL_INTERVAL && *delay <= Duration::from_secs(4) }));
+    }
+
+    #[test]
     fn poll_backoff_is_bounded_and_resets_on_success() {
         let mut backoff = PollBackoff::default();
         assert_eq!(backoff.after_success(), Duration::from_secs(3));
         for seconds in [3, 6, 12, 24, 30, 30] {
-            assert_eq!(backoff.after_failure(), Duration::from_secs(seconds));
+            assert_eq!(
+                backoff.after_failure_with_sample(0),
+                Duration::from_secs(seconds)
+            );
         }
         for _ in 0..1024 {
-            assert_eq!(backoff.after_failure(), Duration::from_secs(30));
+            assert_eq!(
+                backoff.after_failure_with_sample(u32::MAX),
+                Duration::from_secs(30)
+            );
         }
         assert_eq!(backoff.after_success(), Duration::from_secs(3));
         assert_eq!(backoff.after_success(), Duration::from_secs(3));
-        assert_eq!(backoff.after_failure(), Duration::from_secs(3));
-        assert_eq!(backoff.after_failure(), Duration::from_secs(6));
+        assert_eq!(backoff.after_failure_with_sample(0), Duration::from_secs(3));
+        assert_eq!(
+            backoff.after_failure_with_sample(u32::MAX),
+            Duration::from_secs(8)
+        );
+    }
+
+    #[test]
+    fn retry_jitter_upper_bounds_and_healthy_interval() {
+        let mut backoff = PollBackoff::default();
+        for seconds in [4, 8, 16, 30, 30, 30] {
+            assert_eq!(
+                backoff.after_failure_with_sample(u32::MAX),
+                Duration::from_secs(seconds)
+            );
+        }
+        assert_eq!(backoff.after_success(), POLL_INTERVAL);
+        assert_eq!(
+            backoff.after_failure_with_sample(u32::MAX),
+            Duration::from_secs(4)
+        );
+    }
+
+    #[test]
+    fn modeled_burst_spreads_64_retries_over_first_second() {
+        let mut bins = [0usize; 11];
+        for agent in 0..64u64 {
+            // Evenly spaced injected samples make this test deterministic.
+            let sample = (agent * u64::from(u32::MAX) / 63) as u32;
+            let delay = PollBackoff::default().after_failure_with_sample(sample);
+            bins[((delay.as_millis() - 3000) / 100) as usize] += 1;
+        }
+        assert_eq!(bins.iter().sum::<usize>(), 64);
+        assert!(bins.iter().copied().max().unwrap() <= 7);
     }
 
     #[test]

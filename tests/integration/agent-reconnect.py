@@ -5,6 +5,7 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -219,8 +220,11 @@ def scenario(work, report_retry_only=False):
     def failure(number, delay):
         lines = wait_until(lambda: failures() if len(failures()) >= number else None)
         assert len(lines) == number, f"unexpected number of retries: {len(lines)}"
-        assert lines[-1].endswith(f"; retry in {delay}s"), "unexpected retry delay"
-        return time.monotonic()
+        match = re.search(r"; retry in (\d+)ms$", lines[-1])
+        assert match, "missing exact retry delay"
+        actual = int(match.group(1))
+        assert delay * 1000 <= actual <= min(delay * 1000 * 4 // 3, 30000), actual
+        return time.monotonic(), actual / 1000
 
     server = agent = None
     try:
@@ -248,9 +252,9 @@ def scenario(work, report_retry_only=False):
         stop(server)
         server = None
 
-        first = failure(1, 3)
-        second = failure(2, 6)
-        assert second - first >= 2.7, "poll retries form a tight loop"
+        first, first_delay = failure(1, 3)
+        second, _ = failure(2, 6)
+        assert second - first >= first_delay - 0.3, "poll retries form a tight loop"
         server = start_server()
         recovery = enqueue("recovery")
         wait_until(lambda: applied(recovery))
@@ -275,7 +279,7 @@ def scenario(work, report_retry_only=False):
                        str(event["object"]) == str(task) and
                        event["actor"] == "agent/pc" and event["attempt"] == 1
                        for event in events) == 1
-        print("PASS: HTTPS outage retry, 3/6-second delays, reset to 3 seconds, "
+        print("PASS: HTTPS outage retry, bounded 3–4/6–8-second delays, reset to 3–4 seconds, "
               "3 tasks applied once, revoked key exits 77")
     finally:
         stop(agent)
