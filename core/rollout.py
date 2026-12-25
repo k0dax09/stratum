@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 import uuid
 
 STAGES = ("test", "pilot", "production")
@@ -39,7 +39,8 @@ class Api:
              and not parts.query and not parts.fragment, "expected an HTTPS server origin")
         self.base = base.rstrip("/")
         self.token = token
-        self.opener = build_opener(NoRedirect(), HTTPSHandler(
+        # Match the configured server transport in the stock agent and CLI.
+        self.opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(
             context=ssl.create_default_context(cafile=cafile)))
 
     def __call__(self, path, *, group=None, after=None, body=None, key=None):

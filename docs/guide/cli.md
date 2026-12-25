@@ -130,7 +130,9 @@ python3 core/rollout.py --state rollout-state.json check test
 
 Перед `submit` и `check` передайте токен оператора через переменную
 `STRATUM_TOKEN`; не записывайте его в план. Для своего центра сертификации
-укажите `--ca-cert PATH` при `init`. После успешного `check test`
+укажите `--ca-cert PATH` при `init`. Как и основной CLI, скрипт обращается
+к заданному HTTPS-серверу напрямую, не используя proxy из окружения. После
+успешного `check test`
 отдельно подтвердите `submit pilot --approve pilot`, затем выполните
 `check pilot`. После его успеха аналогично выполните
 `submit production --approve production` и `check production`.

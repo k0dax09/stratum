@@ -1,12 +1,27 @@
 """Regression tests with an in-process fake API; no package operations."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.request import ProxyHandler
 
 import rollout
+
+
+class RolloutTransportTest(unittest.TestCase):
+    def test_configured_server_ignores_ambient_proxies(self):
+        with patch.dict(os.environ, {
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "ALL_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "",
+        }, clear=True):
+            api = rollout.Api("https://localhost:8443", "test-token", None)
+            mappings = [h.proxies for h in api.opener.handlers
+                        if isinstance(h, ProxyHandler)]
+            self.assertFalse(any(mappings), mappings)
 
 
 class RolloutTest(unittest.TestCase):
