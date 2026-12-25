@@ -67,24 +67,32 @@ fn installed_version(
         }
         Manager::Rpm => {
             let mut versions = Vec::new();
+            let mut returned_name = None;
             for line in stdout.lines() {
                 let (name, version) = line
                     .split_once('\t')
                     .ok_or("unexpected package database response")?;
-                // rpm -q also accepts name-version-release selectors.
-                if name == package {
-                    versions.push(version);
+                // Validate every row, including nonmatching selectors.
+                // Otherwise malformed output could be misreported as absence
+                // and allow a package-install preview to proceed.
+                if !valid_package_name(name)
+                    || version.is_empty()
+                    || version.len() > 256
+                    || version.chars().any(|c| c.is_whitespace() || c.is_control())
+                    || returned_name.is_some_and(|previous| previous != name)
+                {
+                    return Err("unexpected package database response");
                 }
+                returned_name = Some(name);
+                versions.push(version);
             }
-            if versions.is_empty() && !stdout.is_empty() {
-                return Ok(None);
-            }
-            if versions.is_empty()
-                || versions
-                    .iter()
-                    .any(|version| version.is_empty() || version.chars().any(char::is_whitespace))
-            {
+            let Some(returned_name) = returned_name else {
                 return Err("unexpected package database response");
+            };
+            // rpm -q also accepts name-version-release selectors. A
+            // well-formed response for one other name is not an exact match.
+            if returned_name != package {
+                return Ok(None);
             }
             versions.sort_unstable();
             versions.dedup();
@@ -153,27 +161,46 @@ fn valid_install_name(package: &str) -> bool {
 }
 
 fn install_plan_is_additive(plan: &str, package: &str) -> bool {
-    let mut installs = plan.lines().filter_map(|line| line.strip_prefix("Inst "));
-    let names_target = installs.any(|line| line.split_whitespace().next() == Some(package));
-    let no_removals = !plan
-        .lines()
-        .any(|line| line.starts_with("Remv ") || line.starts_with("Purg "));
-    let no_upgrades = plan.lines().any(|line| {
-        let Some(tail) = line
-            .strip_prefix("0 upgraded, ")
-            .or_else(|| line.strip_prefix("0 packages upgraded, "))
-        else {
+    let mut installs = std::collections::BTreeSet::new();
+    let mut added_count = None;
+    for line in plan.lines() {
+        if line.starts_with("Remv ") || line.starts_with("Purg ") {
             return false;
-        };
-        let Some((added, tail)) = tail.split_once(" newly installed, 0 removed and ") else {
-            return false;
-        };
-        added.parse::<u32>().is_ok_and(|count| count != 0)
-            && tail
-                .strip_suffix(" not upgraded.")
-                .is_some_and(|count| count.parse::<u32>().is_ok())
-    });
-    names_target && no_removals && no_upgrades
+        }
+        if let Some(record) = line.strip_prefix("Inst ") {
+            let mut fields = record.split_whitespace();
+            let (Some(name), Some(candidate)) = (fields.next(), fields.next()) else {
+                return false;
+            };
+            // An existing version in brackets means upgrade/reinstall,
+            // even if the transaction summary claims zero upgrades.
+            if !valid_package_name(name)
+                || !candidate.starts_with('(')
+                || candidate.len() < 2
+                || !installs.insert(name)
+            {
+                return false;
+            }
+        }
+        if let Some((upgraded, rest)) = line.split_once(" upgraded, ") {
+            let upgraded = upgraded.strip_suffix(" packages").unwrap_or(upgraded);
+            let Some((added, tail)) = rest.split_once(" newly installed, 0 removed and ") else {
+                return false;
+            };
+            let Some(added) = added.parse::<usize>().ok().filter(|count| *count > 0) else {
+                return false;
+            };
+            if upgraded != "0"
+                || !tail
+                    .strip_suffix(" not upgraded.")
+                    .is_some_and(|count| count.parse::<u32>().is_ok())
+                || added_count.replace(added).is_some()
+            {
+                return false;
+            }
+        }
+    }
+    installs.contains(package) && added_count == Some(installs.len())
 }
 
 pub(crate) fn package_install(package: &str) -> Result<PackageReport, &'static str> {
@@ -247,6 +274,43 @@ mod tests {
             &format!("{good}Remv another [1]"),
             "demo"
         ));
+    }
+
+    #[test]
+    fn additive_preview_rejects_inconsistent_transaction_records() {
+        let good = "0 packages upgraded, 2 newly installed, 0 removed and 11 not upgraded.\nInst demo (1 repo)\nInst dependency (2 repo)\nConf demo (1 repo)\n";
+        assert!(install_plan_is_additive(good, "demo"));
+        for bad in [
+            good.replace("Inst dependency (2 repo)", "Inst dependency [1] (2 repo)"),
+            good.replace("2 newly installed", "1 newly installed"),
+            good.replace("Inst dependency (2 repo)", "Inst demo (1 repo)"),
+            good.replace("Inst dependency (2 repo)", "Inst dependency"),
+            format!("{good}1 upgraded, 2 newly installed, 0 removed and 11 not upgraded.\n"),
+            format!("{good}0 upgraded, 2 newly installed, 0 removed and 11 not upgraded.\n"),
+        ] {
+            assert!(!install_plan_is_additive(&bad, "demo"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rpm_selector_is_absent_only_after_a_well_formed_exact_query() {
+        assert_eq!(
+            installed_version(Manager::Rpm, "demo-1", Some(0), "demo\t1-alt1\n", ""),
+            Ok(None)
+        );
+        for bad in [
+            "other\t\n",
+            "other\tinvalid version\n",
+            "\t1-alt1\n",
+            "other\t1-alt1\tdamaged\n",
+            "demo-1\t2-alt1\nother\t1-alt1\n",
+            "demo\t1-alt1\nother\t1-alt1\n",
+        ] {
+            assert!(
+                installed_version(Manager::Rpm, "demo-1", Some(0), bad, "").is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
