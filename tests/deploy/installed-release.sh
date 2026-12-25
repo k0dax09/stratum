@@ -63,6 +63,7 @@ python3 tests/integration/assignment-size.py --binary "$installed"
 python3 tests/integration/agent-reconnect.py --binary "$installed" --report-retry-only
 python3 tests/integration/artifact-retry.py --binary "$installed"
 python3 tests/integration/module-registry-search.py --binary "$installed" --cli "$installed_cli"
+python3 tests/integration/module-report-summary.py --cli "$installed_cli"
 python3 tests/integration/capacity-module.py --core-bin "$installed" --artifact "$modules/stratum-capacity-report"
 python3 tests/integration/service-health-module.py --core-bin "$installed" --artifact "$modules/stratum-service-health"
 python3 tests/integration/package-checklist-module.py --core-bin "$installed" --artifact "$modules/stratum-package-checklist"
