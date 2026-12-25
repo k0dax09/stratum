@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import shutil
 import tempfile
 import unittest
@@ -127,12 +128,17 @@ class CandidateTests(unittest.TestCase):
         self.manifest["artifacts"]["extra"]=self.artifacts["core"]
         with self.assertRaises(candidate.Refused):self.check()
 
-    def test_module_manifest_requires_exact_three_role_seeds_and_runtime_tree(self):
+    def module_inputs(self):
         self.artifacts.pop("helper");self.artifacts.pop("service_seed")
         for role in ("server","test","control"):
             self.add_file("seed_"+role,self.seed,"fleet/"+role+".ext4")
+        # Structural static ELF fixture, never executed.
+        data=bytearray(128);data[:7]=b"\x7fELF\x02\x01\x01"
+        for offset,kind,value in ((16,"H",2),(18,"H",62),(20,"I",1),(32,"Q",64),
+                                  (52,"H",64),(54,"H",56),(56,"H",1),(64,"I",1)):
+            struct.pack_into("<"+kind,data,offset,value)
         for key in ("package_assess","rust_probe","go_report","rust_report"):
-            self.add_file(key,self.elf)
+            self.add_file(key,data)
         runtime=self.target/"runtime/python3";runtime.mkdir(parents=True)
         source=runtime/"runtime.json";source.write_bytes(b"{}");source.chmod(0o600)
         # Exact canonical tree algorithm: path, type, mode, bytes, digest.
@@ -140,9 +146,58 @@ class CandidateTests(unittest.TestCase):
         digest=hashlib.sha256((json.dumps(records,separators=(",",":"),ensure_ascii=True)+"\n").encode()).hexdigest()
         self.artifacts["runtime"]={"path":str(runtime.relative_to(self.repo)),"size":2,"sha256":digest}
         self.manifest["profile"]="signed-module"
+        return source
+
+    def test_module_manifest_requires_exact_three_role_seeds_and_runtime_tree(self):
+        source=self.module_inputs()
         self.assertEqual(self.check()["status"],"preflight_only")
         source.write_bytes(b"{ }")
         with self.assertRaises(candidate.Refused):self.check()
+
+
+    def test_module_preflight_rejects_nonstatic_artifacts_even_with_matching_pin(self):
+        self.module_inputs()
+        for data in (self.elf, bytearray((self.target/"rust_probe").read_bytes())):
+            if isinstance(data,bytearray):
+                struct.pack_into("<I",data,64,3) # PT_INTERP
+            self.add_file("go_report",data)
+            with self.assertRaises(candidate.Refused):
+                self.check()
+            recorded=self.target/"invalid.json"
+            with self.assertRaises(candidate.Refused):
+                candidate.record(self.repo,recorded,"signed-module",
+                                 [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+            self.assertFalse(recorded.exists())
+
+    def test_record_module_requires_exact_role_names_and_valid_pins_round_trip(self):
+        self.module_inputs()
+        recorded=self.target/"recorded-modules.json"
+        original=self.artifacts["seed_test"].copy()
+        self.add_file("seed_test",self.seed,"fleet/wrong.ext4")
+        def record():
+            return candidate.record(self.repo,recorded,"signed-module",
+                                    [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        with self.assertRaises(candidate.Refused):
+            record()
+        self.assertFalse(recorded.exists())
+        self.artifacts["seed_test"]=original
+        result=record()
+        self.assertEqual(result["status"],"pins_recorded_only")
+        self.assertEqual(candidate.validate(self.repo,recorded)["status"],"preflight_only")
+        self.assertFalse(candidate.validate(self.repo,recorded)["native_acceptance"])
+
+    def test_record_refuses_artifact_alias_and_nonexecutable_native_binary(self):
+        recorded=self.target/"refused.json"
+        self.artifacts["helper"]=self.artifacts["core"].copy()
+        with self.assertRaises(candidate.Refused):
+            candidate.record(self.repo,recorded,"service-lease-v2",
+                             [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        self.assertFalse(recorded.exists())
+        self.add_file("helper",self.elf).chmod(0o600)
+        with self.assertRaises(candidate.Refused):
+            candidate.record(self.repo,recorded,"service-lease-v2",
+                             [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        self.assertFalse(recorded.exists())
 
 
 if __name__=="__main__":

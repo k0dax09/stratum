@@ -19,6 +19,10 @@ import subprocess
 import sys
 
 REPO=Path(__file__).resolve().parents[3]
+# Use the same static artifact shape validation as the offline module signer.
+sys.dont_write_bytecode=True
+sys.path.insert(0,str(REPO/"sdk"))
+from pack_release import static_elf
 MIB=1024*1024
 GIB=1024*MIB
 PROFILES={
@@ -29,8 +33,8 @@ PROFILES={
     "signed-module":{
         "core":("elf",256*MIB),"seed_server":("ext4",32*GIB),"seed_test":("ext4",32*GIB),
         "seed_control":("ext4",32*GIB),"kernel":("kernel",64*MIB),"early":("gzip",256*MIB),
-        "package_assess":("elf",8*MIB),"rust_probe":("elf",8*MIB),
-        "go_report":("elf",8*MIB),"rust_report":("elf",8*MIB),"runtime":("tree",256*MIB),
+        "package_assess":("static_elf",8*MIB),"rust_probe":("static_elf",8*MIB),
+        "go_report":("static_elf",8*MIB),"rust_report":("static_elf",8*MIB),"runtime":("tree",256*MIB),
     },
 }
 CLEAN={"PATH":"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","LC_ALL":"C","TZ":"UTC","GIT_OPTIONAL_LOCKS":"0"}
@@ -93,9 +97,13 @@ def fingerprint(path,limit,kind):
         elif kind=="kernel":require(first[0x202:0x206]==b"HdrS","expected x86 Linux boot kernel")
         elif kind=="gzip":require(first.startswith(b"\x1f\x8b"),"expected matching gzip initrd")
         digest=hashlib.sha256(first);size=len(first)
+        static_data=bytearray(first) if kind=="static_elf" else None
         while chunk:=file.read(MIB):
             size+=len(chunk);require(size<=limit,"artifact exceeds bound")
             digest.update(chunk)
+            if static_data is not None:static_data.extend(chunk)
+        if static_data is not None:
+            require(static_elf(static_data),"expected static Linux x86-64 module ELF without PT_INTERP")
         require(size==initial.st_size and identity(os.fstat(file.fileno()))==identity(initial)
                 and identity(path.lstat())==identity(initial),"artifact changed during read")
     return size,digest.hexdigest(),(initial.st_dev,initial.st_ino)
@@ -141,6 +149,15 @@ def git(repo,*args):
     return subprocess.check_output(["git","-c","core.fsmonitor=false","-c","core.untrackedCache=false","-C",repo,*args],text=True,env=CLEAN,timeout=15).strip()
 
 
+def validate_profile_paths(profile,paths):
+    for key in ("core","helper"):
+        if key in paths:require(paths[key].stat().st_mode&stat.S_IXUSR,"native binary must be executable")
+    if profile=="signed-module":
+        seed_dir=paths["seed_server"].parent
+        require(all(paths["seed_"+role]==seed_dir/(role+".ext4") for role in ("server","test","control")),
+                "three distinct role seeds must have exact names in one directory")
+
+
 def validate(repo,manifest):
     require(repo.is_dir() and repo.resolve(strict=True)==repo and
             not any(c.isspace() or c in '"\'' for c in str(repo)),
@@ -181,12 +198,7 @@ def validate(repo,manifest):
         require(size==entry["size"] and digest==entry["sha256"],"artifact size or SHA-256 mismatch")
         require(inode not in seen,"candidate artifacts alias one another")
         seen.add(inode);paths[key]=artifact
-    for key in ("core","helper"):
-        if key in paths:require(paths[key].stat().st_mode&stat.S_IXUSR,"native binary must be executable")
-    if doc["profile"]=="signed-module":
-        seed_dir=paths["seed_server"].parent
-        require(all(paths["seed_"+role]==seed_dir/(role+".ext4") for role in ("server","test","control")),
-                "three distinct role seeds must have exact names in one directory")
+    validate_profile_paths(doc["profile"],paths)
     require(git(repo,"rev-parse","HEAD")==doc["commit"] and not git(repo,"status","--porcelain","--untracked-files=normal"),
             "checkout changed during preflight")
     return {**doc,"status":"preflight_only","native_acceptance":False}
@@ -212,13 +224,17 @@ def record(repo,manifest,profile,assignments):
             re.fullmatch(r"[A-Za-z0-9._-]+",manifest.name) and manifest.suffix==".json",
             "manifest needs new JSON name in existing private project directory")
     require(not manifest.exists() and not manifest.is_symlink(),"manifest already exists")
-    entries={}
+    entries={};seen=set();paths={}
     for key,(kind,limit) in expected.items():
         path=artifact_path(repo,rels[key])
         require(path.is_relative_to(parent),"artifact outside the manifest's private input directory")
-        if kind=="tree":size,digest,_=tree_fingerprint(path,limit)
-        else:size,digest,_=fingerprint(path,limit,kind)
+        if kind=="tree":size,digest,inode=tree_fingerprint(path,limit)
+        else:size,digest,inode=fingerprint(path,limit,kind)
+        require(0<size<=limit,"invalid artifact size")
+        require(inode not in seen,"candidate artifacts alias one another")
+        seen.add(inode);paths[key]=path
         entries[key]={"path":rels[key],"size":size,"sha256":digest}
+    validate_profile_paths(profile,paths)
     doc={"schema":1,"commit":commit,"profile":profile,"artifacts":entries}
     require(git(repo,"rev-parse","HEAD")==commit and not git(repo,"status","--porcelain","--untracked-files=normal"),
             "checkout changed while recording pins")
