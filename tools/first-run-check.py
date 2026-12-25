@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check the strict initial server profile without loading or executing it."""
+"""Check the strict initial server or agent profile without loading or executing it."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ POSTGRES = {
 ADMIN = "STRATUM_CORE_ADMIN_TOKEN"
 PASSWORD = "STRATUM_CORE_PG_PASSWORD"
 HEX = re.compile(r"[0-9a-f]{64}")
-ASSIGNMENT = re.compile(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:-]*)")
+ASSIGNMENT = re.compile(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:\[\]-]*)")
 
 
 class Rejected(Exception):
@@ -55,11 +56,13 @@ def read_config(path: Path) -> str:
     return data.decode("utf-8", errors="strict")
 
 
-def validate(content: str, profile: str) -> None:
-    expected = COMMON | (POSTGRES if profile == "postgres-alt" else
-                         {"STRATUM_CORE_BACKEND": "sqlite"})
-    secrets = (ADMIN, PASSWORD) if profile == "postgres-alt" else (ADMIN,)
-    known = set(expected) | set(secrets)
+AGENT_URL = "STRATUM_CORE_URL"
+AGENT_CA = "STRATUM_CORE_CA_CERT"
+ORIGIN = re.compile(r"https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?/?")
+DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def assignments(content: str, known: set[str]) -> dict[str, str]:
     values = {}
     for line in content.split("\n"):
         if line.rstrip().endswith("\\"):
@@ -75,6 +78,42 @@ def validate(content: str, profile: str) -> None:
         if key in values:
             raise Rejected(f"duplicate setting: {key}")
         values[key] = value
+    return values
+
+
+def validate_agent(content: str) -> None:
+    values = assignments(content, {AGENT_URL, AGENT_CA})
+    origin = ORIGIN.fullmatch(values.get(AGENT_URL, ""))
+    if origin is None:
+        raise Rejected("agent requires a literal HTTPS origin without credentials, path or query")
+    host, port = origin.groups()
+    if host.lower() == "stratum.example":
+        raise Rejected("replace the example server hostname before enrollment")
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise Rejected("invalid agent HTTPS port")
+    try:
+        if host.startswith("["):
+            ipaddress.IPv6Address(host[1:-1])
+        elif all(c in "0123456789." for c in host):
+            ipaddress.IPv4Address(host)
+        elif len(host) > 253 or not all(DNS_LABEL.fullmatch(part) for part in host.split(".")):
+            raise ValueError("invalid host")
+    except ValueError:
+        raise Rejected("invalid agent HTTPS hostname") from None
+    ca = values.get(AGENT_CA, "")
+    if (not ca.startswith("/") or len(ca) > 4096
+            or any(not part or part in (".", "..") for part in ca[1:].split("/"))
+            or any(c in "[]:" for c in ca)):
+        raise Rejected("agent requires an absolute literal CA file path")
+
+
+def validate(content: str, profile: str) -> None:
+    if profile == "agent-enroll":
+        return validate_agent(content)
+    expected = COMMON | (POSTGRES if profile == "postgres-alt" else
+                         {"STRATUM_CORE_BACKEND": "sqlite"})
+    secrets = (ADMIN, PASSWORD) if profile == "postgres-alt" else (ADMIN,)
+    values = assignments(content, set(expected) | set(secrets))
     for key, value in expected.items():
         if values.get(key) != value:
             raise Rejected(f"missing or incompatible initial setting: {key}")
@@ -87,8 +126,8 @@ def validate(content: str, profile: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="private server.env file")
-    parser.add_argument("--profile", choices=("postgres-alt", "sqlite-lab"), default="postgres-alt")
+    parser.add_argument("config", type=Path, help="private server.env or agent.env file")
+    parser.add_argument("--profile", choices=("postgres-alt", "sqlite-lab", "agent-enroll"), default="postgres-alt")
     args = parser.parse_args()
     try:
         validate(read_config(args.config), args.profile)
