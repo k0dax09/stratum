@@ -42,6 +42,48 @@ class PackTests(unittest.TestCase):
             self.assertEqual(report.get("package_sha256"), hashlib.sha256(raw).hexdigest())
             self.assertEqual(report.get("package_size"), len(raw))
 
+    def test_pack_rejects_non_regular_and_oversized_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifact, key = root / "probe", root / "key.pem"
+            artifact.write_bytes(elf())
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key],
+                           check=True, capture_output=True, timeout=10)
+            manifest = ROOT / "examples/manifests/probe.toml"
+            fifo = root / "pipe"
+            os.mkfifo(fifo)
+            alias = root / "link"
+            alias.symlink_to(fifo)
+            large = root / "large.toml"
+            large.write_bytes(manifest.read_bytes() + b"\n#" + b"x" * (64 * 1024))
+            for bad_artifact, bad_manifest in (
+                (fifo, manifest), (alias, manifest), (artifact, fifo),
+                (artifact, large),
+            ):
+                with self.subTest(artifact=bad_artifact.name, manifest=bad_manifest.name):
+                    package = root / (bad_artifact.name + "-" + bad_manifest.name + ".stratummod")
+                    try:
+                        result = subprocess.run([sys.executable, ROOT / "pack_release.py",
+                            "--artifact", bad_artifact, "--key", key, "--package", package,
+                            "--manifest", bad_manifest], capture_output=True, timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self.fail("pack_release blocked on a non-regular input")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(package.exists())
+            # The legacy entrypoint accepts explicitly selected regular inputs
+            # through existing symlinks, including the compatibility SDK path.
+            good_alias = root / "regular-link"
+            good_alias.symlink_to(artifact)
+            manifest_alias = root / "manifests"
+            manifest_alias.symlink_to(manifest.parent, target_is_directory=True)
+            package = root / "valid.stratummod"
+            result = subprocess.run([sys.executable, ROOT / "pack_release.py",
+                "--artifact", good_alias, "--key", key, "--package", package,
+                "--manifest", manifest_alias / manifest.name], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(package.read_bytes())["artifact_base64"],
+                             base64.b64encode(elf()).decode("ascii"))
+
     def test_contract_shape(self):
         release = pack.metadata(id="probe", version_id="1.0.0", schema="ping",
                                 publisher="lab", author="Автор", license_id="AGPL-3.0-only", data=elf())

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unicodedata
 
-from staging import _open_path, write_package, write_release
+from staging import _open_path, read_regular, write_package, write_release
 
 MAX_ARTIFACT = 8 * 1024 * 1024
 MAX_SCRIPT = 1024 * 1024
@@ -162,8 +162,8 @@ def sign_release(path, data, release):
 
 
 def pack(args):
-    with args.artifact.open("rb") as source:
-        data = source.read(MAX_ARTIFACT + 1)
+    # Legacy callers may explicitly select an ordinary file through a symlink.
+    data = read_regular(os.path.realpath(args.artifact, strict=True), MAX_ARTIFACT)
     return pack_bytes(args, data)
 
 
@@ -216,8 +216,7 @@ def main():
                 import tomllib
             except ImportError as error:
                 raise ValueError("TOML manifests require Python 3.11+") from error
-            with args.manifest.open("rb") as manifest:
-                config = tomllib.load(manifest)
+            config = tomllib.loads(read_regular(os.path.realpath(args.manifest, strict=True), 64 * 1024).decode("utf-8"))
             if set(config) - set(fields) - {"platform", "permissions"} or not set(fields) <= set(config) or any(not isinstance(v, str) for k,v in config.items() if k != "permissions"):
                 raise ValueError("manifest needs six string metadata fields, optional platform and permissions")
             for name in fields:

@@ -21,29 +21,11 @@ if __name__ == "__main__":
 import build_script
 import new_project
 import pack_release
-from staging import _open_path, write_project_files
+from staging import _open_path, read_regular, write_project_files
 
 FIELDS = ("id", "version", "publisher", "author", "license", "schema")
 CAPABILITIES = ("inventory.read", "os_release.read", "package.read", "service.read")
 MAX_CARD = 16 * 1024
-
-
-def read_regular(path, limit):
-    """Capture one bounded regular file, never follow a substituted path."""
-    path = Path(path).absolute()
-    parent = _open_path(path.parent, create=False)
-    try:
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
-            meta = os.fstat(stream.fileno())
-            if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
-                raise ValueError("expected a bounded regular file")
-            data = stream.read(limit + 1)
-            if len(data) > limit:
-                raise ValueError("file exceeds size limit")
-            return data
-    finally:
-        os.close(parent)
 
 
 def repository(value):
