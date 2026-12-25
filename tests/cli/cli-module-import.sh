@@ -172,6 +172,10 @@ case "$url" in
     [[ $method == GET && -z $body ]]; printf '%s\n' '{"status":"fresh","sequence":7,"releases":[{"id":"probe"}]}' ;;
   https://localhost:8443/v1/module-registry/refresh)
     [[ $method == POST && -z $body ]]; printf '%s\n' '{"status":"fresh","sequence":7,"releases":[]}' ;;
+  https://localhost:8443/v1/module-registry/import-preview)
+    [[ $method == POST ]]
+    jq -e --arg sha "$MODULE_DIGEST" 'keys==["id","package_sha256","sequence","version"] and .sequence==7 and .id=="probe" and .version=="1.0.0" and .package_sha256==$sha' <<<"$body" >/dev/null
+    printf '%s\n' '{"sequence":7,"catalog_status":"absent","publisher_policy":"identity_allowed","package_verification":"not_checked"}' ;;
   https://localhost:8443/v1/module-registry/import)
     [[ $method == POST ]]
     jq -e --arg sha "$MODULE_DIGEST" 'keys==["id","package_sha256","sequence","version"] and .sequence==7 and .id=="probe" and .version=="1.0.0" and .package_sha256==$sha' <<<"$body" >/dev/null
@@ -188,12 +192,15 @@ for bad in 'module-registry-search' 'module-registry-search --id' 'module-regist
 done
 
 cli module-registry-refresh | jq -e '.status=="fresh"' >/dev/null
+cli module-registry-import-preview 7 probe 1.0.0 "$MODULE_DIGEST" | jq -e '.catalog_status=="absent" and .package_verification=="not_checked"' >/dev/null
 cli module-registry-import 7 probe 1.0.0 "$MODULE_DIGEST" | jq -e '.status=="imported"' >/dev/null
 for seq in 0 -1 01 9007199254740992 1e3; do
   if cli module-registry-import "$seq" probe 1.0.0 "$MODULE_DIGEST" >/dev/null 2>&1;then exit 1;fi
+  if cli module-registry-import-preview "$seq" probe 1.0.0 "$MODULE_DIGEST" >/dev/null 2>&1;then exit 1;fi
 done
 if cli module-registry-import 7 'invalid/path' 1.0.0 "$MODULE_DIGEST" >/dev/null 2>&1;then exit 1;fi
 if STRATUM_CORE_URL=http://127.0.0.1:8443 cli module-registry-refresh >/dev/null 2>&1;then exit 1;fi
 if STRATUM_CORE_URL=http://127.0.0.1:8443 cli module-registry-search --id probe >/dev/null 2>&1;then exit 1;fi
-[[ $(wc -l < "$REQUESTS") == 4 ]]
-printf '%s\n' 'PASS: registry CLI exact HTTPS list/search/refresh/import selector and invalid request refusal'
+if STRATUM_CORE_URL=http://127.0.0.1:8443 cli module-registry-import-preview 7 probe 1.0.0 "$MODULE_DIGEST" >/dev/null 2>&1;then exit 1;fi
+[[ $(wc -l < "$REQUESTS") == 5 ]]
+printf '%s\n' 'PASS: registry CLI exact HTTPS list/search/refresh/preview/import selector and invalid request refusal'

@@ -370,6 +370,7 @@ stratumctl module-trust-history
 stratumctl module-registry-refresh
 stratumctl module-registry-list
 stratumctl module-registry-search --query "проверка" --publisher lab
+stratumctl module-registry-import-preview 12 probe 1.0.0 PACKAGE_SHA256
 stratumctl module-registry-import 12 probe 1.0.0 PACKAGE_SHA256
 ```
 
@@ -378,6 +379,12 @@ stratumctl module-registry-import 12 probe 1.0.0 PACKAGE_SHA256
 текст ищется без учёта регистра, включая кириллицу. Статус свежести и
 точные SHA-256 сохраняются. Неизвестный или просроченный релиз не
 становится доверенным из-за совпадения поиска.
+
+Перед импортом `module-registry-import-preview` сверяет точный выбор со
+снимком локального каталога и политикой издателей. Показывает конфликт
+ID/версии/артефакта, отозванную или неизвестную идентичность и настройку
+импорта; не загружает файл и не проверяет подпись издателя. Даже при
+совпадении локального артефакта полный пакет ещё не проверен.
 
 Выберите точные номер, ID, версию и SHA-256 файла из свежего ответа. Это
 добавляет пакет в общий каталог, не назначает установку. Отдельная

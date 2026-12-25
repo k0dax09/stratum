@@ -65,13 +65,14 @@ fn selector(entry: &Value, sequence: u64) -> Value {
 }
 const REFRESH: &str = "/v1/module-registry/refresh";
 const IMPORT: &str = "/v1/module-registry/import";
+const PREVIEW: &str = "/v1/module-registry/import-preview";
 const LIST: &str = "/v1/module-registry/releases";
 
 #[tokio::test]
 async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     let mut app = App::open(":memory:", ADMIN).unwrap();
     fixture(&app).await;
-    for (method, path) in [("GET", LIST), ("POST", REFRESH)] {
+    for (method, path) in [("GET", LIST), ("POST", REFRESH), ("POST", PREVIEW)] {
         assert_eq!(
             request(&app, method, path, ADMIN, Value::Null, None)
                 .await
@@ -144,7 +145,8 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     .await;
     let trust = crate::publisher_trust::TrustStore::parse(&serde_json::to_vec(&json!({
         "publishers":[{"id":"lab","public_key":hex(publisher.public_key().as_ref()),"ids":["probe","revoked","tampered","malformed","mismatch"]}],
-        "revoked_module_ids":["revoked"]
+        "revoked_module_ids":["revoked"],
+        "retired_module_keys":[{"publisher":"lab","public_key":hex(foreign.public_key().as_ref()),"pins":[{"id":"malformed","version":"1.0.0","signed_sha256":"ab".repeat(32)}]}]
     })).unwrap()).unwrap();
     let cache_dir = tempfile::tempdir().unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -172,6 +174,7 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
             ("GET", LIST, Value::Null),
             ("POST", REFRESH, Value::Null),
             ("POST", IMPORT, selector(&good, 7)),
+            ("POST", PREVIEW, selector(&good, 7)),
         ] {
             assert_eq!(
                 request(&app, method, path, token, input, None).await.0,
@@ -202,6 +205,12 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
         None,
     )
     .await;
+    assert_eq!(
+        request(&app, "POST", PREVIEW, ADMIN, selector(&good, 7), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(empty_filtered["status"], "empty");
     assert_eq!(empty_filtered["releases"], json!([]));
     assert!(empty_filtered["sequence"].is_null());
@@ -210,6 +219,47 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     assert_eq!(view["sequence"], 7);
     assert_eq!(view["releases"].as_array().unwrap().len(), 6);
     assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    // The preview reads only cached discovery and local publisher policy.
+    // No fixture HTTP request is allocated for it.
+    for (entry, policy) in [
+        (&good, "identity_allowed"),
+        (&unknown, "identity_not_allowed"),
+        (&revoked, "revoked"),
+        (&malformed, "identity_allowed"),
+    ] {
+        let (status, preview) =
+            request(&app, "POST", PREVIEW, ADMIN, selector(entry, 7), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(preview["sequence"], 7);
+        assert_eq!(preview["entry"], *entry);
+        assert_eq!(preview["catalog_status"], "absent");
+        assert_eq!(preview["publisher_policy"], policy);
+        assert_eq!(preview["package_verification"], "not_checked");
+        assert_eq!(preview["import_enabled"], true);
+        assert_eq!(
+            preview["historical_version_reserved"],
+            entry["id"] == "malformed"
+        );
+        assert!(preview["local_release"].is_null());
+    }
+    for (input, expected) in [
+        (selector(&good, 6), StatusCode::CONFLICT),
+        (
+            json!({"sequence":7,"id":"probe","version":"1.0.0","package_sha256":"ff".repeat(32)}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"sequence":0,"id":"probe","version":"1.0.0","package_sha256":"aa".repeat(32)}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            request(&app, "POST", PREVIEW, ADMIN, input, None).await.0,
+            expected
+        );
+    }
+    assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    assert!(app.module_catalog().unwrap().list().is_empty());
     for (query, expected) in [
         (
             "q=%D0%9F%D0%90%D0%9A%D0%95%D0%A2%D0%9E%D0%92",
@@ -333,6 +383,42 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     let installed = app.module_catalog().unwrap();
     let signed = installed.get("probe", "1.0.0").unwrap();
     assert_eq!(installed.artifact(signed).unwrap(), b"print('probe')\n");
+    let (status, preview) = request(&app, "POST", PREVIEW, ADMIN, selector(&good, 7), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["catalog_status"], "matching_identity_and_artifact");
+    assert_eq!(preview["package_verification"], "not_checked");
+    assert_eq!(
+        preview["local_release"],
+        serde_json::to_value(&signed.release).unwrap()
+    );
+    // A different registry artifact digest cannot be treated as identical to a
+    // locally verified release with the same module ID and version.
+    let local_mismatch: Value = serde_json::from_slice(&mismatch_body).unwrap();
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/v1/modules/import",
+            ADMIN,
+            local_mismatch,
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (status, preview) =
+        request(&app, "POST", PREVIEW, ADMIN, selector(&mismatch, 7), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        preview["catalog_status"],
+        "conflicting_identity_or_artifact"
+    );
+    assert_ne!(
+        preview["entry"]["artifact_sha256"],
+        preview["local_release"]["sha256"]
+    );
+    assert_eq!(preview["package_verification"], "not_checked");
     let original: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         serde_json::to_value(signed).unwrap(),

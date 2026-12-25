@@ -418,6 +418,10 @@ fn managed_routes() -> Router<App> {
             post(module_registry::refresh),
         )
         .route(
+            "/v1/module-registry/import-preview",
+            post(module_registry::preview_import).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
             "/v1/module-registry/import",
             post(module_registry::import).layer(DefaultBodyLimit::max(2048)),
         )

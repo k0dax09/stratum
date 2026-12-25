@@ -676,6 +676,57 @@
         }
       }
     },
+    "/v1/module-registry/import-preview": {
+      "post": {
+        "operationId": "previewRegistryModuleImport",
+        "tags": [
+          "Modules"
+        ],
+        "description": "Read-only exact fresh cached selection; compare local release identity/artifact and configured publisher ownership without fetching package bytes, reserving admission slot, or changing state. Does not require import opt-in; reports whether it is configured. Signature verification and admission not performed.",
+        "x-stratum-role": "admin",
+        "x-stratum-requires-https": true,
+        "responses": {
+          "200": {
+            "description": "Advisory preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryImportPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrySelector"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/module-registry/import": {
       "post": {
         "operationId": "importRegistryModule",
@@ -2226,6 +2277,68 @@
           "version",
           "package_sha256"
         ]
+      },
+      "RegistryImportPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "entry": {
+            "$ref": "#/components/schemas/RegistryEntry"
+          },
+          "catalog_status": {
+            "type": "string",
+            "enum": [
+              "absent",
+              "matching_identity_and_artifact",
+              "conflicting_identity_or_artifact"
+            ]
+          },
+          "local_release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModuleRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "publisher_policy": {
+            "type": "string",
+            "enum": [
+              "identity_allowed",
+              "identity_not_allowed",
+              "revoked"
+            ]
+          },
+          "historical_version_reserved": {
+            "type": "boolean"
+          },
+          "import_enabled": {
+            "type": "boolean"
+          },
+          "package_verification": {
+            "type": "string",
+            "const": "not_checked"
+          }
+        },
+        "required": [
+          "sequence",
+          "entry",
+          "catalog_status",
+          "local_release",
+          "publisher_policy",
+          "historical_version_reserved",
+          "import_enabled",
+          "package_verification"
+        ],
+        "description": "Advisory comparison with the loaded local catalog and publisher identity policy. Matching publisher and artifact hash is NOT exact package or signature verification, nor admission or installation. Historical reserved versions and revoked releases may still have local metadata; no future import guarantee."
       },
       "PolicyEvent": {
         "type": "object",

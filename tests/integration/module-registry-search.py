@@ -104,6 +104,24 @@ def run(work):
             from urllib.parse import urlencode
             assert client.request("GET", route, 200, path=route + "?" +
                                   urlencode({"q": "ПАКЕТОВ", "publisher": "lab"})) == expected
+            # The import switch is deliberately off: preview is still safe
+            # and useful. The configured origin cannot be contacted.
+            entry = found["releases"][0]
+            selector = {"sequence":found["sequence"], "id":entry["id"],
+                        "version":entry["version"], "package_sha256":entry["package_sha256"]}
+            preview_route = "/v1/module-registry/import-preview"
+            preview = client.request("POST", preview_route, 200, body=selector)
+            assert preview == {"sequence":7, "entry":entry, "catalog_status":"absent",
+                               "local_release":None, "publisher_policy":"identity_allowed",
+                               "historical_version_reserved":False, "import_enabled":False,
+                               "package_verification":"not_checked"}, preview
+            result = subprocess.run([REPO/"cli/stratumctl", "module-registry-import-preview",
+                                     str(selector["sequence"]), selector["id"], selector["version"],
+                                     selector["package_sha256"]], env=cli_env, capture_output=True,
+                                     check=True, timeout=15)
+            assert json.loads(result.stdout) == preview
+            client.request("POST", preview_route, 409, body={**selector, "sequence":6})
+            client.request("POST", preview_route, 400, body={**selector, "sequence":0})
             client.request("GET", route, 400, path=route+"?publisher=lab&publisher=other")
             assert client.request("GET", route, 200) == snapshot
             assert cache.read_bytes() == before
@@ -120,4 +138,4 @@ def run(work):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="stratum-registry-search-") as directory:
         run(Path(directory).resolve())
-    print("PASS: stock CLI, signed cached registry search over HTTPS, Cyrillic query, exact pins and no catalog/cache changes")
+    print("PASS: stock CLI, signed cached registry search over HTTPS, Cyrillic query, exact preview and pins, no catalog/cache changes")

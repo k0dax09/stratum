@@ -6,6 +6,7 @@ use crate::modules::{
     registry_index::{self, SearchFilters, Selector, VerifiedIndex, MAX_INDEX},
     registry_transport::RegistryTransport,
 };
+use serde::Serialize;
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub(super) struct Registry {
@@ -193,6 +194,67 @@ pub(super) async fn list(
     }
     registry(&app)?.view(&filters)
 }
+#[derive(Serialize)]
+pub(super) struct RegistryImportPreview {
+    sequence: u64,
+    entry: registry_index::Entry,
+    catalog_status: &'static str,
+    local_release: Option<crate::module_bundle::Release>,
+    publisher_policy: &'static str,
+    historical_version_reserved: bool,
+    import_enabled: bool,
+    package_verification: &'static str,
+}
+
+/// Advisory comparison of a fresh signed discovery selection with the
+/// currently loaded local catalog and policy. Never fetch package bytes, take
+/// an admission slot, authorize a publisher signature, or queue a task.
+pub(super) async fn preview_import(
+    actor: Actor,
+    State(app): State<App>,
+    input: Result<Json<Selector>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<RegistryImportPreview>, ApiError> {
+    actor.admin()?;
+    let service = registry(&app)?;
+    let Json(selector) = input.map_err(|_| ApiError::bad("invalid registry selector"))?;
+    if !selector.valid() {
+        return Err(ApiError::bad("invalid registry selector"));
+    }
+    let entry = service.select(&selector)?;
+    let catalog = app.module_catalog()?;
+    let trust = catalog.trust_store();
+    let local_release = catalog
+        .get_for_verification(&entry.id, &entry.version)
+        .map(|signed| signed.release.clone());
+    let catalog_status = match &local_release {
+        None => "absent",
+        Some(local)
+            if local.publisher == entry.publisher && local.sha256 == entry.artifact_sha256 =>
+        {
+            "matching_identity_and_artifact"
+        }
+        Some(_) => "conflicting_identity_or_artifact",
+    };
+    let publisher_policy = if trust.is_revoked(&entry.id) {
+        "revoked"
+    } else if trust.select(&entry.id, Some(&entry.publisher)).is_ok() {
+        "identity_allowed"
+    } else {
+        "identity_not_allowed"
+    };
+    let historical_version_reserved = trust.is_historical_version(&entry.id, &entry.version);
+    Ok(Json(RegistryImportPreview {
+        sequence: selector.sequence,
+        entry,
+        catalog_status,
+        local_release,
+        publisher_policy,
+        historical_version_reserved,
+        import_enabled: app.0.module_import_enabled,
+        package_verification: "not_checked",
+    }))
+}
+
 pub(super) async fn refresh(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
     let service = registry(&app)?;

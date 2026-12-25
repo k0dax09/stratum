@@ -19,6 +19,7 @@ Stratum. Управление группами компьютеров
   module-registry-list             Сохранённый публичный индекс (admin, JSON)
   module-registry-search [--query TEXT] [--id ID] [--version VERSION] [--publisher ID]  Поиск в сохранённом индексе
   module-registry-refresh          Обновить подписанный индекс (admin, HTTPS)
+  module-registry-import-preview SEQUENCE ID VERSION PACKAGE_SHA256  Сверить выбор с локальным каталогом (admin, HTTPS)
   module-registry-import SEQUENCE ID VERSION PACKAGE_SHA256  Подключить точный релиз (admin, HTTPS)
   module-admissions                Квитанции приёма подписанных релизов (admin, JSON)
   module-admission-errors          Ограниченная история ошибок импорта (admin, JSON)
@@ -254,7 +255,7 @@ case "$action" in
   modules|scripts|module-admissions|module-admission-errors|module-revoked|module-trust-history|module-registry-list|module-registry-refresh)
     [[ $# == 1 ]] || fail 'команда не принимает аргументы'
     ;;
-  module-registry-import)
+  module-registry-import|module-registry-import-preview)
     [[ $# == 5 && $group =~ ^[1-9][0-9]{0,15}$ && $group -le 9007199254740991 && $3 =~ $id_pattern && $4 =~ $module_version_pattern && $4 != *..* && $5 =~ ^[0-9a-f]{64}$ ]] || fail 'укажите номер индекса, ID, версию и SHA256 пакета'
     ;;
   module-import)
@@ -639,9 +640,9 @@ case "$action" in
   module-registry-refresh)
     request "$url/v1/module-registry/refresh" --request POST --max-time 25 | jq -ae .
     ;;
-  module-registry-import)
+  module-registry-import|module-registry-import-preview)
     payload=$(jq -nc --argjson sequence "$group" --arg id "$3" --arg version "$4" --arg sha "$5" '{sequence:$sequence,id:$id,version:$version,package_sha256:$sha}')
-    post module-registry/import "$payload" --max-time 25 | jq -ae .
+    post "module-registry/${action#module-registry-}" "$payload" --max-time 25 | jq -ae .
     ;;
   module-admissions)
     request "$url/v1/modules/admissions" | jq -ae .
