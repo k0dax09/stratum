@@ -4,6 +4,7 @@
 The server is a disposable protocol fixture. Only signed harmless artifacts
 are installed/replaced in a private test store; nothing is invoked.
 """
+import argparse
 import http.server
 import json
 import os
@@ -28,8 +29,9 @@ CLEAN_ENV = {key: value for key, value in os.environ.items()
 
 
 class Fixture:
-    def __init__(self, work, artifact):
+    def __init__(self, work, artifact, binary):
         self.work = work
+        self.binary = binary
         self.token = secrets.token_hex(32)
         self.artifact = artifact
         self.assignment = None
@@ -134,13 +136,13 @@ class Fixture:
         self.mode = mode
 
     def agent(self, env, command="agent-once"):
-        return subprocess.run([BINARY, command], env=env, capture_output=True, timeout=15)
+        return subprocess.run([self.binary, command], env=env, capture_output=True, timeout=15)
 
 
-def scenario(work):
+def scenario(work, binary):
     tls_fixture(work)
     public, releases, artifact = prepare_module_releases(work)
-    fixture = Fixture(work, artifact)
+    fixture = Fixture(work, artifact, binary)
     store = work / "installed"
     store.mkdir(mode=0o700)
     env = {
@@ -219,8 +221,21 @@ def scenario(work):
         fixture.close()
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=BINARY)
+    args = parser.parse_args()
+    if os.getuid() == 0 or not __debug__:
+        parser.error("run unprivileged with assertions enabled")
+    try:
+        binary = args.binary.resolve(strict=True)
+    except OSError:
+        parser.error("candidate binary does not exist")
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        parser.error("candidate binary must be an executable file")
+    with tempfile.TemporaryDirectory(prefix="stratum-artifact-retry-") as directory:
+        scenario(Path(directory), binary)
+
+
 if __name__ == "__main__":
-    if os.getuid() == 0 or not __debug__ or not BINARY.is_file():
-        raise SystemExit("run unprivileged with assertions and a local debug build")
-    with tempfile.TemporaryDirectory(prefix="artifact-retry-", dir=REPO / "core/target") as directory:
-        scenario(Path(directory))
+    main()

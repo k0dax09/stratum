@@ -156,21 +156,8 @@ jobs:
           test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
           bash tests/deploy/staging-safety.sh "$work/$archive/install.sh"
           bash tests/deploy/reproducible-archive.sh "$PWD/deploy/build.sh"
-          # Verify the installed release, not the earlier debug binary.
-          installed="$DESTDIR/usr/local/bin/stratum-core"
-          installed_cli="$DESTDIR/usr/local/bin/stratumctl"
-          cmp "$installed" "$work/$archive/stratum-core"
-          cmp "$installed_cli" "$work/$archive/stratumctl"
-          # A misspelled candidate path must not silently fall back to debug.
-          if python tests/integration/agent-reconnect.py --binary "$work/missing" --report-retry-only; then exit 1; else test "$?" = 2; fi
-          if python tests/integration/module-registry-search.py --binary "$installed" --cli "$work/missing"; then exit 1; else test "$?" = 2; fi
-          python tests/integration/admin-api.py --binary "$installed"
-          python tests/integration/agent-reconnect.py --binary "$installed" --report-retry-only
-          python tests/integration/module-registry-search.py --binary "$installed" --cli "$installed_cli"
-          python tests/integration/capacity-module.py --core-bin "$installed" --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report
-          python tests/integration/service-health-module.py --core-bin "$installed" --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-service-health
-          python tests/integration/package-checklist-module.py --core-bin "$installed" --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist
-          python tests/integration/maintenance-readiness-module.py --core-bin "$installed" --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness
+          # Shared exact installed-candidate suite, also available locally.
+          bash tests/deploy/installed-release.sh "$work/$archive" "$DESTDIR" core/target/x86_64-unknown-linux-gnu/release
       - uses: actions/upload-artifact@v4
         with:
           name: stratum-linux-x86_64
