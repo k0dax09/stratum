@@ -72,14 +72,18 @@ def validate(plan):
         all_devices.update(ids)
 
 
+def check_heartbeat_age(devices, max_age, now):
+    for d in devices:
+        age = now - d["last_seen_at"] if type(d["last_seen_at"]) is int else float("inf")
+        need(-5 <= age <= max_age, "offline or missing heartbeat: " + d["id"])
+
+
 def check_devices(api, group, ids, max_age):
     devices = api("/v1/devices", group=group)
     need(len(devices) == len(ids) and {d["id"] for d in devices} == set(ids),
          "registered devices differ from frozen plan")
-    now = time.time()
-    for d in devices:
-        age = now - d["last_seen_at"] if type(d["last_seen_at"]) is int else float("inf")
-        need(-5 <= age <= max_age, "offline or missing heartbeat: " + d["id"])
+    check_heartbeat_age(devices, max_age, time.time())
+    return devices
 
 
 def check_tasks(api, group, ids, action, versions, receipt):
@@ -182,6 +186,7 @@ def probe_previous(api,state,save,previous,stage,max_age):
         save()
     check_tasks(api,target["group"],target["devices"],action,versions,record["receipt"])
     need(0<=time.time()-record["created_at"]<=max_age,"fresh verification expired; repeat submit")
+    return record["created_at"]
 
 
 def step(api, state, save, stage, submit, max_age):
@@ -189,16 +194,17 @@ def step(api, state, save, stage, submit, max_age):
     plan, stages = state["plan"], state["stages"]
     versions = plan["versions"]
     action = stage_action(state, stage)
+    observed_devices, verified_probes = [], []
     for previous in STAGES[:STAGES.index(stage)]:
         record = stages.get(previous, {})
         need(record.get("verified") is True, previous + " is not verified")
         target = plan[previous]
-        check_devices(api, target["group"], target["devices"], max_age)
+        observed_devices.extend(check_devices(api, target["group"], target["devices"], max_age))
         check_tasks(api, target["group"], target["devices"], stage_action(state, previous), versions, record["receipt"])
         if state.get("exact_update") is True and submit and "receipt" not in stages.get(stage,{}):
-            probe_previous(api,state,save,previous,stage,max_age)
+            verified_probes.append(probe_previous(api,state,save,previous,stage,max_age))
     group, ids = plan[stage]["group"], sorted(plan[stage]["devices"])
-    check_devices(api, group, ids, max_age)
+    observed_devices.extend(check_devices(api, group, ids, max_age))
     if stage not in stages:
         need(submit, "not submitted; use submit with explicit stage approval")
         stages[stage] = {"key": uuid.uuid4().hex}
@@ -206,6 +212,13 @@ def step(api, state, save, stage, submit, max_age):
     record = stages[stage]
     if "receipt" not in record:
         need(submit, "no receipt; repeat the same approved submit to recover")
+        # A later API request or fsync of the idempotency key can outlive an
+        # earlier prerequisite. Recheck all observations at the last local
+        # point before sending any new mutation; retry retains the same key.
+        now = time.time()
+        need(all(0 <= now - created_at <= max_age for created_at in verified_probes),
+             "fresh verification expired; repeat submit")
+        check_heartbeat_age(observed_devices, max_age, now)
         record["receipt"] = api("/v1/tasks", body={"group": group, "action": action,
                                                 "expected_devices": ids}, key=record["key"])
         save()

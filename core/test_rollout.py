@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import rollout
 
@@ -163,6 +164,78 @@ class RolloutTest(unittest.TestCase):
             self.step("pilot",True)
         self.assertEqual(self.posts[-1]["body"]["action"],{"type":"package_list_check","packages":["demo"]})
         self.assertFalse(any(p["body"]["group"]=="pilot" for p in self.posts))
+
+    def test_expired_earlier_probe_blocks_production_before_dispatch(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name:str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        now=[1000.0]
+        slow_pilot=[False]
+
+        def api(path, **kwargs):
+            # The test-group probe passes at t=1000. Reading the next
+            # group's roster consumes six seconds; its own probe is fresh.
+            if slow_pilot[0] and path=="/v1/devices" and kwargs.get("group")=="pilot":
+                now[0]+=6
+                slow_pilot[0]=False
+            return self.api(path, **kwargs)
+
+        def step(stage, submit=False):
+            return rollout.step(api,self.data,lambda:None,stage,submit,5)
+
+        with patch.object(rollout.time,"time",side_effect=lambda:now[0]):
+            step("test",True);self.outcome="applied";step("test")
+            step("pilot",True);step("pilot")
+            slow_pilot[0]=True
+            with self.assertRaisesRegex(ValueError,"fresh verification expired"):
+                step("production",True)
+            self.assertFalse(any(post["body"]["group"]=="production" for post in self.posts))
+            # A renewed probe permits retry of the exact same approved stage.
+            saved_key=self.data["stages"]["production"]["key"]
+            expired_probe=self.data["fresh_probes"]["production"]["test"]["key"]
+            step("production",True)
+            self.assertNotEqual(self.data["fresh_probes"]["production"]["test"]["key"],expired_probe)
+            self.assertEqual(self.posts[-1]["key"],saved_key)
+            self.assertEqual(self.posts[-1]["body"]["group"],"production")
+
+    def test_expired_probe_after_target_roster_blocks_pilot_before_dispatch(self):
+        self.data["exact_update"]=True
+        self.data["plan"]["from_versions"]={"demo":"0.9"}
+        self.data["plan"]["snapshots"]={name:str(i)*32 for i,name in enumerate(rollout.STAGES,1)}
+        now=[1000.0]
+        slow_target=[False]
+
+        def api(path, **kwargs):
+            if slow_target[0] and path=="/v1/devices" and kwargs.get("group")=="pilot":
+                now[0]+=6
+                slow_target[0]=False
+            return self.api(path,**kwargs)
+
+        with patch.object(rollout.time,"time",side_effect=lambda:now[0]):
+            rollout.step(api,self.data,lambda:None,"test",True,5)
+            self.outcome="applied"
+            rollout.step(api,self.data,lambda:None,"test",False,5)
+            slow_target[0]=True
+            with self.assertRaisesRegex(ValueError,"fresh verification expired"):
+                rollout.step(api,self.data,lambda:None,"pilot",True,5)
+            self.assertFalse(any(post["body"]["group"]=="pilot" for post in self.posts))
+
+    def test_heartbeat_expiring_during_key_persistence_blocks_dispatch(self):
+        now=[1000.0]
+        slow_save=[True]
+
+        def save():
+            if slow_save[0]:
+                now[0]+=6
+                slow_save[0]=False
+
+        with patch.object(rollout.time,"time",side_effect=lambda:now[0]):
+            with self.assertRaisesRegex(ValueError,"offline or missing heartbeat"):
+                rollout.step(self.api,self.data,save,"test",True,5)
+            self.assertEqual(self.posts,[])
+            saved_key=self.data["stages"]["test"]["key"]
+            rollout.step(self.api,self.data,save,"test",True,5)
+            self.assertEqual(self.posts[-1]["key"],saved_key)
 
     def test_update_probe_retry_uses_same_request_until_verified(self):
         self.data["exact_update"]=True
