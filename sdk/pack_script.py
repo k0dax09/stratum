@@ -5,10 +5,9 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
-import tempfile
 import unicodedata
 
-from pack_release import ED25519_SPKI, ID, MAX_SCRIPT, openssl, version
+from pack_release import ID, MAX_SCRIPT, sign_artifact, version
 from staging import write_release
 
 DOMAIN = b"STRATUM-SCRIPT-RELEASE-V1\0"
@@ -49,21 +48,13 @@ def pack(args):
     script = metadata(id=args.id, version_id=args.version, engine=args.engine,
                       schema=args.schema, publisher=args.publisher, author=args.author,
                       license_id=args.license, data=data)
-    der = openssl("pkey", "-in", args.key, "-pubout", "-outform", "DER")
-    if len(der) != 44 or not der.startswith(ED25519_SPKI):
-        raise ValueError("publisher key must be Ed25519")
-    with tempfile.TemporaryDirectory() as tmp:
-        message = Path(tmp) / "message"
-        message.write_bytes(canonical(script))
-        signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", args.key, "-in", message)
-    if len(signature) != 64:
-        raise ValueError("invalid Ed25519 signature size")
+    public_key, signature = sign_artifact(args.key, data, canonical(script), "script")
     record = (json.dumps(dict(script=script, signature=signature.hex()),
                          ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     destination = write_release(args.output, args.id, args.version,
                                 {"script": (data, 0o600),
                                  "script.json": (record, 0o600)})
-    return destination, der[len(ED25519_SPKI):].hex()
+    return destination, public_key
 
 
 def main():

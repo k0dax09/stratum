@@ -39,6 +39,29 @@ class ScriptPackTests(unittest.TestCase):
                 self.metadata(**changes)
 
     @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_cli_refuses_accidental_signing_key_in_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = root / "key.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            original = key.read_bytes()
+            for engine, manifest in (("bash", "probe-bash.toml"), ("lua54", "probe-lua.toml")):
+                for data in (original, b"# accidental copy\n" + original.replace(b"\n", b" ")):
+                    with self.subTest(engine=engine, size=len(data)):
+                        artifact = root / "script"
+                        artifact.write_bytes(data)
+                        output = root / f"output-{engine}-{len(data)}"
+                        result = subprocess.run([sys.executable, ROOT/"pack_script.py",
+                            "--key", key, "--artifact", artifact,
+                            "--manifest", ROOT/"examples/scripts"/manifest,
+                            "--output", output], capture_output=True, timeout=15)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(b"contains the signing key", result.stderr)
+                        self.assertFalse(output.exists())
+                        self.assertEqual(key.read_bytes(), original)
+                        self.assertNotIn(original, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
     def test_cli_signature_and_domain_separation(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             root = Path(tmp)

@@ -123,14 +123,15 @@ def read_signing_key(path):
         os.close(parent)
 
 
-def sign_release(path, data, release):
+def sign_artifact(path, data, message_bytes, artifact_kind):
+    """Sign a domain-specific message with one captured publisher key."""
     key = read_signing_key(path)
     whitespace = b" \t\r\n\v\f"
     normalized = key.translate(None, whitespace)
     # This is an accidental same-key disclosure guard, not a secret scanner.
     # The whitespace-normalized comparison also catches copied PEM blocks.
     if normalized and (key in data or normalized in data.translate(None, whitespace)):
-        raise ValueError("module artifact contains the signing key; no release written")
+        raise ValueError(f"{artifact_kind} artifact contains the signing key; no release written")
     # Keep both OpenSSL operations bound to the same captured bytes, and avoid
     # a second disk copy or leaking key bytes in argv. On Linux memfd allows
     # OpenSSL to read the key while preserving its normal passphrase prompt.
@@ -147,13 +148,17 @@ def sign_release(path, data, release):
             raise ValueError("publisher key must be Ed25519")
         with tempfile.TemporaryDirectory() as tmp:
             message = Path(tmp) / "message"
-            message.write_bytes(canonical(release))
+            message.write_bytes(message_bytes)
             signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", key_file, "-in", message)
         if len(signature) != 64:
             raise ValueError("invalid Ed25519 signature size")
         return der[len(ED25519_SPKI):].hex(), signature
     finally:
         os.close(descriptor)
+
+
+def sign_release(path, data, release):
+    return sign_artifact(path, data, canonical(release), "module")
 
 
 def pack(args):
