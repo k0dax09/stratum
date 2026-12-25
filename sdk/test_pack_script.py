@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -37,6 +38,43 @@ class ScriptPackTests(unittest.TestCase):
                         dict(data=b"\xff"),dict(data=b"x"*(pack.MAX_SCRIPT+1))):
             with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
                 self.metadata(**changes)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
+    def test_cli_bounded_regular_script_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = root / "key.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            artifact = root / "script"
+            artifact.write_bytes(b"echo hello")
+            manifest = ROOT / "examples/scripts/probe-bash.toml"
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            fifo_alias = root / "fifo-alias"
+            fifo_alias.symlink_to(fifo)
+            large_manifest = root / "large.toml"
+            large_manifest.write_bytes(manifest.read_bytes() + b"\n#" + b"x" * (64 * 1024))
+            large_artifact = root / "large-script"
+            large_artifact.write_bytes(b"x" * (pack.MAX_SCRIPT + 1))
+            def call(a, m, output):
+                return subprocess.run([sys.executable, ROOT / "pack_script.py",
+                    "--key", key, "--artifact", a, "--manifest", m, "--output", output],
+                    capture_output=True, timeout=2)
+            for a, m in ((fifo, manifest), (fifo_alias, manifest), (artifact, fifo),
+                         (artifact, large_manifest), (large_artifact, manifest)):
+                with self.subTest(artifact=a.name, manifest=m.name):
+                    output = root / f"out-{a.name}-{m.name}"
+                    result = call(a, m, output)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+            alias = root / "artifact-alias"
+            alias.symlink_to(artifact)
+            manifest_alias = root / "manifest-alias"
+            manifest_alias.symlink_to(manifest)
+            result = call(alias, manifest_alias, root / "out-alias")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            destination = Path(json.loads(result.stdout)["directory"])
+            self.assertEqual((destination / "script").read_bytes(), artifact.read_bytes())
 
     @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
     def test_cli_refuses_accidental_signing_key_in_script(self):

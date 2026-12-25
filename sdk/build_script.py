@@ -3,7 +3,11 @@
 Only Python is a module-release artifact; Bash/Lua are local automation helpers.
 """
 import argparse
+import os
 from pathlib import Path
+
+from pack_release import MAX_SCRIPT
+from staging import read_regular
 
 ROOT = Path(__file__).resolve().parent
 
@@ -28,8 +32,12 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        artifact = assemble(args.language, args.source.read_text(encoding="utf-8"))
-        with args.output.open("x", encoding="utf-8") as output:
+        body = read_regular(os.path.realpath(args.source, strict=True), MAX_SCRIPT).decode("utf-8")
+        # Retain the previous universal-newline behavior for local source.
+        artifact = assemble(args.language, body.replace("\r\n", "\n").replace("\r", "\n")).encode("utf-8")
+        if len(artifact) > MAX_SCRIPT:
+            raise ValueError("assembled script exceeds 1 MiB")
+        with args.output.open("xb") as output:
             output.write(artifact)
     except (ValueError, OSError) as error:
         parser.exit(1, f"build-script: {error}\n")

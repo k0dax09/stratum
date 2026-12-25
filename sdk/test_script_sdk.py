@@ -1,5 +1,7 @@
 """Run the same SDK vectors against Bash and Lua, plus standalone script builds."""
 import json
+import os
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,6 +46,34 @@ class ScriptTests(unittest.TestCase):
 
     def test_lua_vectors(self):
         self.verify_vectors("lua")
+
+    def test_build_cli_bounded_input_and_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            large = root / "oversized"
+            large.write_bytes(b"x" * (1024 * 1024 + 1))
+            full = root / "full"
+            full.write_bytes(b"x" * (1024 * 1024))
+            def call(source, output):
+                return subprocess.run([sys.executable, ROOT / "build_script.py",
+                    "--language", "bash", "--source", source, "--output", output],
+                    capture_output=True, timeout=2)
+            for source in (fifo, large, full):
+                with self.subTest(source=source.name):
+                    output = root / f"out-{source.name}"
+                    result = call(source, output)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+            source = root / "body"
+            source.write_bytes(b"echo hello\r\n")
+            alias = root / "alias"
+            alias.symlink_to(source)
+            output = root / "out-alias"
+            result = call(alias, output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_text(), build_script.assemble("bash", "echo hello\n"))
 
     def test_standalone_examples(self):
         for language, executable, suffix in (("bash","bash","sh"), ("lua54","lua","lua"), ("python3","python3","py")):
