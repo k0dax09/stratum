@@ -594,8 +594,18 @@ stratumctl module-results classroom 42
 
 ```sh
 stratumctl module-report classroom report-01 health-report 1.0.0 "$DIGEST" --inventory --package bash
+stratumctl module-results classroom 42 --report-summary
 stratumctl module-results classroom 42
 ```
+
+Опциональная сводка для одного назначения read_report показывает устройство,
+модуль, состояние задания и отдельную оценку отчёта (`ok`, `warning`,
+`critical`). Например, выполненное задание (`applied`) с оценкой
+`critical` означает успешный сбор отчёта, а не исправность устройства.
+Для ожидающих и неуспешных заданий оценки нет; несогласованная квитанция
+помечается `unconfirmed`. Полные метрики, метки и квитанции остаются в
+обычном JSON-выводе. Сводка только читает существующие задания и не
+запускает новые.
 
 Флаги `--inventory`, `--os-release`, до четырёх `--package NAME` и до четырёх `--service UNIT.service` задают только необходимые наблюдения. Используйте digest реально подписанного `read_report` релиза. Агент отклонит запрос незаявленной или невыданной локально возможности, даже если модуль установлен и доверен.
 

@@ -41,7 +41,7 @@ Stratum. Управление группами компьютеров
   module-invoke ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256     Запустить точную ping-схему модуля
   module-assess ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 ПАКЕТ RPM_VER  Вызвать точную package_assess-схему
   module-report ГРУППА ЗАПРОС ID ВЕРСИЯ SHA256 [--inventory] [--os-release] [--package NAME]... [--service UNIT]...  Получить отчёт
-  module-results ГРУППА BATCH_ID   Результаты установки для всего назначения (JSON)
+  module-results ГРУППА BATCH_ID [--report-summary]  Результаты назначения; сводка read_report
   rollouts [BEFORE_AT BEFORE_ID]  Список планов обновления и курсор (admin, JSON)
   rollout ID                       Просмотр плана обновления (admin, JSON)
   rollout-recovery ID              Состояние остановленных заданий (admin, JSON)
@@ -198,7 +198,8 @@ case "$action" in
     done
     ;;
   module-results|script-results)
-    [[ $# == 3 && $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
+    [[ $# == 3 || ( $action == module-results && $# == 4 && $4 == --report-summary ) ]] || fail 'укажите группу и ID назначения'
+    [[ $group =~ $id_pattern && $3 =~ ^[1-9][0-9]{0,18}$ ]] || fail 'укажите группу и ID назначения'
     ;;
   module-search|module-registry-search)
     [[ $# -ge 3 && $# -le 15 ]] && (( $# % 2 == 1 )) || fail 'укажите хотя бы один поисковый фильтр с аргументом'
@@ -602,7 +603,33 @@ case "$action" in
     request "$url/v1/reconciliation/fences?$fence_query" | jq -ae .
     ;;
   module-results|script-results)
-    request "$url/v1/tasks?group=$group&batch_id=$3" | jq -ae .
+    if [[ ${4:-} == --report-summary ]]; then
+      request "$url/v1/tasks?group=$group&batch_id=$3" | table '
+        def report_row:
+          . as $task | .action.release.release as $pin
+          | [$task.device, $pin.id, $task.status] as $prefix
+          | if $task.status == "applied" then
+              (try ($task.detail | fromjson) catch null) as $receipt
+              | $receipt.result.report as $report
+              | if ($receipt.module == $pin.id
+                    and $receipt.current.version == $pin.version
+                    and $receipt.current.sha256 == $pin.sha256
+                    and $receipt.result.kind == "read_report"
+                    and $report.id == $pin.id and $report.protocol == 1
+                    and $report.schema == "read_report"
+                    and ($report.status == "ok" or $report.status == "warning" or $report.status == "critical")
+                    and ($report.summary | type == "string"))
+                then $prefix + [$report.status, $report.summary]
+                else $prefix + ["unconfirmed", "Некорректная квитанция отчёта"] end
+            elif $task.status == "failed" then $prefix + ["-", ($task.detail // "-")]
+            else $prefix + ["-", "-"] end;
+        if type != "array" or any(.[]; .action.type != "module_invoke" or .action.input.kind != "read_report")
+        then error("Назначение не содержит только read_report")
+        elif length == 0 then ["Нет заданий"]
+        else (["УСТРОЙСТВО","МОДУЛЬ","ЗАДАНИЕ","ОТЧЁТ","РЕЗУЛЬТАТ"], (.[] | report_row)) end | @tsv'
+    else
+      request "$url/v1/tasks?group=$group&batch_id=$3" | jq -ae .
+    fi
     ;;
   scripts)
     request "$url/v1/scripts" | jq -ae .
