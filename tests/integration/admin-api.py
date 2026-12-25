@@ -196,8 +196,12 @@ def scenario(client, work):
     # is edited, under an independent SQLite write transaction.
     expired_batch = api("POST", "/v1/tasks", 201, token=writer, key="deadline-fixture",
                         body={"group":"lab","action":{"type":"device_label","label":"deadline"}})
+    later_batch = api("POST", "/v1/tasks", 201, token=writer, key="after-deadline-fixture",
+                      body={"group":"lab","action":{"type":"device_label","label":"later"}})
     expired = api("POST", claim, 200, token=pc)
     assert expired["id"] in expired_batch["task_ids"] and expired["attempt"] == 1
+    # A live oldest lease must block the newer queued task.
+    api("POST", claim, 204, token=pc)
     expired_path = f"/v1/agent/tasks/{expired['id']}/report"
     with sqlite3.connect(work / "server.sqlite") as db:
         assert db.execute("UPDATE tasks SET lease_until=CAST(strftime('%s','now') AS INTEGER) WHERE id=? AND status='leased'",
@@ -212,6 +216,12 @@ def scenario(client, work):
     assert peer_deadline["id"] in expired_batch["task_ids"]
     api("POST", report, 204, path=f"/v1/agent/tasks/{peer_deadline['id']}/report",
         token=invited, body={"attempt":1,"outcome":"failed","detail":"fixture"})
+    for token in (pc, invited):
+        later = api("POST", claim, 200, token=token)
+        assert later["id"] in later_batch["task_ids"] and later["attempt"] == 1
+        assert later["action"] == {"type":"device_label","label":"later"}
+        api("POST", report, 204, path=f"/v1/agent/tasks/{later['id']}/report",
+            token=token, body={"attempt":1,"outcome":"applied","detail":"later"})
     api("POST", claim, 204, token=pc)
     api("POST", claim, 204, token=invited)
 
@@ -245,7 +255,7 @@ def scenario(client, work):
     expected = {(method, route) for route, methods in SPEC["paths"].items() for method in methods}
     assert client.covered == expected, (expected - client.covered)
     print(f"PASS: actual HTTPS request/response schemas for {len(expected)} foundational operations; "
-          "credential lifecycle, group policy, real inventory, duplicate-header rejection, synthetic claim/report, concurrent exact replay, strict deadline and stale-attempt rejection, idempotency and cancellation (no package installs)")
+          "credential lifecycle, group policy, real inventory, duplicate-header rejection, synthetic claim/report, concurrent exact replay, strict deadline, stale-attempt rejection and FIFO live-lease blocking, idempotency and cancellation (no package installs)")
 
 
 def main():
