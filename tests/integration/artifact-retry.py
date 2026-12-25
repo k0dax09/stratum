@@ -161,7 +161,8 @@ def scenario(work):
         return json.loads((store / "probe/release.json").read_text())
 
     try:
-        for attempt, mode in enumerate((503, 429, "truncated"), start=1):
+        transient_modes = (503, 429, 408, 502, 504, "truncated")
+        for attempt, mode in enumerate(transient_modes, start=1):
             fixture.serve_assignment(17, attempt, install, mode)
             n = len(fixture.reports)
             downloads = len(fixture.download_capabilities)
@@ -172,10 +173,11 @@ def scenario(work):
             )
             assert len(fixture.reports) == n, "deferred fetch generated a terminal report"
             assert not (store / "probe").exists(), "artifact installed on failed fetch"
-        fixture.serve_assignment(17, 4, install, "success")
+        success_attempt = len(transient_modes) + 1
+        fixture.serve_assignment(17, success_attempt, install, "success")
         assert fixture.agent(env).returncode == 0
         report = fixture.reports[-1]
-        assert report["attempt"] == 4 and report["outcome"] == "applied"
+        assert report["attempt"] == success_attempt and report["outcome"] == "applied"
         assert json.loads(report["detail"])["installed"] is True
         assert installed_release() == releases["1.0.0"]
         assert (store / "probe/module").read_bytes() == artifact
@@ -184,7 +186,7 @@ def scenario(work):
         replace = {"type": "module_replace", "previous": {
             "version": previous["version"], "sha256": previous["sha256"]},
             "release": releases["2.0.0"], "restore": False}
-        fixture.serve_assignment(18, 1, replace, 503)
+        fixture.serve_assignment(18, 1, replace, 502)
         n = len(fixture.reports)
         assert fixture.agent(env).returncode != 0
         assert len(fixture.reports) == n and installed_release() == releases["1.0.0"]
@@ -193,7 +195,7 @@ def scenario(work):
         assert fixture.reports[-1]["outcome"] == "applied"
         assert installed_release() == releases["2.0.0"]
 
-        for task, mode in ((19, 403), (20, "oversize")):
+        for task, mode in ((19, 403), (20, "oversize"), (22, 500)):
             fixture.serve_assignment(task, 1, install, mode)
             n = len(fixture.reports)
             assert fixture.agent(env).returncode == 0
@@ -210,8 +212,8 @@ def scenario(work):
         assert fixture.download_capabilities and all(value == "1" for value in fixture.download_capabilities)
         assert not fixture.unexpected_errors, fixture.unexpected_errors
         print("PASS: real stock agent synthetic pinned HTTPS artifact retries; "
-              "503/429/truncated deferred without report, later install/replace applied, "
-              "403/size mismatch terminal, 401 exits 77, retry capability advertised. "
+              "408/429/502/503/504/truncated deferred without report, later install/replace applied, "
+              "403/500/size mismatch terminal, 401 exits 77, retry capability advertised. "
               "Private store only; artifact never executed.")
     finally:
         fixture.close()
