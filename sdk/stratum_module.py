@@ -271,9 +271,8 @@ def pack(args):
         raise ValueError("publisher private key must be an existing file outside the project")
     values["key"] = key
     values["package"] = args.output or project / f'{values["id"]}-{values["version"]}.stratummod'
-    destination, public_key = pack_release.pack_bytes(argparse.Namespace(**values), data)
-    return {"package": str(destination), "publisher": values["publisher"], "public_key": public_key,
-            "status": "packed", "publication": "not_published"}
+    receipt = pack_release.pack_bytes(argparse.Namespace(**values), data)
+    return {**receipt, "status": "packed", "publication": "not_published"}
 
 
 def artifact_arguments(parser):

@@ -175,6 +175,7 @@ def pack_bytes(args, data):
     public_key, signature = sign_release(args.key, data, release)
     # Offline staging only: no symlink traversal or replacing an old release.
     signed = dict(release=release, signature=signature.hex())
+    receipt = {"publisher": args.publisher, "public_key": public_key}
     if args.package is not None:
         envelope = dict(signed_release=signed,
                         artifact_base64=base64.b64encode(data).decode("ascii"))
@@ -182,12 +183,15 @@ def pack_bytes(args, data):
         if len(record) > MAX_PACKAGE:
             raise ValueError("package exceeds 12 MiB")
         destination = write_package(args.package, record)
+        receipt.update(package=str(destination), package_size=len(record),
+                       package_sha256=hashlib.sha256(record).hexdigest())
     else:
         record = (json.dumps(signed, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         destination = write_release(args.output, args.id, args.version,
                                     {"module": (data, 0o700),
                                      "release.json": (record, 0o600)})
-    return destination, public_key
+        receipt["directory"] = str(destination)
+    return receipt
 
 
 def main():
@@ -229,11 +233,10 @@ def main():
         elif any(getattr(args, name) is None for name in fields):
             raise ValueError("provide --manifest or all six metadata flags")
         args.platform = args.platform or PLATFORMS[0]
-        destination, public_key = pack(args)
+        receipt = pack(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"pack-release: {error}\n")
-    print(json.dumps({"package" if args.package is not None else "directory": str(destination), "publisher": args.publisher,
-                      "public_key": public_key}))
+    print(json.dumps(receipt))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,21 @@ def elf():
 
 
 class PackTests(unittest.TestCase):
+    def test_package_receipt_contains_exact_digest_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifact, key, package = root / "probe", root / "key.pem", root / "probe.stratummod"
+            artifact.write_bytes(elf())
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key],
+                           check=True, capture_output=True, timeout=10)
+            result = subprocess.check_output([sys.executable, ROOT / "pack_release.py",
+                "--artifact", artifact, "--key", key, "--package", package,
+                "--manifest", ROOT / "examples/manifests/probe.toml"], timeout=15)
+            report = json.loads(result)
+            raw = package.read_bytes()
+            self.assertEqual(report.get("package_sha256"), hashlib.sha256(raw).hexdigest())
+            self.assertEqual(report.get("package_size"), len(raw))
+
     def test_contract_shape(self):
         release = pack.metadata(id="probe", version_id="1.0.0", schema="ping",
                                 publisher="lab", author="Автор", license_id="AGPL-3.0-only", data=elf())
