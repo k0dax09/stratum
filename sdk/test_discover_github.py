@@ -132,7 +132,71 @@ class DiscoveryTests(unittest.TestCase):
             discovery.discover(f)
 
 
+class DirectRepositoryTests(unittest.TestCase):
+    def test_direct_repository_returns_canonical_candidate_without_search(self):
+        calls = []
+        def request(path, *, allow_missing=False):
+            calls.append((path, allow_missing))
+            return (repo("Alice/Module") if path == "/repos/alice/module"
+                    else release())
+        result = discovery.discover_repository(request, "alice/module")
+        self.assertEqual(calls, [("/repos/alice/module", False),
+                                 ("/repos/Alice/Module/releases/latest", True)])
+        self.assertEqual(result["scope"], "repository")
+        self.assertEqual(result["source"], "github-public-topic")
+        self.assertEqual(result["repositories"][0]["repository"], "Alice/Module")
+        self.assertEqual(result["repositories"][0]["assets"][0]["verification"], "unverified")
+        self.assertFalse(result["incomplete"])
+
+    def test_direct_rejects_excluded_changed_or_malformed_repository(self):
+        for data in (repo(private=True), repo(archived=True), repo(fork=True),
+                     repo(disabled=True), repo(topics=[]), repo("other/mod"),
+                     repo(private="false"), None):
+            calls = []
+            def request(path, **kwargs):
+                calls.append(path)
+                return data
+            with self.subTest(data=data), self.assertRaises(discovery.DiscoveryError):
+                discovery.discover_repository(request, "alice/mod")
+            self.assertEqual(calls, ["/repos/alice/mod"])
+
+    def test_direct_invalid_input_never_requests_and_missing_stable_release_is_explicit(self):
+        def no_request(*args, **kwargs):
+            self.fail("invalid path sent")
+        for name in ("alice/..", "https://github.com/a/b", "a/b?x=y", "a/b/c"):
+            with self.subTest(name=name), self.assertRaises(discovery.DiscoveryError):
+                discovery.discover_repository(no_request, name)
+        def request(path, *, allow_missing=False):
+            return None if allow_missing else repo()
+        result = discovery.discover_repository(request, "alice/mod")
+        self.assertEqual(result["repositories"][0]["status"], "no_stable_release")
+        self.assertFalse(result["incomplete"])
+
+
 class TransportTests(unittest.TestCase):
+    def test_repository_metadata_endpoint_is_fixed_and_404_is_not_release_missing(self):
+        connection = unittest.mock.MagicMock()
+        r = connection.getresponse.return_value
+        payload = json.dumps(repo()).encode()
+        r.status = 200
+        r.getheader.return_value = str(len(payload))
+        r.read1.side_effect = [payload, b""]
+        with patch.object(discovery.http.client, "HTTPSConnection", return_value=connection) as create:
+            self.assertEqual(discovery.GitHubAPI()("/repos/alice/mod"), repo())
+            self.assertEqual(create.call_args.args[0], "api.github.com")
+            self.assertEqual(connection.request.call_args.args[:2], ("GET", "/repos/alice/mod"))
+        with patch.object(discovery.http.client, "HTTPSConnection") as create:
+            for path in ("/repos/alice/..", "/repos/alice/mod?foo=bar", "/repos/alice/mod/assets"):
+                with self.assertRaises(discovery.DiscoveryError):
+                    discovery.GitHubAPI()(path)
+            with self.assertRaises(discovery.DiscoveryError):
+                discovery.GitHubAPI()("/repos/alice/mod", allow_missing=True)
+            create.assert_not_called()
+        r.status = 404
+        with patch.object(discovery.http.client, "HTTPSConnection", return_value=connection):
+            with self.assertRaisesRegex(discovery.DiscoveryError, "404"):
+                discovery.GitHubAPI()("/repos/alice/mod")
+
     def test_duplicate_json_fields(self):
         with self.assertRaises(discovery.DiscoveryError):
             discovery.decode_json(b'{"id":1,"id":2}')
@@ -243,6 +307,23 @@ class CliDeadlineTests(unittest.TestCase):
             self.assertEqual(result["repositories"], [])
             self.assertEqual(result["verification"], "unverified")
             self.assertFalse(result["incomplete"])
+
+    def test_direct_repository_is_forwarded_to_real_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "worker.py"
+            sdk = str(Path(discovery.__file__).resolve().parent)
+            script.write_text("import sys\n"
+                              f"sys.path.insert(0, {sdk!r})\n"
+                              "import discover_github as discovery\n"
+                              "def request(path, *, allow_missing=False):\n"
+                              "    assert path in ('/repos/alice/mod', '/repos/alice/mod/releases/latest')\n"
+                              "    return None if allow_missing else {'full_name':'alice/mod','private':False,'archived':False,'fork':False,'disabled':False,'topics':['stratum-modules']}\n"
+                              "discovery.GitHubAPI = lambda: request\n"
+                              "discovery.main()\n")
+            with patch.object(discovery, "__file__", str(script)):
+                result = discovery.run_bounded(10, repository="alice/mod", timeout=3)
+            self.assertEqual(result["scope"], "repository")
+            self.assertEqual(result["repositories"][0]["status"], "no_stable_release")
 
     def test_stalled_worker_is_killed_without_returning_partial_output(self):
         with tempfile.TemporaryDirectory() as tmp:

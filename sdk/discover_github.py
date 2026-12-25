@@ -27,6 +27,7 @@ REQUEST_TIMEOUT = 5
 OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 REPOSITORY = r"[A-Za-z0-9_.-]{1,100}"
 FULL_NAME = re.compile(f"{OWNER}/{REPOSITORY}")
+REPOSITORY_PATH = re.compile(f"/repos/({OWNER}/{REPOSITORY})")
 RELEASE_PATH = re.compile(f"/repos/({OWNER}/{REPOSITORY})/releases/latest")
 ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.stratummod")
 SHA256 = re.compile(r"sha256:([0-9a-f]{64})")
@@ -78,8 +79,11 @@ class GitHubAPI:
 
     def __call__(self, path, *, allow_missing=False):
         release = RELEASE_PATH.fullmatch(path)
+        repository = REPOSITORY_PATH.fullmatch(path)
         search = path.startswith("/search/repositories?") and not allow_missing
-        require((search or (release and valid_repository_name(release.group(1))))
+        require((search or (release and valid_repository_name(release.group(1)))
+                 or (repository and not allow_missing
+                     and valid_repository_name(repository.group(1))))
                 and all(32 < ord(char) < 127 for char in path),
                 "invalid GitHub discovery API path")
         connection = http.client.HTTPSConnection(
@@ -127,6 +131,17 @@ def search_path(limit):
     })
 
 
+def repository_visibility(item):
+    require(isinstance(item, dict) and valid_repository_name(item.get("full_name")),
+            "invalid repository identity in GitHub response")
+    flags = ("private", "archived", "fork", "disabled")
+    require(all(type(item.get(flag)) is bool for flag in flags)
+            and isinstance(item.get("topics"), list)
+            and all(isinstance(topic, str) for topic in item["topics"]),
+            "invalid repository visibility or topics")
+    return not any(item[flag] for flag in flags) and TOPIC in item["topics"]
+
+
 def parse_search(data, limit):
     require(isinstance(data, dict), "invalid GitHub repository search response")
     items = data.get("items")
@@ -137,17 +152,11 @@ def parse_search(data, limit):
             "invalid or oversized GitHub repository search response")
     accepted, seen = [], set()
     for item in items:
-        require(isinstance(item, dict) and valid_repository_name(item.get("full_name")),
-                "invalid repository identity in GitHub search")
+        visible = repository_visibility(item)
         name = item["full_name"]
         require(name.lower() not in seen, "duplicate repository in GitHub search")
         seen.add(name.lower())
-        flags = ("private", "archived", "fork", "disabled")
-        require(all(type(item.get(flag)) is bool for flag in flags)
-                and isinstance(item.get("topics"), list)
-                and all(isinstance(topic, str) for topic in item["topics"]),
-                "invalid repository visibility or topics")
-        if not any(item[flag] for flag in flags) and TOPIC in item["topics"]:
+        if visible:
             accepted.append(name)
     return accepted, len(items) - len(accepted), total, incomplete or total > len(items)
 
@@ -226,7 +235,29 @@ def discover(request, limit=10):
     }
 
 
-def run_bounded(limit, *, timeout=MAX_TOTAL_SECONDS):
+def discover_repository(request, repository):
+    """Inspect a single explicitly named public repository without search ranking."""
+    require(valid_repository_name(repository), "invalid repository identity")
+    data = request(f"/repos/{repository}")
+    require(repository_visibility(data),
+            f"repository must be public, active, non-fork and tagged {TOPIC}")
+    name = data["full_name"]
+    require(name.lower() == repository.lower(), "repository identity changed")
+    row = parse_release(request(f"/repos/{name}/releases/latest", allow_missing=True), name)
+    return {
+        "schema": 1,
+        "source": "github-public-topic",
+        "scope": "repository",
+        "topic": TOPIC,
+        "verification": "unverified",
+        "total_matching_repositories": 1,
+        "incomplete": False,
+        "excluded_repositories": 0,
+        "repositories": [row],
+    }
+
+
+def run_bounded(limit, *, repository=None, timeout=MAX_TOTAL_SECONDS):
     """Enforce an outer command deadline, even during DNS or HTTP header reads.
 
     Socket timeouts only bound individual blocking operations. A disposable
@@ -235,8 +266,9 @@ def run_bounded(limit, *, timeout=MAX_TOTAL_SECONDS):
     """
     require(type(limit) is int and 1 <= limit <= MAX_REPOSITORIES,
             f"repository limit must be 1–{MAX_REPOSITORIES}")
-    command = [sys.executable, str(Path(__file__).resolve()),
-               "--limit", str(limit), "--worker"]
+    require(repository is None or valid_repository_name(repository), "invalid repository identity")
+    selection = ["--limit", str(limit)] if repository is None else ["--repository", repository]
+    command = [sys.executable, str(Path(__file__).resolve()), *selection, "--worker"]
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=timeout, check=False)
@@ -256,12 +288,20 @@ def run_bounded(limit, *, timeout=MAX_TOTAL_SECONDS):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--limit", type=int, default=10,
-                        help=f"maximum repository search results (1–{MAX_REPOSITORIES})")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--limit", type=int, default=10,
+                           help=f"maximum repository search results (1–{MAX_REPOSITORIES})")
+    selection.add_argument("--repository", metavar="OWNER/REPO",
+                           help="inspect one explicit public repository with the required topic")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        result = discover(GitHubAPI(), args.limit) if args.worker else run_bounded(args.limit)
+        if args.worker:
+            api = GitHubAPI()
+            result = (discover(api, args.limit) if args.repository is None
+                      else discover_repository(api, args.repository))
+        else:
+            result = run_bounded(args.limit, repository=args.repository)
     except DiscoveryError as error:
         parser.exit(1, f"Discovery worker: {error}\n" if args.worker else f"Discovery failed: {error}\n")
     print(json.dumps(result, indent=2, ensure_ascii=True))

@@ -11,6 +11,8 @@ import time
 import tomllib
 import unittest
 
+import discover_github
+
 SDK = Path(__file__).resolve().parent
 CORE = Path(os.environ.get("STRATUM_CORE_BIN", Path(os.environ.get(
     "CARGO_TARGET_DIR", SDK.parent / "core/target")) / "debug/stratum-core"))
@@ -92,6 +94,26 @@ class CandidateReviewTest(unittest.TestCase):
         self.assertEqual(receipt["signed_metadata"]["schema"],"ping")
         self.assertNotIn("signature", receipt)
         self.assertEqual({p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()},before)
+
+    def test_direct_discovery_snapshot_reviews_exact_signed_artifact(self):
+        def request(path, *, allow_missing=False):
+            if path == "/repos/alice/probe":
+                self.assertFalse(allow_missing)
+                return {"full_name":"alice/probe","private":False,"archived":False,
+                        "fork":False,"disabled":False,"topics":["stratum-modules"]}
+            self.assertEqual(path, "/repos/alice/probe/releases/latest")
+            self.assertTrue(allow_missing)
+            return {"id":13,"tag_name":"v1.0.0","draft":False,"prerelease":False,
+                    "assets":[{"id":17,"name":"probe.stratummod","state":"uploaded",
+                               "size":len(self.raw),"digest":"sha256:"+self.digest}]}
+        self.data = discover_github.discover_repository(request, "alice/probe")
+        self.write_snapshot()
+        before = self.manifest.read_bytes()
+        result = self.run_review("--format", "catalog-toml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(tomllib.loads(result.stdout), {"releases":[
+            {"package":"probe.stratummod","package_sha256":self.digest}]})
+        self.assertEqual(self.manifest.read_bytes(), before)
 
     def test_catalog_toml_is_exact_reviewed_entry_and_builds_registry(self):
         nested = self.root / 'Проверено'
