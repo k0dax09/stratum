@@ -89,6 +89,15 @@ fn scan(
     }
     Ok(())
 }
+fn read_manifest_after_check(
+    path: &Path,
+    owner: u32,
+    first: &fs::Metadata,
+) -> Result<Vec<u8>, &'static str> {
+    super::protected_file::read_checked(path, owner, 4096, first)
+        .map_err(|_| "runtime manifest unreadable or changed")
+}
+
 fn validate(root: &Path, kind: RuntimeKind, owner: u32) -> Result<Profile, &'static str> {
     if !root.is_absolute()
         || root
@@ -102,11 +111,15 @@ fn validate(root: &Path, kind: RuntimeKind, owner: u32) -> Result<Profile, &'sta
     let mut entries = 0;
     let mut bytes = 0;
     scan(root, root, owner, 0, &mut entries, &mut bytes)?;
-    for name in ["module", "runtime.json"] {
-        let m = safe_meta(&root.join(name), owner)?;
-        if !m.is_file() || m.len() > 4096 {
-            return Err("invalid runtime metadata or mount point");
-        }
+    let module = safe_meta(&root.join("module"), owner)?;
+    let manifest_path = root.join("runtime.json");
+    let manifest_meta = safe_meta(&manifest_path, owner)?;
+    if !module.is_file()
+        || module.len() > 4096
+        || !manifest_meta.is_file()
+        || manifest_meta.len() > 4096
+    {
+        return Err("invalid runtime metadata or mount point");
     }
     if !safe_meta(&root.join("dev"), owner)?.is_dir()
         || fs::read_dir(root.join("dev"))
@@ -116,9 +129,11 @@ fn validate(root: &Path, kind: RuntimeKind, owner: u32) -> Result<Profile, &'sta
     {
         return Err("runtime dev mount point must be empty");
     }
-    let manifest: Manifest = serde_json::from_slice(
-        &fs::read(root.join("runtime.json")).map_err(|_| "runtime manifest unreadable")?,
-    )
+    let manifest: Manifest = serde_json::from_slice(&read_manifest_after_check(
+        &manifest_path,
+        owner,
+        &manifest_meta,
+    )?)
     .map_err(|_| "invalid runtime manifest")?;
     let profile = Profile {
         root: root.to_path_buf(),
@@ -187,6 +202,65 @@ pub(crate) fn script_engines() -> Vec<&'static str> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn runtime_manifest_refuses_replacement_and_growth_after_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("runtime.json");
+        let original = tmp.path().join("original");
+        fs::write(&path, b"data").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let owner = before.uid();
+        assert_eq!(
+            read_manifest_after_check(&path, owner, &before).unwrap(),
+            b"data"
+        );
+
+        fs::rename(&path, &original).unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(
+            read_manifest_after_check(&path, owner, &before).is_err(),
+            "replacement symlink accepted"
+        );
+        fs::remove_file(&path).unwrap();
+        fs::rename(&original, &path).unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(
+            read_manifest_after_check(&path, owner, &before).is_err(),
+            "shared writable manifest accepted"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        fs::write(&path, vec![b' '; 4097]).unwrap();
+        assert!(
+            read_manifest_after_check(&path, owner, &before).is_err(),
+            "oversized manifest accepted"
+        );
+    }
+
+    #[test]
+    fn runtime_manifest_substituted_fifo_does_not_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("runtime.json");
+        fs::write(&path, b"data").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let owner = before.uid();
+        fs::rename(&path, tmp.path().join("original")).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(read_manifest_after_check(&path, owner, &before));
+        });
+        assert!(receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("manifest reader must not wait for a FIFO writer")
+            .is_err());
+    }
+
     #[test]
     fn runtime_profile_rejects_writable_symlink_and_extra_host_paths() {
         let tmp = tempfile::tempdir().unwrap();
