@@ -113,9 +113,15 @@ fn check_new_roster(
     }
     let compatibility = storage::compatibility::Compatibility::for_action(&input.action);
     if let Some(missing_roster) = compatibility.roster_requirement() {
-        for id in expected.ok_or_else(|| ApiError::bad(missing_roster))? {
-            let detail =
-                storage::device_card(tx, id, &input.group)?.and_then(|card| card.inventory_detail);
+        let expected = expected.ok_or_else(|| ApiError::bad(missing_roster))?;
+        if expected.is_empty() {
+            return Ok(());
+        }
+        let inventories = storage::dispatch_inventory(tx, &input.group)?;
+        if inventories.iter().map(|(id, _)| id).ne(expected.iter()) {
+            return Err(ApiError::conflict("group differs from expected devices"));
+        }
+        for (_, detail) in inventories {
             compatibility
                 .check(detail.as_deref())
                 .map_err(ApiError::conflict)?;

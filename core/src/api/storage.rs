@@ -162,6 +162,17 @@ pub(super) fn module_overview(
     Ok(rows.map(|rows| (rows, now)))
 }
 
+/// Exact compatible inventory for a previously validated roster. The
+/// dispatch path needs neither last-seen times nor os_release history.
+pub(super) fn dispatch_inventory(
+    db: &Connection,
+    group: &str,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut query = db.prepare(include_str!("storage/sql/dispatch_inventory.sqlite.sql"))?;
+    let rows = query.query_map([group], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 pub(super) struct DeviceCard {
     pub(super) last_seen_at: Option<i64>,
     pub(super) last_known_os: Option<String>,

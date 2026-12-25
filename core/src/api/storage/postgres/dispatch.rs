@@ -181,11 +181,29 @@ async fn check_new_roster(
     }
     let compatibility =
         crate::api::storage::compatibility::Compatibility::for_action(&input.action);
-    if compatibility.roster_requirement().is_some() {
-        for id in &ids {
-            let detail = super::device_card(tx, id, group)
-                .await?
-                .and_then(|card| card.inventory_detail);
+    if compatibility.roster_requirement().is_some() && !ids.is_empty() {
+        // One query for the already verified roster, not a device-card
+        // request per member. Preserve latest applied inventory by task id.
+        let inventories = tx
+            .query(
+                include_str!("../sql/dispatch_inventory.postgres.sql"),
+                &[&group],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<_, String>(0)?,
+                    row.try_get::<_, Option<String>>(1)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        if inventories.iter().map(|(id, _)| id).ne(ids.iter()) {
+            return Err(DispatchError::Conflict(
+                "group differs from expected devices",
+            ));
+        }
+        for (_, detail) in inventories {
             compatibility
                 .check(detail.as_deref())
                 .map_err(DispatchError::Conflict)?;

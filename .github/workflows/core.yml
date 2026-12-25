@@ -90,6 +90,7 @@ jobs:
           python tests/integration/sqlite-restore-stage.py
           python tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal
           python tests/integration/admin-api.py
+          python tests/integration/dispatch-inventory-query.py
           python tests/integration/rollout-api.py
           python tests/integration/service-operations-api.py
           python tests/integration/reconciliation-fences.py
