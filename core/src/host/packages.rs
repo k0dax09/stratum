@@ -1,4 +1,4 @@
-use crate::host::{os_field, read_text, system_command, timed_command};
+use crate::host::{os_field, read_text, system_command, timed_command, timed_status};
 
 pub(crate) struct PackageReport {
     pub(crate) version: Option<String>,
@@ -202,13 +202,13 @@ pub(crate) fn package_install(package: &str) -> Result<PackageReport, &'static s
         return Err("installation preview did not confirm an additive transaction");
     }
 
-    let output = timed_command(
+    let status = timed_status(
         "90s",
         "/usr/bin/apt-get",
         &["--assume-yes", args[0], args[1], args[2], args[3]],
     )
     .map_err(|_| "cannot run ALT package installer")?;
-    if !output.status.success() {
+    if !status.success() {
         return Err("ALT package installer failed or timed out");
     }
     let after = package_check(package)?;

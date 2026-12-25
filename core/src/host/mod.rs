@@ -5,4 +5,4 @@ pub(crate) mod packages;
 mod platform;
 pub(crate) mod services;
 
-pub(crate) use platform::{os_field, read_text, system_command, timed_command};
+pub(crate) use platform::{os_field, read_text, system_command, timed_command, timed_status};
