@@ -74,7 +74,7 @@ for file in 0001_server 0001_body schema-apply schema-target schema-check rollou
     0006_recovery_health_body recovery-health-schema-apply 0007_service_operations_body service-operations-schema-apply; do
   put "$repo/deploy/postgres/$file.sql" "/src/deploy/postgres/$file.sql" 0100644
 done
-nice -n19 timeout 320 qemu-system-x86_64 -machine accel=tcg -cpu max -m 1280 -smp 1 \
+nice -n19 timeout --foreground --kill-after=10s 320 qemu-system-x86_64 -machine accel=tcg -cpu max -m 1280 -smp 1 \
   -display none -serial stdio -monitor none -nic none -no-reboot \
   -kernel "$kernel" -initrd "$early" -drive "file=$disk,if=virtio,format=raw" \
   -append "console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet stratum_service_helper_fixture=1 stratum_service_e2e_fixture=1$signed_flag" | tee "$work/serial.log"

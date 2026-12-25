@@ -167,10 +167,10 @@ cd "$work"
 rc_flag=''
 if [[ $rc_package == 1 ]];then rc_flag=' stratum_rc_module_fixture=1';fi
 boot=(-machine accel=tcg -cpu max -display none -serial stdio -monitor none -no-reboot -kernel "$kernel" -initrd "$early" -append "console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet$rc_flag")
-timeout 420 qemu-system-x86_64 "${boot[@]}" -m 1536 -smp 2 -drive file=server.ext4,if=virtio,format=raw -netdev stream,id=test,server=on,addr.type=unix,addr.path=test.sock -device e1000,netdev=test,mac=52:54:00:44:00:01 -netdev stream,id=control,server=on,addr.type=unix,addr.path=control.sock -device e1000,netdev=control,mac=52:54:00:44:00:04 >server.serial.log 2>&1 & pids+=("$!")
+timeout --foreground --kill-after=10s 420 qemu-system-x86_64 "${boot[@]}" -m 1536 -smp 2 -drive file=server.ext4,if=virtio,format=raw -netdev stream,id=test,server=on,addr.type=unix,addr.path=test.sock -device e1000,netdev=test,mac=52:54:00:44:00:01 -netdev stream,id=control,server=on,addr.type=unix,addr.path=control.sock -device e1000,netdev=control,mac=52:54:00:44:00:04 >server.serial.log 2>&1 & pids+=("$!")
 for role in test control;do
   for _ in {1..150};do [[ -S $role.sock ]]&&break;kill -0 "${pids[0]}";sleep .1;done;[[ -S $role.sock ]]
-  timeout 420 qemu-system-x86_64 "${boot[@]}" -m 1024 -smp 1 -drive file="$role.ext4",if=virtio,format=raw -netdev "stream,id=agent,server=off,addr.type=unix,addr.path=$role.sock" -device e1000,netdev=agent >"$role.serial.log" 2>&1 & pids+=("$!")
+  timeout --foreground --kill-after=10s 420 qemu-system-x86_64 "${boot[@]}" -m 1024 -smp 1 -drive file="$role.ext4",if=virtio,format=raw -netdev "stream,id=agent,server=off,addr.type=unix,addr.path=$role.sock" -device e1000,netdev=agent >"$role.serial.log" 2>&1 & pids+=("$!")
 done
 failed=0;for pid in "${pids[@]}";do wait "$pid"||failed=1;done;pids=();[[ $failed == 0 ]]
 for role in server test control;do grep -aFq 'MODULE_LIFECYCLE_EXIT=0' "$role.serial.log";grep -aFq 'Power down' "$role.serial.log";done

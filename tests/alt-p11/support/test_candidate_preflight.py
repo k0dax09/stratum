@@ -1,4 +1,4 @@
-"""Synthetic file-only tests; never QEMU, package installation or systemd."""
+"""Synthetic file/process tests; never QEMU, package installation or systemd."""
 import hashlib
 import io
 import sys
@@ -11,6 +11,10 @@ from pathlib import Path
 import subprocess
 import struct
 import shutil
+import re
+import shlex
+import signal
+import time
 import tempfile
 import unittest
 
@@ -93,6 +97,85 @@ class CandidateTests(unittest.TestCase):
         for executable in ("debugfs", "blkid"):
             if Path("/usr/sbin", executable).is_file():
                 self.assertIsNotNone(shutil.which(executable, path=env["PATH"]))
+
+    def test_native_guest_timeout_commands_share_wrapper_process_group(self):
+        # Execute the exact GNU timeout prefix from each checked-in native
+        # launcher, replacing QEMU with a harmless sleep. A nested process
+        # group would escape candidate-preflight's group termination.
+        launchers = [
+            HERE.parent/"modules/alt-p11-module-lifecycle-qemu.sh",
+            HERE.parent/"rollout/alt-p11-service-operations-e2e-qemu.sh",
+        ]
+        for launcher in launchers:
+            prefixes = re.findall(
+                r"\b(timeout(?:\s+--[a-z-]+(?:=\w+)?)*\s+\d+)\s+qemu-system-x86_64",
+                launcher.read_text(),
+            )
+            self.assertEqual(len(prefixes), 2 if "module-lifecycle" in launcher.name else 1)
+            for n, prefix in enumerate(prefixes):
+                with self.subTest(launcher=launcher.name, command=prefix):
+                    ready = self.target/f"guest-{launcher.stem}-{n}.pid"
+                    command = [*shlex.split(prefix), sys.executable, "-c",
+                               "import os,sys,time; from pathlib import Path; "
+                               "p=Path(sys.argv[1]); temp=p.with_suffix('.tmp'); "
+                               "temp.write_text(str(os.getpid())); temp.replace(p); time.sleep(15)",
+                               str(ready)]
+                    wrapper = subprocess.Popen(["bash", "-c", '"$@" & wait', "fixture", *command],
+                                               start_new_session=True)
+                    child = None
+                    try:
+                        deadline = time.monotonic()+3
+                        while not ready.exists() and time.monotonic()<deadline:
+                            time.sleep(0.01)
+                        self.assertTrue(ready.exists(), "synthetic guest did not start")
+                        child = int(ready.read_text())
+                        self.assertEqual(os.getpgid(child), wrapper.pid,
+                                         "native guest escapes wrapper cancellation group")
+                    finally:
+                        if child is not None:
+                            try:os.kill(child,signal.SIGKILL)
+                            except ProcessLookupError:pass
+                        try:os.killpg(wrapper.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        wrapper.wait(timeout=3)
+
+    def test_native_timeout_cleans_descendants_even_after_runner_exits(self):
+        # The shell exits promptly on TERM but its child ignores TERM.
+        # The timeout must finish the *group*, not only reap the shell.
+        ready=self.target/"stubborn-child.pid"
+        code=("import os,signal,sys,time; from pathlib import Path; "
+              "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+              "p=Path(sys.argv[1]); temp=p.with_suffix('.tmp'); "
+              "temp.write_text(str(os.getpid())); temp.replace(p); time.sleep(15)")
+        wrapper=subprocess.Popen(["bash","-c",'"$@" & wait',"fixture",
+                                  sys.executable,"-c",code,str(ready)],
+                                 start_new_session=True)
+        child=None
+        try:
+            deadline=time.monotonic()+3
+            while not ready.exists() and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertTrue(ready.exists())
+            child=int(ready.read_text())
+            self.assertEqual(os.getpgid(child),wrapper.pid)
+            self.assertEqual(candidate.wait_for_native_runner(wrapper,timeout=.05,grace=.1),124)
+            self.assertIsNotNone(wrapper.returncode)
+            # Adopted children may briefly remain zombies; a running child
+            # cannot consume the isolated host's resources after cancellation.
+            deadline=time.monotonic()+2
+            while True:
+                try:state=Path(f"/proc/{child}/stat").read_text().rsplit(")",1)[1].split()[0]
+                except FileNotFoundError:break
+                if state=="Z":break
+                if time.monotonic()>=deadline:self.fail("live native guest escaped cancellation")
+                time.sleep(.02)
+        finally:
+            if child is not None:
+                try:os.kill(child,signal.SIGKILL)
+                except ProcessLookupError:pass
+            try:os.killpg(wrapper.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            wrapper.wait(timeout=3)
 
     def test_changed_artifact_and_stale_source_fail(self):
         self.check()

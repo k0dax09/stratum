@@ -265,6 +265,28 @@ def runner_plan(repo,validated):
     return runner,e
 
 
+def signal_runner_group(child,sig):
+    try:os.killpg(child.pid,sig)
+    except ProcessLookupError:pass
+
+
+def wait_for_native_runner(child,timeout=1500,grace=10):
+    try:return child.wait(timeout=timeout)
+    except (subprocess.TimeoutExpired,KeyboardInterrupt):
+        # The fixed runners use timeout --foreground, keeping all guest
+        # processes inside this disposable group. The runner shell may exit
+        # on TERM before its children do: always finish the group on a
+        # cancelled run, not just when waiting for the leader times out.
+        try:
+            signal_runner_group(child,signal.SIGTERM)
+            try:child.wait(timeout=grace)
+            except (subprocess.TimeoutExpired,KeyboardInterrupt):pass
+        finally:
+            signal_runner_group(child,signal.SIGKILL)
+            child.wait()
+        return 124
+
+
 def execute(repo,manifest,validated):
     require(os.getuid()!=0 and os.geteuid()==os.getuid(),"native lab host must be unprivileged")
     for command in ("bash","qemu-system-x86_64","debugfs","timeout","openssl","python3","jq"):
@@ -288,13 +310,7 @@ def execute(repo,manifest,validated):
         require(validate(repo,manifest)==validated,"candidate changed before execution")
         runner,e=runner_plan(repo,validated)
         child=subprocess.Popen(["bash",runner],cwd=repo,env=e,start_new_session=True)
-        try:rc=child.wait(timeout=1500)
-        except (subprocess.TimeoutExpired,KeyboardInterrupt):
-            os.killpg(child.pid,signal.SIGTERM)
-            try:child.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid,signal.SIGKILL);child.wait()
-            rc=124
+        rc=wait_for_native_runner(child)
         require(validate(repo,manifest)==validated,"candidate or original seed changed after runner")
         require(rc==0,"native disposable QEMU runner failed")
     print(json.dumps({"commit":validated["commit"],"profile":validated["profile"],
