@@ -2,6 +2,7 @@
 """Stock HTTPS agent outage/recovery/revocation test, only on loopback."""
 
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
 import secrets
@@ -9,8 +10,10 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
+import urllib.error
 
 REPO = Path(__file__).resolve().parents[2]
 BINARY = REPO / "core/target/debug/stratum-core"
@@ -57,7 +60,82 @@ def prepare_tls(work):
                        capture_output=True, timeout=10)
 
 
-def scenario(work):
+def lost_report_ack(work, backend, opener, agent_env, task):
+    """Relay only this synthetic agent's HTTPS requests to the actual core."""
+    report_path = f"/v1/agent/tasks/{task}/report"
+    trace = []
+    report_bodies = []
+    forwarded = []
+
+    class Relay(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            assert self.path in ("/v1/agent/claim", report_path), self.path
+            length = int(self.headers.get("Content-Length", "0"))
+            assert 0 <= length <= 32768
+            body = self.rfile.read(length)
+            trace.append(self.path)
+            if self.path == report_path:
+                report_bodies.append(body)
+                if len(report_bodies) == 1:
+                    # Temporary overload before committing anything.
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            headers = {key: value for key, value in self.headers.items()
+                       if key.lower() in ("authorization", "content-type")
+                       or key.lower().startswith("x-stratum-")}
+            request = urllib.request.Request(backend + self.path, method="POST",
+                                             headers=headers, data=body)
+            try:
+                with opener.open(request, timeout=5) as reply:
+                    status, data = reply.status, reply.read()
+            except urllib.error.HTTPError as reply:
+                status, data = reply.code, reply.read()
+            if self.path == report_path:
+                forwarded.append(status)
+                if len(report_bodies) == 2:
+                    # The core has committed and replied 204, but the agent
+                    # receives no reply. The exact replay must not re-execute.
+                    self.close_connection = True
+                    return
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            if data:
+                self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+
+    relay = HTTPServer(("127.0.0.1", 0), Relay)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(work / "server.pem", work / "server.key")
+    relay.socket = tls.wrap_socket(relay.socket, server_side=True)
+    thread = threading.Thread(target=relay.serve_forever, daemon=True)
+    thread.start()
+    agent = None
+    try:
+        env = {**agent_env, "STRATUM_CORE_URL": f"https://127.0.0.1:{relay.server_port}"}
+        with (work / "relay-agent.log").open("wb") as log:
+            agent = subprocess.Popen([BINARY, "agent-run"], env=env, stdout=log, stderr=log)
+        wait_until(lambda: len(trace) >= 3)
+        assert trace[:3] == ["/v1/agent/claim", report_path, report_path], trace
+        wait_until(lambda: len(forwarded) >= 2, timeout=25)
+        assert trace[:4] == ["/v1/agent/claim", report_path, report_path, report_path], trace
+        assert len(report_bodies) == 3 and report_bodies[0] == report_bodies[1] == report_bodies[2]
+        assert forwarded == [204, 204], forwarded
+        wait_until(lambda: f"task {task} applied, attempt 1" in (work / "relay-agent.log").read_text())
+    finally:
+        stop(agent)
+        relay.shutdown()
+        relay.server_close()
+        thread.join(timeout=5)
+
+
+def scenario(work, report_retry_only=False):
     prepare_tls(work)
     admin, token = secrets.token_hex(32), secrets.token_hex(32)
     with socket.socket() as sock:
@@ -151,6 +229,16 @@ def scenario(work):
             "id": "pc", "group": "lab", "token": token,
         })[0] == 201
 
+        retry = enqueue("lost-report")
+        lost_report_ack(work, url, opener, agent_env, retry)
+        assert applied(retry)
+        events = api("/v1/events?group=lab")[1]
+        assert sum(event["event"] == "task.applied" and str(event["object"]) == str(retry)
+                   and event["attempt"] == 1 for event in events) == 1
+        print("PASS: exact report re-delivered after HTTP 503 and lost committed reply; one lease and audit receipt")
+        if report_retry_only:
+            return
+
         with (work / "agent.log").open("ab") as log:
             agent = subprocess.Popen([BINARY, "agent-run"], env=agent_env,
                                      stdout=log, stderr=log)
@@ -197,4 +285,5 @@ if __name__ == "__main__":
     if os.getuid() == 0 or not BINARY.is_file() or not __debug__:
         raise SystemExit("run unprivileged with assertions and a local debug build")
     with tempfile.TemporaryDirectory(prefix="agent-reconnect-", dir=REPO / "core/target") as path:
-        scenario(Path(path))
+        import sys
+        scenario(Path(path), report_retry_only="--report-retry-only" in sys.argv[1:])

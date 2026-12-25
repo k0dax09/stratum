@@ -11,6 +11,7 @@ pub(crate) mod enrollment;
 mod execution;
 mod local_db;
 pub(crate) mod recovery_health;
+mod report_delivery;
 mod service_helper;
 pub(crate) mod service_operations;
 
@@ -55,7 +56,13 @@ pub fn run_once(
     if !valid_token(token) {
         return Err("agent token must contain 64 hexadecimal characters".into());
     }
-    poll(&client, &base, token, local_db)
+    poll(
+        &client,
+        &base,
+        token,
+        local_db,
+        &mut report_delivery::ReportDelivery::default(),
+    )
 }
 
 pub fn run(
@@ -69,8 +76,9 @@ pub fn run(
         return Err("agent token must contain 64 hexadecimal characters".into());
     }
     let mut backoff = PollBackoff::default();
+    let mut delivery = report_delivery::ReportDelivery::default();
     loop {
-        let delay = match poll(&client, &base, token, local_db) {
+        let delay = match poll(&client, &base, token, local_db, &mut delivery) {
             Ok(()) => backoff.after_success(),
             Err(error) => {
                 if error
@@ -152,7 +160,16 @@ fn parse_assignment(input: impl Read) -> Result<Assignment, Box<dyn Error>> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), Box<dyn Error>> {
+fn poll(
+    client: &Client,
+    base: &Url,
+    token: &str,
+    local_db: &str,
+    delivery: &mut report_delivery::ReportDelivery,
+) -> Result<(), Box<dyn Error>> {
+    if delivery.has_pending() {
+        return delivery.flush(client, base, token);
+    }
     let response = client
         .post(base.join("v1/agent/claim")?)
         .header(
@@ -196,22 +213,8 @@ fn poll(client: &Client, base: &Url, token: &str, local_db: &str) -> Result<(), 
         status => return Err(format!("unexpected claim status: {status}").into()),
     };
     let report = execution::execute(client, base, token, local_db, &assignment)?;
-    let confirmation = client
-        .post(base.join(&format!("v1/agent/tasks/{}/report", assignment.id))?)
-        .bearer_auth(token)
-        .json(&report)
-        .send()?
-        .error_for_status()?;
-    if confirmation.status() != StatusCode::NO_CONTENT {
-        return Err(format!("unexpected report status: {}", confirmation.status()).into());
-    }
-    println!(
-        "task {} {}, attempt {}",
-        assignment.id,
-        report.outcome.as_str(),
-        assignment.attempt
-    );
-    Ok(())
+    delivery.record(assignment.id, report);
+    delivery.flush(client, base, token)
 }
 
 #[cfg(test)]
