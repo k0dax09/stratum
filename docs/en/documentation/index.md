@@ -6,10 +6,6 @@ The current version is a laboratory prototype under development. PostgreSQL and 
 
 <ArchitectureDiagram kind="core" />
 
-::: warning English documentation in progress
-The English edition is incomplete. The links below explicitly marked **(Russian)** open the full Russian documentation. All other pages in this section are in English; the Russian edition remains the source for the current detailed commands and limitations.
-:::
-
 ## Getting started
 
 - [Installation and agents](/en/guide/installation) – verified lab installation, PostgreSQL and SQLite migration.
@@ -29,7 +25,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Pilot trust boundaries](/en/architecture/pilot-trust).
 - [API versioning](/en/api/versioning).
 - [Core and agents](/en/architecture/core) – roles, tasks and audit.
-- [Module isolation](/en/architecture/modules) and [catalog (Russian)](/modules/catalog).
+- [Module isolation](/en/architecture/modules) and [catalog](/en/modules/catalog).
 - [HTTP API](/en/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.
 - [Service control experiment](/en/architecture/service-control) and [signed service lease](/en/architecture/service-lease) – lab scope only, not production rollout.
 

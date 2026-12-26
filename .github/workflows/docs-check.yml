@@ -51,6 +51,10 @@ jobs:
         env:
           DOCS_BASE: /stratum/
       - run: python3 tools/check-site-build.py docs/.vitepress/dist
+      - run: node --test docs/tests/locale.test.mjs
+      - run: node docs/tests/check-localization.mjs --require-full
+        env:
+          DOCS_BASE: /stratum/
       - name: Check repository map and privacy boundary
         run: |
           test -f docs/.vitepress/dist/architecture/repository.html

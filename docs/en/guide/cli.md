@@ -245,11 +245,11 @@ Search reads only stored index, no refresh/download. Combine filters `--query`, 
 
 Before import, `module-registry-import-preview` compares exact selection with local catalog snapshot and publisher policy. Shows ID/version/artifact conflict, revoked/unknown identity and import settings; no download or publisher signature verification. Even matching local artifact, full package not verified.
 
-Select exact sequence number, ID, version and file SHA-256 from fresh response. Adds package to common catalog, no install assignment. Separate local publisher policy still required; [configuration (Russian)](/modules/catalog#внешнии-подписанныи-реестр-экспериментальныи-v1).
+Select exact sequence number, ID, version and file SHA-256 from fresh response. Adds package to common catalog, no install assignment. Separate local publisher policy still required; [configuration](/en/modules/catalog#external-signed-registry-experimental-v1).
 
 File format is one signed JSON package; client needs stock `stratum-core` in PATH or `STRATUM_CORE_BIN`. Local shape/size/SHA-256 checks do not replace server signature verification.
 
-Command uses HTTPS and same admin credentials/CA as others. Checks size and SHA-256 locally then sends signed release to server. Server independently verifies signature, publisher and content. Replay returns `already_present`; without explicit import approval server refuses. No group or assignment, module does not run. Read-only `module-admissions` returns successful admission receipts stored with releases; older releases without receipts get no invented date. `module-admission-errors` reads bounded authorized online-import error history if explicitly initialized/enabled; log does not replace successful receipts. For local no-submission plan see [catalog-import (Russian)](/modules/catalog#подключение-собственного-релиза-к-общему-каталогу).
+Command uses HTTPS and same admin credentials/CA as others. Checks size and SHA-256 locally then sends signed release to server. Server independently verifies signature, publisher and content. Replay returns `already_present`; without explicit import approval server refuses. No group or assignment, module does not run. Read-only `module-admissions` returns successful admission receipts stored with releases; older releases without receipts get no invented date. `module-admission-errors` reads bounded authorized online-import error history if explicitly initialized/enabled; log does not replace successful receipts. For local no-submission plan see [catalog-import](/en/modules/catalog#attach-a-custom-release-to-the-shared-catalog).
 
 ## Search signed releases in shared catalog
 
@@ -261,7 +261,7 @@ stratumctl module-search --id package-assess --version 1.0.0
 
 Administrator only, same global API as `modules`. Combine (AND) filters `--query`, `--id`, `--version`, `--publisher`, `--schema`, `--platform`, `--capability`. Returns active signed releases with exact versions/SHA-256. Read-only, no auto selection or installation.
 
-Before explicit local trust modification run [`stratum-core agent-trust-plan` (Russian)](/modules/catalog#локальныи-план-изменения-доверия-агента) as unprivileged agent. Checks stored signed releases/removal markers, does not apply config.
+Before explicit local trust modification run [`stratum-core agent-trust-plan`](/en/modules/catalog#local-agent-trust-change-plan) as unprivileged agent. Checks stored signed releases/removal markers, does not apply config.
 
 ## Check latest observed module policy
 
@@ -281,7 +281,7 @@ stratumctl module-update-candidates classroom probe pc-01
 stratumctl module-update-overview classroom probe
 ```
 
-Last two commands require admin HTTPS: compare fresh historical receipts with newer exact local releases, no registry refresh/tasks. Overview shows complete roster up to 64 devices and exact counts; 409 on larger groups without partial data. [Module catalog (Russian)](/modules/catalog).
+Last two commands require admin HTTPS: compare fresh historical receipts with newer exact local releases, no registry refresh/tasks. Overview shows complete roster up to 64 devices and exact counts; 409 on larger groups without partial data. [Module catalog](/en/modules/catalog).
 
 Read-only HTTPS for admin or own-group operator/observer; no new task. Each device `observation` contains last accepted successful install, replace, removal or `module-status` receipt, server `received_at` and exact version/SHA256 if present. `latest_task` separately shows last assigned task for module. May be queued, issued or failed; previous receipt does not confirm current device state. `null` no observation; `invalid_report` malformed/contradictory receipt. For fresh actual observation administrator explicitly assigns `module-status`, no import/execution.
 
@@ -292,7 +292,7 @@ stratumctl module-package-inspect probe.stratummod
 stratumctl module-package-inspect probe.stratummod --publisher lab --public-key "$TRUSTED_PUBLISHER_PUBLIC_KEY"
 ```
 
-Offline JSON metadata/hashes only, no Base64, signature or key. No signature verification without explicit key; both options needed for expected-publisher verification. Server policy never checked; no import/execution. [Package format and checks (Russian)](/modules/catalog).
+Offline JSON metadata/hashes only, no Base64, signature or key. No signature verification without explicit key; both options needed for expected-publisher verification. Server policy never checked; no import/execution. [Package format and checks](/en/modules/catalog).
 
 ## Install preview (no state changes)
 
@@ -304,7 +304,7 @@ Exact pin, current full 1–64 roster and inventory checked server-side with sam
 
 ## Install signed module
 
-Administrator first prepares approved server catalog and separate local agent grant (see [modules (Russian)](/modules/catalog)). Group needs successfully collected compatible inventory.
+Administrator first prepares approved server catalog and separate local agent grant (see [modules](/en/modules/catalog)). Group needs successfully collected compatible inventory.
 
 ```sh
 stratumctl modules

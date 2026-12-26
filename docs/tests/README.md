@@ -3,7 +3,7 @@
 The existing Russian routes are canonical and remain at the site root. The
 English edition lives under `docs/en/` with matching paths. The navbar
 links to the same page when it is translated, or to the English documentation
-index otherwise. The index explicitly identifies links that remain Russian.
+index otherwise. Every current documentation route has an English counterpart. For future additions, use an explicit Russian link until the translation is ready and keep the full-parity gate failing until both exist.
 The homepage may select English based on the browser's first supported language (RU or EN); other language lists default to EN and missing language information keeps RU; the
 navbar's explicit language choice is stored locally. Deep links and URLs
 with an explicit query or fragment are not redirected. No network request
@@ -39,7 +39,7 @@ The normal localization check verifies the registry against the real sources,
 all original routes, English HTML language, navbar selectors and built
 internal links. `--require-full` additionally fails until all source routes
 have English counterparts. It is a structural gate, not a substitute for
-translation review. While it fails, treat the English edition as incomplete;
+translation review. If it fails following an update, treat the English edition as incomplete;
 do not publish it as a complete bilingual site.
 
 Test keyboard navigation, the language selector, and browser-language entry

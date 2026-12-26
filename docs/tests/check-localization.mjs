@@ -30,6 +30,7 @@ function disk(path) {
   return join(dist, path.endsWith('/') ? path + 'index.html' : path)
 }
 for (const path of original) assert(existsSync(disk(path)), 'Missing original route: ' + path)
+const builtEnglish = files(join(dist, 'en')).filter(p => p.endsWith('.html'))
 for (const path of translated) {
   const content = readFileSync(disk('/en' + path), 'utf8')
   assert(content.includes('lang="en-US"'), 'Missing English HTML language: ' + path)
@@ -47,4 +48,30 @@ for (const path of files(dist).filter(p => p.endsWith('.html'))) {
       relative(dist, path) + ': broken built link: ' + link)
   }
 }
-console.log('PASS: Original and translated routes, page languages, selectors and built relative links')
+for (const path of builtEnglish) {
+  const content = readFileSync(path, 'utf8')
+  for (const match of content.matchAll(/href="([^"]+)"/g)) {
+    const link = match[1]
+    const [route, fragment] = link.split('#')
+    if (!fragment || (route && !route.startsWith(base))) continue
+    const target = route ? disk('/' + route.slice(base.length)) : path
+    if (!target.endsWith('.html') || !existsSync(target)) continue
+    const id = decodeURIComponent(fragment)
+    assert(readFileSync(target, 'utf8').includes(`id="${id}"`),
+      relative(dist, path) + ': invalid heading link: ' + link)
+  }
+}
+if (!missing.length) {
+  const checklist = value => [...value.matchAll(/^\s*- \[([ x])\]/gm)].map(match => match[1])
+  assert(JSON.stringify(checklist(readFileSync(join(docs,'roadmap.md'),'utf8'))) ===
+         JSON.stringify(checklist(readFileSync(join(docs,'en/roadmap.md'),'utf8'))),
+    'Roadmap checklist state changed in translation')
+  for (const path of ['guide/core.md', 'guide/cli.md', 'modules/catalog.md']) {
+    const fenced = value => [...value.matchAll(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm)].map(match => match[0])
+    assert(JSON.stringify(fenced(readFileSync(join(docs,path),'utf8'))) ===
+           JSON.stringify(fenced(readFileSync(join(docs,'en',path),'utf8'))),
+      'Command/example blocks changed in translation: ' + path)
+  }
+  assert(!readFileSync(join(docs,'en/documentation/index.md'),'utf8').includes('English edition is incomplete'), 'Staging warning not removed after parity')
+}
+console.log('PASS: Original and translated routes, page languages, selectors, built links, English heading targets and content parity sentinels')

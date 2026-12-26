@@ -1,6 +1,6 @@
 # Stratum
 
-[Русский](README.ru.md) · [Documentation (Russian)](https://k0dax09.github.io/stratum/) · [Roadmap](docs/roadmap.md)
+[Русский](README.ru.md) · [Documentation](https://k0dax09.github.io/stratum/en/) · [Roadmap](docs/en/roadmap.md)
 
 [![Core CI](https://github.com/k0dax09/stratum/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/k0dax09/stratum/actions/workflows/core.yml)
 
@@ -21,7 +21,7 @@ The project is in active development. **ALT Linux p11 is the first tested platfo
 
 ### Local release-candidate boundary
 
-The current candidate adds a read-only group fence index, privacy-safe local support export, and pinned non-activating SQLite v0/v1 restore staging. The signed-module/offline-queue cloud fixture passed import, installation, reconnection and audit; restricted cloud sandbox execution was correctly refused, and live PostgreSQL was unavailable (AF_UNIX denied). Historical ALT p11 QEMU evidence does not establish native acceptance of this exact candidate. Experimental service-operation profile 2 requires signed leases, separately pinned root policy and no-NIC loopback lab testing; it is not deployed. [Exact local candidate workflow and native acceptance gates](docs/guide/alpha-candidate.md).
+The current candidate adds a read-only group fence index, privacy-safe local support export, and pinned non-activating SQLite v0/v1 restore staging. The signed-module/offline-queue cloud fixture passed import, installation, reconnection and audit; restricted cloud sandbox execution was correctly refused, and live PostgreSQL was unavailable (AF_UNIX denied). Historical ALT p11 QEMU evidence does not establish native acceptance of this exact candidate. Experimental service-operation profile 2 requires signed leases, separately pinned root policy and no-NIC loopback lab testing; it is not deployed. [Exact local candidate workflow and native acceptance gates](docs/en/guide/alpha-candidate.md).
 
 ### Resource measurements
 
@@ -35,7 +35,7 @@ A release agent was measured in two isolated QEMU guests with two vCPUs each. Th
 
 Peak lifetime RSS: **7.50 MiB**. These are agent-process measurements in a VM, not whole-system or physical-fleet results. [Method and evidence](tools/measure-agent/README.md).
 
-A separate same-host Debian diagnostic with 32 agents compared three paired 60-second idle windows: coalesced SQLite heartbeats reduced median server `/proc/PID/io:write_bytes` by **76.66%** (5,193,728 → 1,212,416 bytes), with 384 inventory tasks confirmed once each. This is not direct SSD wear, physical-fleet, ALT or PostgreSQL evidence. A separate 128-agent same-host diagnostic used a median 15.2 MiB server RSS and 6.42% of one CPU core; 1,344 inventory tasks passed across nine 32/64/128-agent runs. [Current status](docs/guide/status.md).
+A separate same-host Debian diagnostic with 32 agents compared three paired 60-second idle windows: coalesced SQLite heartbeats reduced median server `/proc/PID/io:write_bytes` by **76.66%** (5,193,728 → 1,212,416 bytes), with 384 inventory tasks confirmed once each. This is not direct SSD wear, physical-fleet, ALT or PostgreSQL evidence. A separate 128-agent same-host diagnostic used a median 15.2 MiB server RSS and 6.42% of one CPU core; 1,344 inventory tasks passed across nine 32/64/128-agent runs. [Current status](docs/en/guide/status.md).
 
 An optional `release-compact` profile reduced the executable by 48.8% on the measured same-source build. Separate paired Debian measurements found 13.8–17.5% lower median single-agent RSS and 22.7% lower server RSS with 32 agents; the normal deployment profile remains unchanged. [Method and exact binary fingerprints](tools/measure-agent/README.md).
 
@@ -72,12 +72,12 @@ tools/verify-local.sh --live --release --docs-build --sdk-starters
 
 ## Documentation
 
-- [Current status and limitations](docs/guide/status.md)
-- [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
-- [CLI and group reports](docs/guide/cli.md)
-- [Repository structure](docs/architecture/repository.md) · [Development and verification guide (Russian)](docs/guide/development.md)
-- [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](sdk/README.md)
-- [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
+- [Current status and limitations](docs/en/guide/status.md)
+- [Installation and migration](docs/en/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
+- [CLI and group reports](docs/en/guide/cli.md)
+- [Repository structure](docs/en/architecture/repository.md) · [Development and verification guide](docs/en/guide/development.md)
+- [Core architecture](docs/en/architecture/core.md) · [Module contracts](docs/en/architecture/modules.md) · [SDK](sdk/README.md)
+- [Draft HTTP API](docs/en/api/index.md) · [Roadmap](docs/en/roadmap.md) · [Historical test records](docs/en/prototype.md)
 
 The API and the SDKs are not declared stable yet. Public module publishing, coordinated agent policy deployment, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
 

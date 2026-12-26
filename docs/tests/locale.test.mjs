@@ -26,7 +26,8 @@ test('locale links map available counterparts and explicitly use Russian root', 
   assert.equal(localeHref('/project.html', 'en'), '/en/project.html')
   assert.equal(localeHref('/en/project.html', 'ru'), '/project.html')
   assert.equal(localeHref('/en/', 'ru'), '/?lang=ru')
-  assert.equal(localeHref('/guide/cli.html', 'en'), '/en/documentation/')
+  assert.equal(localeHref('/guide/cli.html', 'en'), '/en/guide/cli.html')
+  assert.equal(localeHref('/future-page.html', 'en'), '/en/documentation/')
 })
 test('storage denied cannot block language change', () => {
   assert.doesNotThrow(() => rememberLanguage({setItem(){throw Error('denied')}}, 'ru'))
