@@ -26,6 +26,7 @@ export default defineConfig({
             { text: 'First run', link: '/en/guide/first-run' },
             { text: 'Installation and agents', link: '/en/guide/installation' },
             { text: 'Alpha demo acceptance', link: '/en/guide/alpha-demo' },
+            { text: 'Native candidate acceptance', link: '/en/guide/alpha-candidate' },
             { text: 'SQLite recovery rehearsal', link: '/en/guide/sqlite-restore-stage' },
             { text: 'Support summary', link: '/en/guide/support-export' },
             { text: 'School demonstration', link: '/en/guide/defense-demo' },

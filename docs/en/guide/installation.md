@@ -2,7 +2,7 @@
 
 For a first look, follow the [safe first-run rehearsal](/en/guide/first-run).
 
-The current candidate first goes through [local preparation and exact native acceptance (Russian)](/guide/alpha-candidate). Until then, use staging or disposable dedicated ALT VMs, not a working system. Do not activate the experimental service helper or transfer keys/epoch from another or restored database.
+The current candidate first goes through [local preparation and exact native acceptance](/en/guide/alpha-candidate). Until then, use staging or disposable dedicated ALT VMs, not a working system. Do not activate the experimental service helper or transfer keys/epoch from another or restored database.
 
 ## Build from source
 

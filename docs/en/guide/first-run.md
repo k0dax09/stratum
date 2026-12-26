@@ -6,7 +6,7 @@ You do not need a working school computer, Docker or Compose for an introduction
 
 ## 1. Verify without installing
 
-Build the candidate and verify its checksum using the [acceptance instructions (Russian)](/guide/alpha-candidate). Use only trusted sources/an archive with an independently known SHA-256. Extract into a new private directory. From the extracted archive:
+Build the candidate and verify its checksum using the [acceptance instructions](/en/guide/alpha-candidate). Use only trusted sources/an archive with an independently known SHA-256. Extract into a new private directory. From the extracted archive:
 
 ```sh
 stage=$(mktemp -d)
