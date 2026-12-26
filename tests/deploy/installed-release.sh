@@ -34,7 +34,7 @@ for path in "$installed" "$installed_cli" "$extracted/stratum-core" "$extracted/
 done
 cmp "$installed" "$extracted/stratum-core"
 cmp "$installed_cli" "$extracted/stratumctl"
-for module in capacity-report service-health package-checklist maintenance-readiness; do
+for module in capacity-report service-health package-checklist maintenance-readiness alt-platform-report; do
   artifact="$modules/stratum-$module"
   if [[ ! -f $artifact || ! -x $artifact || -L $artifact ]]; then
     printf 'Missing static module fixture: %s\n' "$artifact" >&2
@@ -68,4 +68,5 @@ python3 tests/integration/capacity-module.py --core-bin "$installed" --artifact 
 python3 tests/integration/service-health-module.py --core-bin "$installed" --artifact "$modules/stratum-service-health"
 python3 tests/integration/package-checklist-module.py --core-bin "$installed" --artifact "$modules/stratum-package-checklist"
 python3 tests/integration/maintenance-readiness-module.py --core-bin "$installed" --artifact "$modules/stratum-maintenance-readiness"
-printf 'PASS: exact installed candidate bytes, HTTPS contracts and four signed static report modules.\n'
+python3 tests/integration/alt-platform-module.py --core-bin "$installed" --artifact "$modules/stratum-alt-platform-report"
+printf 'PASS: exact installed candidate bytes, HTTPS contracts and five signed static report modules.\n'

@@ -35,6 +35,7 @@ def main():
             "stratum-service-health",
             "stratum-package-checklist",
             "stratum-maintenance-readiness",
+            "stratum-alt-platform-report",
         }, packages
         assert Path(result["target_directory"]) == ROOT / "core" / "target", path
     print("PASS: canonical Cargo workspace, compatibility paths and preserved build output")

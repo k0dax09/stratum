@@ -13,7 +13,7 @@ checks with existing toolchains. Logs and an explicit PASS/FAIL summary are
 kept under core/target/verify.*. No dependency installation or publication.
   --live        Disposable localhost HTTPS server/agent scenario (no host changes)
   --release     Optimized local archive and protected DESTDIR staging checks
-                With --live, also test the exact installed release and four static modules
+                With --live, also test the exact installed release and five static modules
   --docs-build  Build documentation with the already installed VitePress
   --sdk-starters Build and sign all generated SDK starters using offline tools
 HELP
@@ -177,7 +177,7 @@ if $release; then
     run_stage release-module-build env RUSTFLAGS='-C target-feature=+crt-static' \
       cargo build --locked --offline --release --target x86_64-unknown-linux-gnu \
         -p stratum-capacity-report -p stratum-service-health \
-        -p stratum-package-checklist -p stratum-maintenance-readiness
+        -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
     run_stage release-live bash tests/deploy/installed-release.sh \
       "$logs/release/stratum-linux-$(uname -m)" "$logs/staged-root" \
       "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"

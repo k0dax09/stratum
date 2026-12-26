@@ -1,0 +1,9 @@
+# Explicit local publisher; no published trust or automatic installation.
+id = "alt-platform-report"
+version = "0.1.0"
+publisher = "stratum-local"
+author = "Stratum contributors"
+license = "AGPL-3.0-only"
+schema = "read_report"
+platform = "linux-x86_64-static"
+permissions = ["inventory.read", "os_release.read"]

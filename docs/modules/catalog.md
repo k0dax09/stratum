@@ -228,6 +228,45 @@ stratumctl module-report classroom readiness-01 maintenance-readiness 0.1.0 "$AR
 `python3 tests/integration/maintenance-readiness-module.py --artifact "$artifact"`.
 Выполнение в реальном sandbox на ALT p11 и публичный релиз ещё не проверены.
 
+
+## Проверка целевой платформы: alt-platform-report {#alt-platform-report}
+
+Модуль `modules/alt-platform-report/` версии 0.1.0 сравнивает **только
+переданные агентом** инвентаризацию и `os_release` с базовым профилем
+ALT 11 x86_64. Нужны оба наблюдения; пакеты и службы не запрашиваются.
+
+- `ok`: `ID=altlinux`, архитектура `x86_64`, канонический числовой
+  `VERSION_ID` 11, 11.x или 11.x.y.
+- `warning`: ОС и архитектура совпадают, но версия не подтверждена.
+- `critical`: ОС или архитектура отличаются от целевого профиля.
+
+Метрики `os_match`, `arch_match`, `version_match`, `baseline_match` имеют
+значения 0/1. Метки показывают наблюдаемые ОС, архитектуру и короткую
+версию (до 16 байт, если помещается в ограниченный бюджет отчёта). Совпадение **не подтверждает ветку p11, репозиторий,
+поддержку, действия с пакетами или нативную приёмку**.
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --offline \
+  -p stratum-alt-platform-report --release --target x86_64-unknown-linux-gnu
+artifact="$PWD/core/target/x86_64-unknown-linux-gnu/release/stratum-alt-platform-report"
+python3 sdk/stratum_module.py check --directory modules/alt-platform-report --artifact "$artifact"
+python3 sdk/stratum_module.py pack --directory modules/alt-platform-report \
+  --artifact "$artifact" --key "$PUBLISHER_KEY" --output /absolute/staging/alt-platform-report-0.1.0.stratummod
+```
+
+После явного доверия издателю, установки и назначения локальных прав
+`module.run`, `inventory.read`, `os_release.read` и политики ID:
+
+```sh
+stratumctl module-report classroom platform-01 alt-platform-report 0.1.0 "$ARTIFACT_SHA256" --inventory --os-release
+```
+
+Сценарий подписания и офлайн-проверки:
+`python3 tests/integration/alt-platform-module.py --artifact "$artifact"`.
+Модуль ничего не меняет на устройстве, публичный релиз и нативная
+приёмка ещё не выполнены.
+
+
 ## Концепции модулей {#module-concepts}
 
 В текущем ядре испытан внешний модуль [сбора версии Linux](/architecture/modules#os-release-contract). Ниже перечислены проектные применения общей очереди, групп и журнала.

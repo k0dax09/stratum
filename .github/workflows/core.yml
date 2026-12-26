@@ -50,11 +50,12 @@ jobs:
           cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
           python tests/integration/module-package-inspect.py
-          RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness
+          RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
           python tests/integration/capacity-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report
           python tests/integration/service-health-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-service-health
           python tests/integration/package-checklist-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist
           python tests/integration/maintenance-readiness-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness
+          python tests/integration/alt-platform-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-alt-platform-report
           (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           python -m pip install -r sdk/python/build-requirements.txt
