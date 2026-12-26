@@ -51,7 +51,7 @@ A separate same-host Debian diagnostic with 32 agents compared three paired 60-s
 
 An optional `release-compact` profile reduced the executable by 48.8% on the measured same-source build. Separate paired Debian measurements found 13.8–17.5% lower median single-agent RSS and 22.7% lower server RSS with 32 agents; the normal deployment profile remains unchanged. [Method and exact binary fingerprints](tools/measure-agent/README.md).
 
-**Optional standalone agent candidate (26 December 2026, source `539ce57`):** same-source compact build, 16-agent Debian/HTTPS/SQLite test. Agent RSS 5.69 → **4.57 MiB** (−19.7%), ELF 8,316,840 → 5,456,904 bytes. 192 inventory tasks completed exactly once; first batch 3.060 → 3.057 s. Not part of published alpha.2; native ALT/PostgreSQL acceptance remains pending. [Measurement evidence](tools/measure-agent/README.md#отдельный-компактный-агент-кандидат-26-декабря-2026).
+**Optional standalone agent candidate (26 December 2026, source `539ce57`):** same-source compact build, 16-agent Debian/HTTPS/SQLite test. Agent RSS 5.69 → **4.57 MiB** (−19.7%), ELF 8,316,840 → 5,456,904 bytes. 192 inventory tasks completed exactly once; first batch 3.060 → 3.057 s. Not part of published alpha.2. The alpha.3 source also passed native ALT p11/PostgreSQL lifecycle acceptance on three disposable QEMU guests; the native build is distinct from the Debian measurement binaries. [Measurement evidence](tools/measure-agent/README.md#отдельный-компактный-агент-кандидат-26-декабря-2026).
 
 ## Build and test
 
