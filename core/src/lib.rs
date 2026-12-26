@@ -44,3 +44,5 @@ pub fn run_core() -> Result<(), Box<dyn std::error::Error>> {
 pub fn run_agent() -> Result<(), Box<dyn std::error::Error>> {
     commands::run_agent()
 }
+
+// Selective CI benchmark: core-only probe.
