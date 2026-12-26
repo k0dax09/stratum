@@ -13,4 +13,4 @@ The plan describes deployment using a school Linux fleet as an example. Administ
 
 Antivirus scanning takes place on the client; the server audit receives the result. For signature and on-access scanning, ClamAV will first be evaluated on the target build. The analyzer from the local `legacy/antivirus/` archive can serve as a separate anomaly-event source. Blocking based on such a score needs separate quality validation. “Not scanned”, “scan interrupted”, “finding” and “scanned without findings” must remain distinct.
 
-Remote assistance, peripherals and network storage are separate proposed extensions. Current implementations and measurements are recorded in the [prototype test record (Russian)](/prototype).
+Remote assistance, peripherals and network storage are separate proposed extensions. Current implementations and measurements are recorded in the [prototype test record](/en/prototype).

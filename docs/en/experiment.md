@@ -1,6 +1,6 @@
 # Comparative experiment
 
-The experiment tests whether a pending task executes after connectivity returns without a repeated administrator command. The comparison uses a one-off SSH run without an external queue or automatic retries. Comparative runs are planned. [Technical test results (Russian)](/prototype).
+The experiment tests whether a pending task executes after connectivity returns without a repeated administrator command. The comparison uses a one-off SSH run without an external queue or automatic retries. Comparative runs are planned. [Technical test results](/en/prototype).
 
 ## Test setup and control action
 
@@ -27,5 +27,5 @@ The comparison concerns the chosen control action and one-off SSH without retrie
 ## Reproduction materials
 
 - [Core startup commands and assignment example (Russian)](/guide/core#локальная-проверка).
-- [Test record (Russian)](/prototype) with environments and observations.
+- [Test record](/en/prototype) with environments and observations.
 - [First external module contract](/en/architecture/modules#os-release-contract).

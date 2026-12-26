@@ -47,6 +47,7 @@ export default defineConfig({
             { text: 'Project', link: '/en/project' },
             { text: 'Vision', link: '/en/vision' },
             { text: 'Rollout plan', link: '/en/rollout' },
+            { text: 'Test record', link: '/en/prototype' },
             { text: 'Comparative experiment', link: '/en/experiment' },
             { text: 'Technical references', link: '/en/references' },
           ] },

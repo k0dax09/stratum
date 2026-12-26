@@ -53,4 +53,4 @@ First exact server rollout registry (opt-in schema v2): immutable three-stage pl
 - DNS and firewall policies, services, configuration delivery and expanded infrastructure management.
 - MCP for external clients and a ready-to-use server image are later stages, not requirements for the current version.
 
-[Roadmap (Russian)](/roadmap) contains verified stages and remaining work. [Installation](/en/guide/installation) · [CLI (Russian)](/guide/cli) · [Module contracts](/en/architecture/modules) · [Historical tests (Russian)](/prototype).
+[Roadmap (Russian)](/roadmap) contains verified stages and remaining work. [Installation](/en/guide/installation) · [CLI (Russian)](/guide/cli) · [Module contracts](/en/architecture/modules) · [Historical tests](/en/prototype).

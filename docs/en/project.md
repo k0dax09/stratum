@@ -38,6 +38,6 @@ A **task** is a single assignment with a concrete operation and result. A **poli
 
 ## Engineering result
 
-The Rust core stores the registry, permissions, tasks and events in PostgreSQL or SQLite. Agents use local SQLite. An agent connects over HTTPS, enrolls using an invitation and uses an individual key. The first external module, `os_release`, collects the Linux version. It runs under Bubblewrap with an explicitly granted permission. Lab verification covered group delivery, agent service startup on two ALT Linux VMs, and key reissue that retains the device ID. [Test record (Russian)](/prototype).
+The Rust core stores the registry, permissions, tasks and events in PostgreSQL or SQLite. Agents use local SQLite. An agent connects over HTTPS, enrolls using an invitation and uses an individual key. The first external module, `os_release`, collects the Linux version. It runs under Bubblewrap with an explicitly granted permission. Lab verification covered group delivery, agent service startup on two ALT Linux VMs, and key reissue that retains the device ID. [Test record](/en/prototype).
 
 The work demonstrates how to connect an individual operation to the shared queue and restrict process access. New operations need their own interfaces, permissions and tests. Example applications include inventory, pilot updates and connecting network storage folders. [Module concepts (Russian)](/modules/catalog#module-concepts).

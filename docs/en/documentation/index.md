@@ -41,5 +41,5 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 
 ## History and tests
 
-- [Comparative experiment](/en/experiment) and [test record (Russian)](/prototype).
+- [Comparative experiment](/en/experiment) and [test record](/en/prototype).
 - [Technical references](/en/references).
