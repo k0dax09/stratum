@@ -35,6 +35,6 @@ Version **v0.1.0-alpha** is a preview release for testing. ALT p11 is the first 
 
 ## Project and test evidence
 
-- [Project description](/en/project), [vision](/en/vision), [roadmap](/en/roadmap).
+- [Project description](/en/project), [vision](/en/vision), [roadmap](/en/roadmap), [verification history](/en/roadmap-history).
 - [Alpha demo acceptance](/en/guide/alpha-demo), [native candidate acceptance](/en/guide/alpha-candidate), [school demonstration](/en/guide/defense-demo).
 - [Test record](/en/prototype), [comparative experiment methodology](/en/experiment).

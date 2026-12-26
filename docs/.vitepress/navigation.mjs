@@ -35,6 +35,7 @@ const groups = [
     ['/project', 'Описание проекта', 'Project description'],
     ['/vision', 'Видение', 'Vision'],
     ['/roadmap', 'Дорожная карта', 'Roadmap'],
+    ['/roadmap-history', 'История испытаний', 'Verification history'],
     ['/guide/alpha-demo', 'Приёмка alpha-показа', 'Alpha demo acceptance'],
     ['/guide/alpha-candidate', 'Нативная приёмка кандидата', 'Native candidate acceptance'],
     ['/guide/defense-demo', 'Демонстрация для защиты', 'School demonstration'],

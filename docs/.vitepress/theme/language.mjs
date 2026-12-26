@@ -29,6 +29,7 @@ export const englishPages = [
   '/project.html',
   '/prototype.html',
   '/references.html',
+  '/roadmap-history.html',
   '/roadmap.html',
   '/rollout.html',
   '/vision.html',

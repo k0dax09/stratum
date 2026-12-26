@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { englishPages } from '../.vitepress/theme/language.mjs'
 
-const docs = new URL('../', import.meta.url).pathname
+const docs = fileURLToPath(new URL('../', import.meta.url))
 const dist = join(docs, '.vitepress/dist')
 const base = process.env.DOCS_BASE || '/stratum/'
 function files(directory, excluded = new Set()) {
