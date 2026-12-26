@@ -41,4 +41,4 @@ See the [build guide (Russian)](/guide/core) for detailed verified commands and 
 - `tests/alt-p11/` is organized into modules, storage, packaging, rollout/recovery and shared test utilities.
 - `tools/measure-agent/` provides reproducible agent CPU, RSS and traffic measurements.
 
-See the [detailed test index](https://github.com/k0dax09/stratum/blob/main/tests/README.md). CI verifies compatibility paths, both core configurations and SDK contracts; accepted stages appear on the [roadmap (Russian)](/roadmap). Target acceptance runs use official ALT p11 in actual QEMU guests; a container run does not replace a VM.
+See the [detailed test index](https://github.com/k0dax09/stratum/blob/main/tests/README.md). CI verifies compatibility paths, both core configurations and SDK contracts; accepted stages appear on the [roadmap](/en/roadmap). Target acceptance runs use official ALT p11 in actual QEMU guests; a container run does not replace a VM.

@@ -89,4 +89,4 @@ Agent data stays in `/var/lib/stratum-agent`. Invitations, revocation and key re
 
 The script replaces the binary and service for the selected role, retaining configuration and databases. For each role (server and agent), missing configuration combined with an existing service or a non-empty/inaccessible state directory blocks installation before writing files. This is not a new instance: first recover the previous configuration or explicitly prepare migration. Restart installed Stratum services after an update. To verify layout without system changes, set `DESTDIR` to the canonical absolute path of an existing private temporary directory (`realpath -e`). The script checks directories and final files before writing, refusing symlinks and incorrect file types. In this mode it skips system-user creation and systemd daemon reload. Do not use a shared directory with concurrent writers or mount points: preflight checks are not a filesystem sandbox.
 
-Packaging status is documented in the [roadmap (Russian)](/roadmap).
+Packaging status is documented in the [roadmap](/en/roadmap).

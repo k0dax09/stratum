@@ -37,7 +37,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 
 - [Project description](/en/project) – problem, goal and hypothesis.
 - [Rollout plan](/en/rollout).
-- [Vision](/en/vision) and [roadmap (Russian)](/roadmap).
+- [Vision](/en/vision) and [roadmap](/en/roadmap).
 
 ## History and tests
 

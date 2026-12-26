@@ -16,7 +16,7 @@ export default defineConfig({
         logoLink: `${process.env.DOCS_BASE || '/'}en/`,
         nav: [
           { text: 'Documentation', link: '/en/documentation/' },
-          { text: 'Roadmap (RU)', link: '/roadmap' },
+          { text: 'Roadmap', link: '/en/roadmap' },
           { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
         ],
         sidebar: [
@@ -46,6 +46,7 @@ export default defineConfig({
           { text: 'Project and plans', items: [
             { text: 'Project', link: '/en/project' },
             { text: 'Vision', link: '/en/vision' },
+            { text: 'Roadmap', link: '/en/roadmap' },
             { text: 'Rollout plan', link: '/en/rollout' },
             { text: 'Test record', link: '/en/prototype' },
             { text: 'Comparative experiment', link: '/en/experiment' },

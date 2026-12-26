@@ -1,6 +1,6 @@
 # Test record
 
-Sections before “New core and local verification” describe the early prototype in `legacy/original/`. Subsequent sections concern current code under `core/`. Comparative timing is planned using a [separate methodology](/en/experiment). These are historical records, not a current status summary: later ALT p11, PostgreSQL, RPM and resource checks are listed in the [roadmap (Russian)](/roadmap) and [current status](/en/guide/status).
+Sections before “New core and local verification” describe the early prototype in `legacy/original/`. Subsequent sections concern current code under `core/`. Comparative timing is planned using a [separate methodology](/en/experiment). These are historical records, not a current status summary: later ALT p11, PostgreSQL, RPM and resource checks are listed in the [roadmap](/en/roadmap) and [current status](/en/guide/status).
 
 ## Test environment
 

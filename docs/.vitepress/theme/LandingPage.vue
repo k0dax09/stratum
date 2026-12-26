@@ -12,7 +12,7 @@ const prefix = computed(() => en.value ? '/en' : '')
   <div class="stratum-landing">
 
 <header class="site-header frame"><a class="brand" :href="withBase(en ? '/en/' : '/?lang=ru')" aria-label="Stratum"><img :src="withBase('/stratum.svg')" alt="">Stratum</a>
-<nav :aria-label="en ? 'Main navigation' : 'Основная навигация'"><a :href="withBase(prefix + '/documentation/')">{{ en ? "Documentation" : "Документация" }}</a><a :href="withBase('/roadmap.html')">{{ en ? "Roadmap (RU)" : "Дорожная карта" }}</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
+<nav :aria-label="en ? 'Main navigation' : 'Основная навигация'"><a :href="withBase(prefix + '/documentation/')">{{ en ? "Documentation" : "Документация" }}</a><a :href="withBase(prefix + '/roadmap.html')">{{ en ? "Roadmap" : "Дорожная карта" }}</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
 <ThemeSelector id-prefix="landing" />
 <LanguageSelector />
 </nav></header>
