@@ -73,6 +73,10 @@ jobs:
 
   api:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [contracts, agent, service]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -83,11 +87,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
-      - name: Build default core for registry search
-        run: cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
-      - name: Verify API drafts and disposable local HTTPS contracts
+      - name: Install API schema validation dependencies
         run: |
           python -m pip install -r tools/doc-requirements.txt
+      - name: Build default core for registry search
+        if: matrix.suite == 'contracts'
+        run: |
+          cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
+      - name: Verify API drafts and registry search
+        if: matrix.suite == 'contracts'
+        run: |
           python tests/integration/module-registry-search.py
           python tools/generate-module-api.py --check
           python tools/check-module-api.py --require-jsonschema
@@ -100,41 +109,55 @@ jobs:
           python -m unittest discover -s tools -p test_api_diff.py -v
           python -m unittest discover -s tools -p test_dependency_inventory.py -v
           python tools/api_diff.py docs/public/api docs/public/api --strict
+      - name: Build PostgreSQL-enabled core
+        run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core --features postgres-storage
-          python tests/integration/tls-identity.py
-          python tests/integration/assignment-size.py
-          python tests/integration/agent-db-boundary.py
-          python tests/integration/agent-credential-concurrency.py
-          python tests/integration/sqlite-snapshot-check.py
+      - name: Verify contracts HTTPS contracts
+        if: matrix.suite == 'contracts'
+        run: |
           python tests/integration/module-observations.py
           python tests/integration/module-update-candidates.py
           python tests/integration/module-transition-plan.py
-          python tests/integration/agent-reconnect.py
           python tests/integration/sqlite-restore-stage.py
           python tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal
           python tests/integration/admin-api.py
           python tests/integration/dispatch-inventory-query.py
           python tests/integration/rollout-api.py
-          python tests/integration/service-operations-api.py
-          python tests/integration/reconciliation-fences.py
           python tests/integration/support-export.py
-          python -m unittest discover -s tests/alt-p11/support -p 'test_candidate*.py' -v
-          python tests/integration/service-lease-api.py
+      - name: Verify agent HTTPS contracts
+        if: matrix.suite == 'agent'
+        run: |
+          python tests/integration/tls-identity.py
+          python tests/integration/assignment-size.py
+          python tests/integration/agent-db-boundary.py
+          python tests/integration/agent-credential-concurrency.py
+          python tests/integration/sqlite-snapshot-check.py
+          python tests/integration/agent-reconnect.py
           python tests/integration/artifact-retry.py
           python tests/integration/artifact-capacity.py
+      - name: Verify service HTTPS contracts
+        if: matrix.suite == 'service'
+        run: |
+          python tests/integration/service-operations-api.py
+          python tests/integration/reconciliation-fences.py
+          python -m unittest discover -s tests/alt-p11/support -p 'test_candidate*.py' -v
+          python tests/integration/service-lease-api.py
       - name: Verify offline module trust review against Rust planner output
+        if: matrix.suite == 'contracts'
         shell: bash
         run: |
           set -euo pipefail
           STRATUM_TEST_TRUST_REVIEW=1 cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core agent_preflight_checks_installed_and_removed_exact_releases_under_candidate_policy -- --nocapture | tee "$RUNNER_TEMP/trust-review-rust.log"
           STRATUM_TEST_TRUST_REVIEW_LOG="$RUNNER_TEMP/trust-review-rust.log" python tools/test_trust_review.py
       - name: Verify rollout client and resource measurement tools
+        if: matrix.suite == 'contracts'
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s core -p test_rollout.py -v
           (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_measure_agent test_release_summary test_fleet_diagnostic test_fleet_comparison)
           PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet-local.py --help >/dev/null
           PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet_compare.py --help >/dev/null
       - name: Verify test layout and CLI request contracts
+        if: matrix.suite == 'contracts'
         run: |
           python tools/test_first_run_check.py
           bash -n tools/verify-local.sh
