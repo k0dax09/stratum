@@ -5,14 +5,16 @@ export const englishPages = [
   '/architecture/client-transport.html', '/architecture/report-policy.html',
   '/architecture/repository.html', '/guide/installation.html', '/guide/first-run.html', '/guide/support-export.html',
   '/guide/defense-demo.html', '/guide/alpha-demo.html', '/guide/sqlite-restore-stage.html', '/architecture/pilot-trust.html',
-  '/guide/development.html', '/api/versioning.html', '/guide/status.html', '/vision.html',
+  '/guide/development.html', '/api/versioning.html', '/guide/status.html', '/vision.html', '/architecture/core.html',
 ]
 export const languageKey = 'stratum-docs-language'
 
 export function initialDestination(path, search, hash, base, preference, languages) {
   if (path !== base || search || hash) return null
   if (preference === 'ru') return null
-  const english = preference === 'en' || /^en(?:-|$)/i.test(languages[0] || '')
+  const available = languages.filter(value => typeof value === 'string' && value.trim())
+  const supported = available.find(value => /^(en|ru)(?:-|$)/i.test(value))
+  const english = preference === 'en' || (supported ? /^en(?:-|$)/i.test(supported) : available.length > 0)
   return english ? base + 'en/' : null
 }
 

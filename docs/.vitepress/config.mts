@@ -34,6 +34,7 @@ export default defineConfig({
           { text: 'Architecture', items: [
             { text: 'Repository structure', link: '/en/architecture/repository' },
             { text: 'Core scope', link: '/en/core-scope' },
+            { text: 'Core and agents', link: '/en/architecture/core' },
             { text: 'Client transport boundary', link: '/en/architecture/client-transport' },
             { text: 'Report decision parity', link: '/en/architecture/report-policy' },
             { text: 'Pilot trust boundaries', link: '/en/architecture/pilot-trust' },

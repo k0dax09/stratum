@@ -17,7 +17,7 @@ stratum/
 └── tools/       local verifier, API/docs checks and resource measurements
 ```
 
-- **Core:** [server, agent and responsibilities (Russian)](/architecture/core). The server manages assignment, leases, permissions and audit. An agent fetches and executes only its own typed task.
+- **Core:** [server, agent and responsibilities](/en/architecture/core). The server manages assignment, leases, permissions and audit. An agent fetches and executes only its own typed task.
 - **SDK and external modules:** [contracts, signatures and isolation (Russian)](/architecture/modules), [catalog (Russian)](/modules/catalog). The SDK is not a mandatory language runtime on the agent. Bash/Lua are separate restricted scripts, not installed modules.
 - **Interfaces:** [CLI (Russian)](/guide/cli) and [HTTP API (Russian)](/api/). Operations use a single core contract rather than separate interface-specific implementations.
 - **Packaging:** [installation and migration](/en/guide/installation), [ALT RPM](https://github.com/k0dax09/stratum/tree/main/deploy/rpm). Use a dedicated test environment rather than an operational fleet.

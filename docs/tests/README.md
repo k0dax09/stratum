@@ -4,7 +4,7 @@ The existing Russian routes are canonical and remain at the site root. The
 English edition lives under `docs/en/` with matching paths. The footer
 links to the same page when it is translated, or to the English documentation
 index otherwise. The index explicitly identifies links that remain Russian.
-The homepage may select English based on the browser's primary language; the
+The homepage may select English based on the browser's first supported language (RU or EN); other language lists default to EN and missing language information keeps RU; the
 footer's explicit language choice is stored locally. Deep links and URLs
 with an explicit query or fragment are not redirected. No network request
 or analytics are involved in selecting the language.

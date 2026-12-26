@@ -16,10 +16,11 @@ test('explicit English home, Russian query, and deep links stay untouched', () =
     ['/stratum/en/project.html', '', ''],
   ]) assert.equal(initialDestination(path, search, hash, '/stratum/', 'en', ['en']), null)
 })
-test('Russian and unsupported browsers keep root; root base works', () => {
-  for (const languages of [['ru-RU','en'], ['de-DE'], []])
+test('first supported language wins, unsupported languages select English, no language keeps root', () => {
+  for (const languages of [['ru-RU','en'], ['de-DE','ru-RU','en'], []])
     assert.equal(initialDestination('/', '', '', '/', null, languages), null)
-  assert.equal(initialDestination('/', '', '', '/', null, ['en']), '/en/')
+  for (const languages of [['en'], ['de-DE'], ['fr-FR','en-GB','ru']])
+    assert.equal(initialDestination('/', '', '', '/', null, languages), '/en/')
 })
 test('locale links map available counterparts and explicitly use Russian root', () => {
   assert.equal(localeHref('/project.html', 'en'), '/en/project.html')

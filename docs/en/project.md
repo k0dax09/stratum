@@ -34,7 +34,7 @@ The project studies centralized administration of Linux computers. The compariso
 3. Each agent fetches its own task when connected and returns a result.
 4. The administrator checks the log for confirmed devices and devices requiring intervention.
 
-A **task** is a single assignment with a concrete operation and result. A **policy** is a planned persistent requirement, such as a required package version. Policies should trigger reconciliation after a device reconnects. Automatic remediation and rollback require implementation and testing in the relevant modules. [Core architecture (Russian)](/architecture/core).
+A **task** is a single assignment with a concrete operation and result. A **policy** is a planned persistent requirement, such as a required package version. Policies should trigger reconciliation after a device reconnects. Automatic remediation and rollback require implementation and testing in the relevant modules. [Core architecture](/en/architecture/core).
 
 ## Engineering result
 
