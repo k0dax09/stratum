@@ -104,3 +104,5 @@ The API and the SDKs are not declared stable yet. Public module publishing, coor
 - [Original branding assets and usage policy](branding/README.md).
 
 See [LICENSES.md](LICENSES.md) for the precise component boundaries and exceptions. Third-party dependencies retain their own licenses.
+
+<!-- Selective CI benchmark: README-only probe. -->
