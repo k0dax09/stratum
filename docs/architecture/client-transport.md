@@ -1,6 +1,6 @@
 # Client transport boundary
 
-Status: internal architecture, behavior-preserving refactor.
+Status: internal architecture with bounded TLS PEM loading.
 
 ## Context
 
@@ -20,7 +20,12 @@ developer HTTP exception. Callers still determine whether HTTPS is mandatory,
 what identity/token can be used, how to construct the request, which statuses
 are accepted, JSON shape, cryptographic binding and whether mutation is
 permitted. Public registry transport is a separate network policy and is not
-changed.
+changed. Configured server certificates, private key and client CA now
+share a file reader that accepts regular files (including configured
+symlinks to them), rejects special files and oversized material before
+parsing, and reads at most 1 MiB + 1 byte from a descriptor. It also checks
+the opened identity to reject replacements between stat and open. The
+existing TLS key/leaf validation still runs before opening the server DB.
 
 A pure transport::body bounded reader consumes at most the caller's limit
 plus one byte, distinguishes oversize from I/O errors, returns exact bytes,
@@ -34,6 +39,8 @@ Compare locked default and postgres-storage workspace tests before/after;
 run strict Clippy for both features. Cover zero/at/over-limit, short chunk,
 EOF, I/O failure, and exact reader consumption. Cover forbidden origin forms,
 numeric-loopback semantics, missing/invalid CA, and actual TLS tests.
+Oversized valid PEM and FIFO paths must fail before DB creation or agent
+connection; a configured symlink to a PEM at the exact limit works.
 Exercise existing agent enrollment, reconnect, large assignment denial,
 recovery/health, service-lease, support export entrypoints with disposable
 localhost fixtures.

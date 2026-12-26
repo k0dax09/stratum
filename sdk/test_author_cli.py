@@ -277,6 +277,29 @@ class AuthorCliTest(unittest.TestCase):
         self.assertEqual(inspection["signature_verification"], "verified_against_supplied_key")
         self.assertEqual(inspection["publisher_policy"], "not_checked")
 
+    def test_pack_receipt_matches_exact_file_and_native_inspector(self):
+        self.assertEqual(self.init().returncode, 0)
+        key = self.root / "publisher.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key],
+                       check=True, capture_output=True, timeout=10)
+        package = self.root / "receipt.stratummod"
+        result = self.command("pack", "--build-python", "--key", str(key), "--output", str(package))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        raw = package.read_bytes()
+        self.assertEqual(report.get("package_sha256"), hashlib.sha256(raw).hexdigest())
+        self.assertEqual(report.get("package_size"), len(raw))
+        self.assertEqual(report["publication"], "not_published")
+        target = Path(os.environ.get("CARGO_TARGET_DIR", SDK.parent / "core/target"))
+        binary = Path(os.environ.get("STRATUM_CORE_BIN", target / "debug/stratum-core"))
+        verified = subprocess.run([binary, "module-package-inspect", package,
+                                   "--publisher", "lab", "--public-key", report["public_key"]],
+                                  capture_output=True, timeout=10, text=True, check=True)
+        inspection = json.loads(verified.stdout)
+        self.assertEqual(report["package_sha256"], inspection["package_sha256"])
+        self.assertEqual(report["package_size"], inspection["package_size"])
+        self.assertEqual(inspection["signature_verification"], "verified_against_supplied_key")
+
     def test_check_explicit_default_missing_and_linked_artifacts(self):
         self.assertEqual(self.init("--manifest-only").returncode, 0)
         card = self.project / "registry-card.toml"

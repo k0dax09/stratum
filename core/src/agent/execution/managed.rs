@@ -120,9 +120,17 @@ impl ArtifactKind {
 }
 
 fn deferred_status(status: StatusCode) -> bool {
+    // Proxy timeouts and gateway failures occur before any local action.
+    // Do not defer 500: the server uses it for an artifact whose verified
+    // catalog bytes have changed; that existing terminal rejection stands.
     matches!(
         status,
-        StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS | StatusCode::UNAUTHORIZED
+        StatusCode::REQUEST_TIMEOUT
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::GATEWAY_TIMEOUT
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::UNAUTHORIZED
     )
 }
 
@@ -378,7 +386,10 @@ mod tests {
         for status in [
             StatusCode::UNAUTHORIZED,
             StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::BAD_GATEWAY,
             StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
         ] {
             assert!(deferred_status(status));
         }

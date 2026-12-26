@@ -87,3 +87,54 @@ impl From<storage::TaskError> for ApiError {
         }
     }
 }
+
+impl From<crate::tasks::dispatch::DispatchError> for ApiError {
+    fn from(error: crate::tasks::dispatch::DispatchError) -> Self {
+        use crate::tasks::dispatch::DispatchError;
+        match error {
+            DispatchError::InvalidGroupOrAction => {
+                Self::bad("invalid group identifier or action payload")
+            }
+            DispatchError::InvalidExpectedDevices => Self::bad("invalid expected device set"),
+            DispatchError::ExactSnapshotTarget => {
+                Self::bad("exact update requires one explicit snapshot target")
+            }
+            DispatchError::GroupSnapshotTargets => {
+                Self::bad("group update snapshot targets differ from expected devices")
+            }
+            DispatchError::Serialize(error) => Self::internal(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod dispatch_error_wire_tests {
+    use super::*;
+    use crate::tasks::dispatch::DispatchError;
+
+    #[test]
+    fn domain_dispatch_errors_preserve_public_bad_request_messages() {
+        for (domain, message) in [
+            (
+                DispatchError::InvalidGroupOrAction,
+                "invalid group identifier or action payload",
+            ),
+            (
+                DispatchError::InvalidExpectedDevices,
+                "invalid expected device set",
+            ),
+            (
+                DispatchError::ExactSnapshotTarget,
+                "exact update requires one explicit snapshot target",
+            ),
+            (
+                DispatchError::GroupSnapshotTargets,
+                "group update snapshot targets differ from expected devices",
+            ),
+        ] {
+            let err = ApiError::from(domain);
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+            assert_eq!(err.1, message);
+        }
+    }
+}

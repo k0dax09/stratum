@@ -1,3 +1,6 @@
 /target/
 *.sqlite*
 !/deploy/server.sqlite.env.example
+
+# Source queries are not SQLite database artifacts.
+!src/api/storage/sql/*.sqlite.sql

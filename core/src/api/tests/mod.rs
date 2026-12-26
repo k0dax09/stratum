@@ -7,6 +7,7 @@ mod module_observations_perf;
 mod module_registry;
 mod modules;
 mod packages;
+mod policy_observations_perf;
 mod queue;
 mod rollouts;
 mod scripts;

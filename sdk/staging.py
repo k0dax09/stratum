@@ -5,6 +5,7 @@ to the opened directory; an existing release is never replaced.
 """
 import os
 import secrets
+import stat
 from pathlib import Path
 
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -36,6 +37,24 @@ def _open_path(path, *, create=True):
     except BaseException:
         os.close(current)
         raise
+
+
+def read_regular(path, limit):
+    """Capture one bounded regular file, never follow a substituted path."""
+    path = Path(path).absolute()
+    parent = _open_path(path.parent, create=False)
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+                raise ValueError("expected a bounded regular file")
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("file exceeds size limit")
+            return data
+    finally:
+        os.close(parent)
 
 
 def _component(name):

@@ -1,12 +1,15 @@
 mod agent;
 mod api;
+mod catalog_fs;
 mod contract;
 mod db;
 mod host;
+mod identity;
 mod recovery;
 #[path = "contract/service_operations.rs"]
 mod service_operations_contract;
 mod support_export;
+mod tasks;
 mod transport;
 
 mod modules;

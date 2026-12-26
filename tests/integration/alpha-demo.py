@@ -340,6 +340,23 @@ def scenario(work, args):
                 observed=detail["result"]["report"]
                 assert observed["id"]==MOD and observed["status"]=="ok"
                 assert {m["name"]:m["value"] for m in observed["metrics"]}["logical_cpus"]==expected_cpus
+        # Exercise the actual CLI on the persisted real agent outcomes. A
+        # refused module must never be presented as a healthy report.
+        def report_summary():
+            output=cli("module-results",GROUP,str(invoked["batch_id"]),"--report-summary").decode()
+            table=[line.split(maxsplit=4) for line in output.splitlines()]
+            assert len(table)==len(DEVICES)+1,table
+            by_device={row[0]:row[1:] for row in table[1:]}
+            assert set(by_device)==set(DEVICES)
+            for d,row in results.items():
+                if args.expect_blocked:
+                    expected=[MOD,"failed","-",row["detail"]]
+                else:
+                    report=json.loads(row["detail"])["result"]["report"]
+                    expected=[MOD,"applied",report["status"],report["summary"]]
+                assert by_device[d]==expected,by_device
+            return output
+        initial_summary=report_summary()
         events=api("GET",f"/v1/events?group={GROUP}")
         for batch,data in ((inv,inventory),(queued,installed),(invoked,results)):
             assert sum(e["event"]=="batch.dispatched" and str(e["object"])==str(batch["batch_id"]) and e["actor"]=="admin" for e in events)==1
@@ -392,6 +409,7 @@ def scenario(work, args):
             assert len(api("GET",f"/v1/tasks?group={GROUP}"))==6
             assert api("GET",f"/v1/events?group={GROUP}")==events
             assert rows(inv)==inventory and rows(queued)==installed and rows(invoked)==results
+            assert report_summary()==initial_summary
             assert cli_json("module-admissions")["items"]==admissions and cli_json("modules")==before
             assert cli_json("module-admission-errors")==errors and install()==queued and report()==invoked
             for d in DEVICES:start_agent(d)

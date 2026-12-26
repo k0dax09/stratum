@@ -1,9 +1,9 @@
 # Test suites
 
 - `cli/`: mock-transport CLI request and output contracts. The portable `.stratummod` test uses the matching stock Rust validator (build `stratum-core` or set `STRATUM_CORE_BIN`) and verifies exact uploaded bytes and no request on malformed input; the real local HTTPS lifecycle fixture tests signed admission, forged signature refusal and compatible legacy replay.
-- `deploy/`: private staging containment, repeat-install and deterministic archive regressions.
+- `deploy/`: private staging containment, repeat-install and deterministic archive regressions. Core CI and local `--live --release` share `deploy/installed-release.sh`, which checks the exact installed optimized binary and CLI against the extracted archive: foundational HTTPS contracts, bounded claim envelopes, retry after lost task receipt and transient artifact failures, signed cached registry search/import preview, and offline signature/protocol checks for all four static report modules. These checks use disposable loopback fixtures, not host service/package installation or native sandbox acceptance. The agent reconnect, artifact retry and registry fixtures accept `--binary PATH` (registry also `--cli PATH`) to repeat the same checks on a candidate without substituting the debug build.
 - `sdk/`: offline Python wheel, Rust crate and Go source packaging, installed/extracted codec tests and distribution metadata.
-- `integration/`: disposable local HTTPS server/agent scenarios with no host package or service changes. Includes stock-server TLS identity preflight (four matching key types, mismatched keys, wrong certificate order and invalid key; no database creation on refusal). The stock-agent claim envelope test covers exact 32 KiB responses, oversized and malformed responses with both Content-Length and chunked framing, confirming no local execution/report on refusal. The agent SQLite identity scenario checks legacy label/enrollment compatibility, fresh private files, refusal of actual detached server and unrelated databases, incompatible schemas and link/mode violations without changing the supplied file. A pinned HTTPS fixture also verifies competing local key replacements do not overwrite a pending accepted credential, and retry after a lost confirmation uses the exact same key; an optional prior CLI binary exercises fail-closed confirmation against a non-cooperating older command.
+- `integration/`: disposable local HTTPS server/agent scenarios with no host package or service changes. Includes stock-server TLS identity preflight (four matching key types, mismatched keys, wrong certificate order and invalid key; no database creation on refusal). The stock-agent claim envelope test covers exact 32 KiB responses, oversized, malformed and invalid identity/lease metadata responses with both Content-Length and chunked framing, confirming no local execution/report on refusal. The agent SQLite identity scenario checks legacy label/enrollment compatibility, fresh private files, refusal of actual detached server and unrelated databases, incompatible schemas and link/mode violations without changing the supplied file. A pinned HTTPS fixture also verifies competing local key replacements do not overwrite a pending accepted credential, and retry after a lost confirmation uses the exact same key; an optional prior CLI binary exercises fail-closed confirmation against a non-cooperating older command.
 - `alt-p11/modules/`: signed modules, SDK invocation, isolation and scripts.
 - `alt-p11/storage/`: PostgreSQL installation, pilot and recovery.
 - `alt-p11/packaging/`: native RPM and local repository trust.
@@ -57,7 +57,7 @@ and `tools/doc-requirements.txt`:
 
 ```sh
 tools/verify-local.sh
-# Optional: disposable localhost HTTPS, optimized archive staging and preinstalled docs build
+# Optional: disposable localhost HTTPS, exact staged release acceptance and preinstalled docs build
 tools/verify-local.sh --live --release --docs-build
 # Optional: all 13 freshly generated starter builds and offline signatures
 tools/verify-local.sh --sdk-starters

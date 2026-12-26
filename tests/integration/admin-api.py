@@ -115,6 +115,14 @@ def scenario(client, work):
     assert all(task["status"] == "applied" and task["attempt"] == 1 for task in results)
     after = api("GET", "/v1/devices/{id}", 200, token=viewer, path=card_path)
     assert after["last_seen_at"] is not None and after["last_inventory"] is not None
+    observed = after["last_inventory"]
+    assert observed == json.loads(next(task["detail"] for task in results if task["device"] == "pc-a"))
+    assert observed["logical_cpus"] > 0 and observed["ram_bytes"] > 0
+    assert 0 <= observed["root_available_bytes"] <= observed["root_total_bytes"]
+    assert observed["distribution"] and observed["architecture"]
+    assert observed["module_read_report_protocol"] == 1
+    assert isinstance(observed["module_install_platforms"], list)
+    assert isinstance(observed["script_engines"], list)
 
     # An issued batch cannot be cancelled. A read-only package task is
     # cancelled before claim, so no package command is executed.
@@ -130,6 +138,23 @@ def scenario(client, work):
                     path=f"/v1/tasks?group=lab&batch_id={check['batch_id']}")
     assert all(item["status"] == "failed" and item["attempt"] == 0 and
                item["detail"] == "cancelled before first claim" for item in cancelled)
+
+    # Query an older batch after creating a newer one; preserve exact scope,
+    # cursor and descending recent order, including the device intersection.
+    selected = f"/v1/tasks?group=lab&batch_id={batch['batch_id']}"
+    recent = api("GET", "/v1/tasks", 200, token=viewer, path=selected+"&recent=true")
+    assert recent == list(reversed(results))
+    for row in results:
+        selected_device = selected + "&device=" + row["device"]
+        assert api("GET", "/v1/tasks", 200, token=viewer, path=selected_device) == [row]
+        assert api("GET", "/v1/tasks", 200, token=viewer,
+                   path=selected_device+f"&after={row['id']}") == []
+    assert api("GET", "/v1/tasks", 200, token=viewer,
+               path=selected+"&device=missing") == []
+    assert api("GET", "/v1/tasks", 200,
+               path=f"/v1/tasks?group=other&batch_id={batch['batch_id']}") == []
+    api("GET", "/v1/tasks", 403, token=viewer,
+        path=f"/v1/tasks?group=other&batch_id={batch['batch_id']}")
 
     # Exercise the device transport with synthetic label reports. Nothing
     # is executed on the host; the earlier inventory tasks used stock agents.
@@ -171,8 +196,12 @@ def scenario(client, work):
     # is edited, under an independent SQLite write transaction.
     expired_batch = api("POST", "/v1/tasks", 201, token=writer, key="deadline-fixture",
                         body={"group":"lab","action":{"type":"device_label","label":"deadline"}})
+    later_batch = api("POST", "/v1/tasks", 201, token=writer, key="after-deadline-fixture",
+                      body={"group":"lab","action":{"type":"device_label","label":"later"}})
     expired = api("POST", claim, 200, token=pc)
     assert expired["id"] in expired_batch["task_ids"] and expired["attempt"] == 1
+    # A live oldest lease must block the newer queued task.
+    api("POST", claim, 204, token=pc)
     expired_path = f"/v1/agent/tasks/{expired['id']}/report"
     with sqlite3.connect(work / "server.sqlite") as db:
         assert db.execute("UPDATE tasks SET lease_until=CAST(strftime('%s','now') AS INTEGER) WHERE id=? AND status='leased'",
@@ -187,6 +216,12 @@ def scenario(client, work):
     assert peer_deadline["id"] in expired_batch["task_ids"]
     api("POST", report, 204, path=f"/v1/agent/tasks/{peer_deadline['id']}/report",
         token=invited, body={"attempt":1,"outcome":"failed","detail":"fixture"})
+    for token in (pc, invited):
+        later = api("POST", claim, 200, token=token)
+        assert later["id"] in later_batch["task_ids"] and later["attempt"] == 1
+        assert later["action"] == {"type":"device_label","label":"later"}
+        api("POST", report, 204, path=f"/v1/agent/tasks/{later['id']}/report",
+            token=token, body={"attempt":1,"outcome":"applied","detail":"later"})
     api("POST", claim, 204, token=pc)
     api("POST", claim, 204, token=invited)
 
@@ -220,7 +255,7 @@ def scenario(client, work):
     expected = {(method, route) for route, methods in SPEC["paths"].items() for method in methods}
     assert client.covered == expected, (expected - client.covered)
     print(f"PASS: actual HTTPS request/response schemas for {len(expected)} foundational operations; "
-          "credential lifecycle, group policy, real inventory, duplicate-header rejection, synthetic claim/report, concurrent exact replay, strict deadline and stale-attempt rejection, idempotency and cancellation (no package installs)")
+          "credential lifecycle, group policy, real inventory, duplicate-header rejection, synthetic claim/report, concurrent exact replay, strict deadline, stale-attempt rejection and FIFO live-lease blocking, idempotency and cancellation (no package installs)")
 
 
 def main():

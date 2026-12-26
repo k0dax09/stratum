@@ -1,7 +1,7 @@
 //! The configured Stratum server connection, shared by agent and operator.
 //! The caller owns endpoint-specific HTTPS, identity and authorization checks.
 use reqwest::{blocking::Client, redirect::Policy, tls::Version, Certificate, Url};
-use std::{error::Error, fs, path::Path, time::Duration};
+use std::{error::Error, path::Path, time::Duration};
 
 pub(crate) fn server_client(
     base: &str,
@@ -30,7 +30,7 @@ pub(crate) fn server_client(
         .tls_built_in_root_certs(false);
     match (base.scheme(), ca_cert) {
         ("https", Some(path)) => {
-            let roots = Certificate::from_pem_bundle(&fs::read(path)?)?;
+            let roots = Certificate::from_pem_bundle(&super::pem::read_pem_file(path)?)?;
             if roots.is_empty() {
                 return Err("STRATUM_CORE_CA_CERT must contain a PEM certificate".into());
             }

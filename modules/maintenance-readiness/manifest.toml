@@ -1,0 +1,9 @@
+# Example publisher ID; sign only with an explicitly trusted local key.
+id = "maintenance-readiness"
+version = "0.1.0"
+publisher = "stratum-local"
+author = "Stratum contributors"
+license = "AGPL-3.0-only"
+schema = "read_report"
+platform = "linux-x86_64-static"
+permissions = ["inventory.read", "package.read", "service.read"]

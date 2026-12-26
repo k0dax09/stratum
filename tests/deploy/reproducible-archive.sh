@@ -44,6 +44,69 @@ with tarfile.open(sys.argv[1]) as archive:
 print('PASS: deterministic archive bytes, sorted paths, normalized timestamp, owner and modes')
 PY
 
+# Exercise the actual RPM %install section against this exact archive, in a
+# private buildroot. This catches missing payload files on non-ALT CI without
+# invoking rpmbuild or pretending that its package/dependency checks ran.
+mkdir "$work/rpm-source"
+tar -xzf "$work/target/dist/$archive" -C "$work/rpm-source"
+python3 - "$work" "$(dirname "$build")/rpm" "${archive%.tar.gz}" <<'PYRPM'
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+work, rpm = map(Path, sys.argv[1:3])
+archive = work / "rpm-source" / sys.argv[3]
+root = work / "rpm-root"
+sources = work / "rpm-inputs"
+root.mkdir()
+sources.mkdir()
+for name in ("stratum-prepare.sh", "stratum.sysusers"):
+    shutil.copyfile(rpm / name, sources / name)
+spec = (rpm / "stratum.spec").read_text()
+body = spec.split("\n%install\n", 1)[1].split("\n%files\n", 1)[0]
+files = spec.split("\n%files\n", 1)[1].split("\n%changelog", 1)[0]
+assert "%{_datadir}/stratum" in files.splitlines()
+macros = {
+    "buildroot": str(root), "_bindir": "/usr/bin", "_sbindir": "/usr/sbin",
+    "_prefix": "/usr", "_datadir": "/usr/share",
+    "SOURCE1": str(sources / "stratum-prepare.sh"),
+    "SOURCE2": str(sources / "stratum.sysusers"),
+}
+assert all(re.fullmatch(r"[A-Za-z0-9_./-]+", value) for value in macros.values())
+body = re.sub(r"%\{([A-Za-z0-9_]+)\}", lambda m: macros[m.group(1)], body)
+assert "%{" not in body
+subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=archive, check=True)
+checker = root / "usr/share/stratum/first-run-check.py"
+assert checker.is_file(), "RPM staging omitted the first-run checker"
+assert checker.read_bytes() == (archive / "first-run-check.py").read_bytes()
+assert checker.stat().st_mode & 0o777 == 0o644
+for role, profile in (("server", "postgres-alt"), ("agent", "agent-enroll")):
+    config = work / (role + ".env")
+    config.write_bytes((root / ("usr/share/stratum/" + role + ".env.example")).read_bytes())
+    config.chmod(0o600)
+    command = [sys.executable, str(checker), str(config), "--profile", profile]
+    rejected = subprocess.run(command, capture_output=True, text=True)
+    assert rejected.returncode == 2, rejected.stdout + rejected.stderr
+    content = config.read_text()
+    if role == "server":
+        content = content.replace("STRATUM_CORE_ADMIN_TOKEN=\n", "STRATUM_CORE_ADMIN_TOKEN=" + "a"*64 + "\n")
+        content = content.replace("STRATUM_CORE_PG_PASSWORD=\n", "STRATUM_CORE_PG_PASSWORD=" + "b"*64 + "\n")
+    else:
+        content = content.replace("https://stratum.example:8092", "https://lab.example:8092")
+    config.write_text(content)
+    accepted = subprocess.run(command, capture_output=True, text=True)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert json.loads(accepted.stdout) == {"status": "configuration_only", "profile": profile, "runtime_verified": False}
+    assert "a"*64 not in accepted.stdout + accepted.stderr
+    assert "b"*64 not in accepted.stdout + accepted.stderr
+assert not (root / "etc/stratum").exists()
+assert not (root / "var/lib").exists()
+print("PASS: actual RPM install section stages the exact optional first-run checker; initial placeholders refused, configured profiles accepted")
+PYRPM
+
 # Reject malformed timestamps before overwriting the valid archive.
 if SOURCE_DATE_EPOCH=not-a-timestamp bash "$build" --offline; then
   echo 'FAIL: malformed SOURCE_DATE_EPOCH accepted' >&2; exit 1

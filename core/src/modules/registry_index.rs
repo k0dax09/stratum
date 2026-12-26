@@ -61,6 +61,49 @@ pub(crate) struct Selector {
     pub package_sha256: String,
 }
 
+/// Filters apply only to the signed registry discovery index, not the
+/// independently trusted local module catalog.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchFilters {
+    q: Option<String>,
+    id: Option<String>,
+    version: Option<String>,
+    publisher: Option<String>,
+}
+impl SearchFilters {
+    pub(crate) fn valid(&self) -> bool {
+        self.q.as_deref().is_none_or(|q| valid_text(q, 128))
+            && self.id.as_deref().is_none_or(valid_id)
+            && self.version.as_deref().is_none_or(valid_version)
+            && self.publisher.as_deref().is_none_or(valid_id)
+    }
+    fn matches(&self, entry: &Entry, q: Option<&str>) -> bool {
+        self.id.as_ref().is_none_or(|value| value == &entry.id)
+            && self
+                .version
+                .as_ref()
+                .is_none_or(|value| value == &entry.version)
+            && self
+                .publisher
+                .as_ref()
+                .is_none_or(|value| value == &entry.publisher)
+            && q.is_none_or(|q| {
+                [
+                    Some(entry.id.as_str()),
+                    Some(entry.version.as_str()),
+                    Some(entry.publisher.as_str()),
+                    entry.title.as_deref(),
+                    entry.description.as_deref(),
+                    entry.source_repo.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|value| value.to_lowercase().contains(q))
+            })
+    }
+}
+
 fn valid_text(text: &str, max: usize) -> bool {
     !text.is_empty()
         && text.len() <= max
@@ -186,9 +229,19 @@ impl VerifiedIndex {
         })
     }
     pub(crate) fn view(&self, now: u64) -> serde_json::Value {
+        self.search_view(now, &SearchFilters::default())
+    }
+    pub(crate) fn search_view(&self, now: u64, filters: &SearchFilters) -> serde_json::Value {
+        let q = filters.q.as_ref().map(|q| q.to_lowercase());
+        let releases: Vec<_> = self
+            .payload
+            .releases
+            .iter()
+            .filter(|entry| filters.matches(entry, q.as_deref()))
+            .collect();
         serde_json::json!({"registry_id":self.payload.registry_id,"sequence":self.sequence(),
             "generated_at":self.payload.generated_at,"expires_at":self.payload.expires_at,
-            "status":if self.fresh(now) {"fresh"} else {"expired"},"releases":self.payload.releases})
+            "status":if self.fresh(now) {"fresh"} else {"expired"},"releases":releases})
     }
 }
 
@@ -229,6 +282,41 @@ pub(crate) mod tests {
             "releases":[{"id":"probe","version":"1.0","publisher":"lab","artifact_sha256":"ab".repeat(32),
             "package_sha256":"cd".repeat(32),"package_size":42}]})
     }
+    #[test]
+    fn search_retains_expired_snapshot_pins_and_signed_order() {
+        let signer = signer();
+        let key = key(&signer);
+        let mut document = payload(3, 100, 200);
+        let mut second = document["releases"][0].clone();
+        second["id"] = json!("alpha");
+        document["releases"].as_array_mut().unwrap().push(second);
+        let index = VerifiedIndex::verify(&sign(&document, &signer), "test", &key).unwrap();
+        let filters = SearchFilters {
+            publisher: Some("lab".into()),
+            ..Default::default()
+        };
+        let expired = index.search_view(200, &filters);
+        assert_eq!(expired, index.view(200));
+        assert_eq!(expired["status"], "expired");
+        assert_eq!(expired["releases"], document["releases"]);
+        let exact = SearchFilters {
+            id: Some("alpha".into()),
+            ..Default::default()
+        };
+        let subset = index.search_view(200, &exact);
+        assert_eq!(subset["status"], "expired");
+        assert_eq!(subset["sequence"], 3);
+        assert_eq!(subset["releases"], json!([document["releases"][1].clone()]));
+        let selector = Selector {
+            sequence: 3,
+            id: "alpha".into(),
+            version: "1.0".into(),
+            package_sha256: "cd".repeat(32),
+        };
+        assert!(index.select(&selector, 200).is_none());
+        assert!(index.select(&selector, 199).is_some());
+    }
+
     #[test]
     fn signed_bytes_identity_freshness_and_sequence() {
         let signer = signer();

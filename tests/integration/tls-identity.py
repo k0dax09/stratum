@@ -87,6 +87,28 @@ def valid_pair(binary, work, label):
                     assert result.code == 200 and json.load(result) == []
                 assert db.is_file(), f"{label}: server DB was not opened for valid pair"
                 print(f"PASS {label} matching leaf/key, pinned HTTPS and authenticated API", flush=True)
+                if label == "rsa-boundary":
+                    # Exercise the stock client with a valid exact-limit CA
+                    # reached through an ordinary configured symlink.
+                    agent_token = secrets.token_hex(32)
+                    for path, body in (("groups", {"id": "lab"}),
+                                       ("devices", {"id": "pc", "group": "lab", "token": agent_token})):
+                        creation = urllib.request.Request(
+                            f"https://127.0.0.1:{port}/v1/{path}",
+                            data=json.dumps(body).encode(),
+                            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                            method="POST")
+                        with client.open(creation, timeout=2) as result:
+                            assert result.code == 201
+                    agent_db = work / "boundary-agent.sqlite"
+                    env = {**CLEAN_ENV, "STRATUM_CORE_URL": f"https://127.0.0.1:{port}",
+                           "STRATUM_CORE_AGENT_TOKEN": agent_token, "STRATUM_CORE_AGENT_DB": str(agent_db),
+                           "STRATUM_CORE_CA_CERT": str(work / "ca-boundary-link.pem")}
+                    result = subprocess.run([str(binary), "agent-once"], cwd=work, env=env,
+                                            capture_output=True, timeout=5)
+                    assert result.returncode == 0, result.stderr.decode(errors="replace")
+                    assert not agent_db.exists(), "idle claim should not create an agent DB"
+                    print("PASS stock agent pinned TLS with exact-limit CA symlink", flush=True)
                 return
             except urllib.error.URLError as error:
                 if isinstance(error.reason, ssl.SSLError):
@@ -117,6 +139,27 @@ def rejected_pair(binary, work, case, cert, key, expected):
         process.stderr.close()
 
 
+def rejected_client_ca(binary, work, case, ca, expected):
+    # Reserve a local non-listening port. An invalid CA must fail before any
+    # HTTP request rather than falling through to a connection attempt.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        db = work / f"{case}.sqlite"
+        env = {**CLEAN_ENV, "STRATUM_CORE_URL": f"https://127.0.0.1:{port}",
+               "STRATUM_CORE_AGENT_DB": str(db), "STRATUM_CORE_AGENT_TOKEN": secrets.token_hex(32),
+               "STRATUM_CORE_CA_CERT": str(ca)}
+        try:
+            result = subprocess.run([str(binary), "agent-once"], cwd=work, env=env,
+                                    capture_output=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            return f"{case}: invalid CA blocked the client"
+        if result.returncode == 0 or db.exists() or expected not in result.stderr.decode(errors="replace"):
+            return f"{case}: invalid CA accepted or unexpected failure"
+        print(f"PASS {case} rejected before agent connection", flush=True)
+        return None
+
+
 def scenario(binary, work):
     openssl(work, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-keyout", "ca.key", "-out", "ca.pem", "-days", "1",
@@ -141,9 +184,40 @@ def scenario(binary, work):
                           work / "invalid.key", "exactly one unencrypted PEM private key")
     if error:
         errors.append(error)
+    limit = 1024 * 1024
+    for name, original in (("large-chain.pem", "rsa-chain.pem"),
+                           ("large-key.pem", "rsa.key"),
+                           ("large-ca.pem", "ca.pem")):
+        data = (work / original).read_bytes()
+        (work / name).write_bytes(data + b"\n" * (limit + 1 - len(data)))
+    for name, original in (("boundary-chain.pem", "rsa-chain.pem"), ("rsa-boundary.key", "rsa.key"),
+                           ("ca-boundary.pem", "ca.pem")):
+        data = (work / original).read_bytes()
+        (work / name).write_bytes(data + b"\n" * (limit - len(data)))
+    (work / "rsa-boundary-chain.pem").symlink_to("boundary-chain.pem")
+    (work / "ca-boundary-link.pem").symlink_to("ca-boundary.pem")
+    valid_pair(binary, work, "rsa-boundary")
+    fifo = work / "not-regular.pem"
+    os.mkfifo(fifo, 0o600)
+    for case, cert, key, expected in (
+        ("oversized-chain", work / "large-chain.pem", work / "rsa.key", "TLS PEM file exceeds size limit"),
+        ("oversized-key", work / "rsa-chain.pem", work / "large-key.pem", "TLS PEM file exceeds size limit"),
+        ("fifo-chain", fifo, work / "rsa.key", "TLS PEM file must be a regular file"),
+        ("fifo-key", work / "rsa-chain.pem", fifo, "TLS PEM file must be a regular file"),
+    ):
+        error = rejected_pair(binary, work, case, cert, key, expected)
+        if error:
+            errors.append(error)
+    for case, ca, expected in (
+        ("oversized-ca", work / "large-ca.pem", "TLS PEM file exceeds size limit"),
+        ("fifo-ca", fifo, "TLS PEM file must be a regular file"),
+    ):
+        error = rejected_client_ca(binary, work, case, ca, expected)
+        if error:
+            errors.append(error)
     if errors:
         raise AssertionError("\n".join(errors))
-    print("PASS four supported key algorithms and six invalid TLS configurations", flush=True)
+    print("PASS four supported key algorithms, exact-size symlink and bounded TLS/CA files", flush=True)
 
 
 def main():

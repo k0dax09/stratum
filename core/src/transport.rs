@@ -1,15 +1,8 @@
 pub(crate) mod body;
 pub(crate) mod client;
+mod pem;
 
-use std::{
-    env,
-    error::Error,
-    fs::File,
-    io::{self, BufReader},
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{env, error::Error, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{serve::Listener, Extension, Router};
 use hyper::server::conn::http1;
@@ -34,10 +27,11 @@ pub fn server_tls(addr: SocketAddr) -> Result<Option<TlsAcceptor>, Box<dyn Error
         _ => return Err("server requires both STRATUM_CORE_TLS_CERT and STRATUM_CORE_TLS_KEY to enable TLS or bind outside loopback".into()),
     };
 
-    let certs = rustls_pemfile::certs(&mut BufReader::new(File::open(cert)?))?
-        .into_iter()
-        .map(Certificate)
-        .collect::<Vec<_>>();
+    let certs =
+        rustls_pemfile::certs(&mut pem::read_pem_file(std::path::Path::new(&cert))?.as_slice())?
+            .into_iter()
+            .map(Certificate)
+            .collect::<Vec<_>>();
     if certs.is_empty() {
         return Err("STRATUM_CORE_TLS_CERT must contain a PEM certificate chain".into());
     }
@@ -47,13 +41,14 @@ pub fn server_tls(addr: SocketAddr) -> Result<Option<TlsAcceptor>, Box<dyn Error
         parsed.add(cert)?;
     }
 
-    let keys = rustls_pemfile::read_all(&mut BufReader::new(File::open(key)?))?
-        .into_iter()
-        .filter_map(|item| match item {
-            Item::RSAKey(key) | Item::PKCS8Key(key) | Item::ECKey(key) => Some(PrivateKey(key)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let keys =
+        rustls_pemfile::read_all(&mut pem::read_pem_file(std::path::Path::new(&key))?.as_slice())?
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::RSAKey(key) | Item::PKCS8Key(key) | Item::ECKey(key) => Some(PrivateKey(key)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
     let [key] = keys
         .try_into()
         .map_err(|_| "STRATUM_CORE_TLS_KEY must contain exactly one unencrypted PEM private key")?;

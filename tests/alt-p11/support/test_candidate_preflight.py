@@ -1,4 +1,4 @@
-"""Synthetic file-only tests; never QEMU, package installation or systemd."""
+"""Synthetic file/process tests; never QEMU, package installation or systemd."""
 import hashlib
 import io
 import sys
@@ -9,7 +9,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import shutil
+import re
+import shlex
+import signal
+import time
 import tempfile
 import unittest
 
@@ -93,6 +98,85 @@ class CandidateTests(unittest.TestCase):
             if Path("/usr/sbin", executable).is_file():
                 self.assertIsNotNone(shutil.which(executable, path=env["PATH"]))
 
+    def test_native_guest_timeout_commands_share_wrapper_process_group(self):
+        # Execute the exact GNU timeout prefix from each checked-in native
+        # launcher, replacing QEMU with a harmless sleep. A nested process
+        # group would escape candidate-preflight's group termination.
+        launchers = [
+            HERE.parent/"modules/alt-p11-module-lifecycle-qemu.sh",
+            HERE.parent/"rollout/alt-p11-service-operations-e2e-qemu.sh",
+        ]
+        for launcher in launchers:
+            prefixes = re.findall(
+                r"\b(timeout(?:\s+--[a-z-]+(?:=\w+)?)*\s+\d+)\s+qemu-system-x86_64",
+                launcher.read_text(),
+            )
+            self.assertEqual(len(prefixes), 2 if "module-lifecycle" in launcher.name else 1)
+            for n, prefix in enumerate(prefixes):
+                with self.subTest(launcher=launcher.name, command=prefix):
+                    ready = self.target/f"guest-{launcher.stem}-{n}.pid"
+                    command = [*shlex.split(prefix), sys.executable, "-c",
+                               "import os,sys,time; from pathlib import Path; "
+                               "p=Path(sys.argv[1]); temp=p.with_suffix('.tmp'); "
+                               "temp.write_text(str(os.getpid())); temp.replace(p); time.sleep(15)",
+                               str(ready)]
+                    wrapper = subprocess.Popen(["bash", "-c", '"$@" & wait', "fixture", *command],
+                                               start_new_session=True)
+                    child = None
+                    try:
+                        deadline = time.monotonic()+3
+                        while not ready.exists() and time.monotonic()<deadline:
+                            time.sleep(0.01)
+                        self.assertTrue(ready.exists(), "synthetic guest did not start")
+                        child = int(ready.read_text())
+                        self.assertEqual(os.getpgid(child), wrapper.pid,
+                                         "native guest escapes wrapper cancellation group")
+                    finally:
+                        if child is not None:
+                            try:os.kill(child,signal.SIGKILL)
+                            except ProcessLookupError:pass
+                        try:os.killpg(wrapper.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        wrapper.wait(timeout=3)
+
+    def test_native_timeout_cleans_descendants_even_after_runner_exits(self):
+        # The shell exits promptly on TERM but its child ignores TERM.
+        # The timeout must finish the *group*, not only reap the shell.
+        ready=self.target/"stubborn-child.pid"
+        code=("import os,signal,sys,time; from pathlib import Path; "
+              "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+              "p=Path(sys.argv[1]); temp=p.with_suffix('.tmp'); "
+              "temp.write_text(str(os.getpid())); temp.replace(p); time.sleep(15)")
+        wrapper=subprocess.Popen(["bash","-c",'"$@" & wait',"fixture",
+                                  sys.executable,"-c",code,str(ready)],
+                                 start_new_session=True)
+        child=None
+        try:
+            deadline=time.monotonic()+3
+            while not ready.exists() and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertTrue(ready.exists())
+            child=int(ready.read_text())
+            self.assertEqual(os.getpgid(child),wrapper.pid)
+            self.assertEqual(candidate.wait_for_native_runner(wrapper,timeout=.05,grace=.1),124)
+            self.assertIsNotNone(wrapper.returncode)
+            # Adopted children may briefly remain zombies; a running child
+            # cannot consume the isolated host's resources after cancellation.
+            deadline=time.monotonic()+2
+            while True:
+                try:state=Path(f"/proc/{child}/stat").read_text().rsplit(")",1)[1].split()[0]
+                except FileNotFoundError:break
+                if state=="Z":break
+                if time.monotonic()>=deadline:self.fail("live native guest escaped cancellation")
+                time.sleep(.02)
+        finally:
+            if child is not None:
+                try:os.kill(child,signal.SIGKILL)
+                except ProcessLookupError:pass
+            try:os.killpg(wrapper.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            wrapper.wait(timeout=3)
+
     def test_changed_artifact_and_stale_source_fail(self):
         self.check()
         (self.target/"helper").write_bytes(self.elf[:-1]+b"x")
@@ -127,12 +211,17 @@ class CandidateTests(unittest.TestCase):
         self.manifest["artifacts"]["extra"]=self.artifacts["core"]
         with self.assertRaises(candidate.Refused):self.check()
 
-    def test_module_manifest_requires_exact_three_role_seeds_and_runtime_tree(self):
+    def module_inputs(self):
         self.artifacts.pop("helper");self.artifacts.pop("service_seed")
         for role in ("server","test","control"):
             self.add_file("seed_"+role,self.seed,"fleet/"+role+".ext4")
+        # Structural static ELF fixture, never executed.
+        data=bytearray(128);data[:7]=b"\x7fELF\x02\x01\x01"
+        for offset,kind,value in ((16,"H",2),(18,"H",62),(20,"I",1),(32,"Q",64),
+                                  (52,"H",64),(54,"H",56),(56,"H",1),(64,"I",1)):
+            struct.pack_into("<"+kind,data,offset,value)
         for key in ("package_assess","rust_probe","go_report","rust_report"):
-            self.add_file(key,self.elf)
+            self.add_file(key,data)
         runtime=self.target/"runtime/python3";runtime.mkdir(parents=True)
         source=runtime/"runtime.json";source.write_bytes(b"{}");source.chmod(0o600)
         # Exact canonical tree algorithm: path, type, mode, bytes, digest.
@@ -140,9 +229,58 @@ class CandidateTests(unittest.TestCase):
         digest=hashlib.sha256((json.dumps(records,separators=(",",":"),ensure_ascii=True)+"\n").encode()).hexdigest()
         self.artifacts["runtime"]={"path":str(runtime.relative_to(self.repo)),"size":2,"sha256":digest}
         self.manifest["profile"]="signed-module"
+        return source
+
+    def test_module_manifest_requires_exact_three_role_seeds_and_runtime_tree(self):
+        source=self.module_inputs()
         self.assertEqual(self.check()["status"],"preflight_only")
         source.write_bytes(b"{ }")
         with self.assertRaises(candidate.Refused):self.check()
+
+
+    def test_module_preflight_rejects_nonstatic_artifacts_even_with_matching_pin(self):
+        self.module_inputs()
+        for data in (self.elf, bytearray((self.target/"rust_probe").read_bytes())):
+            if isinstance(data,bytearray):
+                struct.pack_into("<I",data,64,3) # PT_INTERP
+            self.add_file("go_report",data)
+            with self.assertRaises(candidate.Refused):
+                self.check()
+            recorded=self.target/"invalid.json"
+            with self.assertRaises(candidate.Refused):
+                candidate.record(self.repo,recorded,"signed-module",
+                                 [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+            self.assertFalse(recorded.exists())
+
+    def test_record_module_requires_exact_role_names_and_valid_pins_round_trip(self):
+        self.module_inputs()
+        recorded=self.target/"recorded-modules.json"
+        original=self.artifacts["seed_test"].copy()
+        self.add_file("seed_test",self.seed,"fleet/wrong.ext4")
+        def record():
+            return candidate.record(self.repo,recorded,"signed-module",
+                                    [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        with self.assertRaises(candidate.Refused):
+            record()
+        self.assertFalse(recorded.exists())
+        self.artifacts["seed_test"]=original
+        result=record()
+        self.assertEqual(result["status"],"pins_recorded_only")
+        self.assertEqual(candidate.validate(self.repo,recorded)["status"],"preflight_only")
+        self.assertFalse(candidate.validate(self.repo,recorded)["native_acceptance"])
+
+    def test_record_refuses_artifact_alias_and_nonexecutable_native_binary(self):
+        recorded=self.target/"refused.json"
+        self.artifacts["helper"]=self.artifacts["core"].copy()
+        with self.assertRaises(candidate.Refused):
+            candidate.record(self.repo,recorded,"service-lease-v2",
+                             [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        self.assertFalse(recorded.exists())
+        self.add_file("helper",self.elf).chmod(0o600)
+        with self.assertRaises(candidate.Refused):
+            candidate.record(self.repo,recorded,"service-lease-v2",
+                             [f"{k}={v['path']}" for k,v in self.artifacts.items()])
+        self.assertFalse(recorded.exists())
 
 
 if __name__=="__main__":

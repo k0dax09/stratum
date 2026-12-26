@@ -78,9 +78,12 @@ def load_manifest(path):
     if not isinstance(releases,list) or len(releases) > MAX_ENTRIES:
         raise ValueError("registry supports at most 500 release entries")
     for entry in releases:
-        if (not isinstance(entry,dict) or set(entry) not in ({"package"},{"package","card"})
+        if (not isinstance(entry,dict) or "package" not in entry
+                or set(entry) - {"package","card","package_sha256"}
                 or any(not isinstance(v,str) or not v or "\0" in v for v in entry.values())):
-            raise ValueError("each release requires a package path and optional card path")
+            raise ValueError("each release requires a package path and optional card path/review pin")
+        if "package_sha256" in entry and not re.fullmatch(r"[0-9a-f]{64}",entry["package_sha256"]):
+            raise ValueError("package review pin must be a lowercase SHA-256")
     return config
 
 
@@ -268,6 +271,10 @@ def build(args):
     with stage_tree(output) as write:
         for item in config["releases"]:
             entry,raw = package_entry(manifest.parent/item["package"],args.core_bin,config["publishers"])
+            # An optional maintainer review pin binds admission to the bytes
+            # previously reviewed, not merely to any valid publisher signature.
+            if "package_sha256" in item and entry["package_sha256"] != item["package_sha256"]:
+                raise ValueError("package SHA-256 does not match review pin")
             pair = entry["id"],entry["version"]
             if pair in pairs:
                 raise ValueError("duplicate module ID/version")

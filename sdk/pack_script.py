@@ -3,13 +3,13 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
-import tempfile
 import unicodedata
 
-from pack_release import ED25519_SPKI, ID, MAX_SCRIPT, openssl, version
-from staging import write_release
+from pack_release import ID, MAX_SCRIPT, sign_artifact, version
+from staging import read_regular, write_release
 
 DOMAIN = b"STRATUM-SCRIPT-RELEASE-V1\0"
 ENGINES = ("bash", "lua54")
@@ -44,26 +44,17 @@ def metadata(*, id, version_id, engine, schema, publisher, author, license_id, d
 
 
 def pack(args):
-    with args.artifact.open("rb") as source:
-        data = source.read(MAX_SCRIPT + 1)
+    data = read_regular(os.path.realpath(args.artifact, strict=True), MAX_SCRIPT)
     script = metadata(id=args.id, version_id=args.version, engine=args.engine,
                       schema=args.schema, publisher=args.publisher, author=args.author,
                       license_id=args.license, data=data)
-    der = openssl("pkey", "-in", args.key, "-pubout", "-outform", "DER")
-    if len(der) != 44 or not der.startswith(ED25519_SPKI):
-        raise ValueError("publisher key must be Ed25519")
-    with tempfile.TemporaryDirectory() as tmp:
-        message = Path(tmp) / "message"
-        message.write_bytes(canonical(script))
-        signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", args.key, "-in", message)
-    if len(signature) != 64:
-        raise ValueError("invalid Ed25519 signature size")
+    public_key, signature = sign_artifact(args.key, data, canonical(script), "script")
     record = (json.dumps(dict(script=script, signature=signature.hex()),
                          ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     destination = write_release(args.output, args.id, args.version,
                                 {"script": (data, 0o600),
                                  "script.json": (record, 0o600)})
-    return destination, der[len(ED25519_SPKI):].hex()
+    return destination, public_key
 
 
 def main():
@@ -83,8 +74,7 @@ def main():
                 import tomllib
             except ImportError as error:
                 raise ValueError("TOML manifests require Python 3.11+") from error
-            with args.manifest.open("rb") as manifest:
-                config = tomllib.load(manifest)
+            config = tomllib.loads(read_regular(os.path.realpath(args.manifest, strict=True), 64 * 1024).decode("utf-8"))
             if set(config) != set(FIELDS) or any(not isinstance(v, str) for v in config.values()):
                 raise ValueError("script manifest needs exactly seven string metadata fields")
             for name in FIELDS:

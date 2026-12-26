@@ -1,10 +1,16 @@
 //! Isolated signed artifact contract fixture; not an installation endpoint.
+#[cfg(test)]
+#[path = "../src/catalog_fs.rs"]
+mod catalog_fs;
 #[allow(dead_code)] // Offline fixture does not expose server receipt handling.
 #[path = "../src/modules/bundle/mod.rs"]
 mod module_bundle;
 #[cfg(test)]
 #[path = "../src/modules/catalog.rs"]
 mod module_catalog;
+#[cfg(test)]
+#[path = "../src/runtime/protected_file.rs"]
+mod protected_file;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../src/runtime/publisher_trust.rs"]

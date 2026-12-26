@@ -250,6 +250,27 @@ def scenario(work, bounded=False):
         assert len(bulk["items"])==bulk["counts"]["unobserved"]==64
         assert sum(bulk["counts"].values())==64 and not any(i["highest_candidate"] for i in bulk["items"])
         assert snapshot()==before
+        # Repeated verified releases must compare identically to point reads,
+        # without letting a stale or tampered receipt reuse another's result.
+        for i in range(60):
+            seed("probe", releases["1.0.0"][1], device=f"bulk-{i:02d}", group="big")
+        seed("probe", releases["2.0.0"][1], device="bulk-60", group="big")
+        seed("probe", tampered, device="bulk-61", group="big")
+        seed("probe", releases["1.0.0"][1], at=1, device="bulk-62", group="big")
+        before=snapshot()
+        repeated=client.request("GET",overview_route,200,path=overview_route+"?group=big&id=probe")
+        assert repeated["counts"]["candidates"]==61
+        assert repeated["counts"]["current_release_unverified"]==1
+        assert repeated["counts"]["stale"]==1 and repeated["counts"]["unobserved"]==1
+        assert sum(repeated["counts"].values())==64
+        for index in (0,59,60,61,62,63):
+            item=repeated["items"][index]
+            point=get(device=item["device"],group="big")
+            for field in ("status","last_seen_at","latest_task","observation","installed","excluded_uncomparable","excluded_policy"):
+                assert item[field]==point[field],(item["device"],field)
+            assert item["candidate_count"]==len(point["candidates"])
+            assert item["highest_candidate"]==(point["candidates"][0] if point["candidates"] else None)
+        assert snapshot()==before
         with sqlite3.connect(db) as con:
             con.execute("INSERT INTO devices(id,group_id) VALUES ('bulk-extra','big')")
             # Malformed historical action would cause a JSON query error if

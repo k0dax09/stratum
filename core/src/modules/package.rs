@@ -24,7 +24,25 @@ struct PackageEnvelope {
     artifact_base64: String,
 }
 
-fn validated_release(bytes: &[u8]) -> Result<SignedRelease, &'static str> {
+/// Captured artifact and signed metadata after bounded structural validation.
+/// The private fields prevent constructing this proof from unchecked input.
+/// Publisher signature and local policy are still checked by admission.
+pub(crate) struct ValidatedPackage {
+    signed_release: SignedRelease,
+    artifact: Vec<u8>,
+}
+
+impl ValidatedPackage {
+    pub(crate) fn signed_release(&self) -> &SignedRelease {
+        &self.signed_release
+    }
+
+    pub(crate) fn into_parts(self) -> (SignedRelease, Vec<u8>) {
+        (self.signed_release, self.artifact)
+    }
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<ValidatedPackage, &'static str> {
     if bytes.is_empty() || bytes.len() > MAX_PACKAGE {
         return Err("invalid package size");
     }
@@ -40,11 +58,14 @@ fn validated_release(bytes: &[u8]) -> Result<SignedRelease, &'static str> {
         return Err("noncanonical package artifact encoding");
     }
     module_bundle::verify_artifact(&envelope.signed_release, &artifact)?;
-    Ok(envelope.signed_release)
+    Ok(ValidatedPackage {
+        signed_release: envelope.signed_release,
+        artifact,
+    })
 }
 
 pub(crate) fn validate(bytes: &[u8]) -> Result<(), &'static str> {
-    validated_release(bytes).map(|_| ())
+    decode(bytes).map(|_| ())
 }
 
 fn open_at(
@@ -136,7 +157,7 @@ pub(crate) fn inspect(
     signer: Option<(&str, &[u8; 32])>,
 ) -> Result<Inspection, &'static str> {
     let bytes = capture(path)?;
-    let signed = validated_release(&bytes)?;
+    let (signed, _) = decode(&bytes)?.into_parts();
     let signature_verification = if let Some((publisher, key)) = signer {
         if !module_bundle::valid_id(publisher) || signed.release.publisher != publisher {
             return Err("package publisher does not match expected publisher");
@@ -243,6 +264,30 @@ mod tests {
             "not_checked"
         );
         assert!(inspect(&path, Some(("lab", &key))).is_err());
+    }
+
+    #[test]
+    fn checked_package_retains_exact_release_and_artifact_for_admission() {
+        let original = envelope("linux-x86_64-python3", b"print('probe')\n");
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let checked = decode(&bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(checked.signed_release()).unwrap(),
+            original["signed_release"]
+        );
+        let (release, artifact) = checked.into_parts();
+        assert_eq!(
+            serde_json::to_value(release).unwrap(),
+            original["signed_release"]
+        );
+        assert_eq!(artifact, b"print('probe')\n");
+        // A structurally valid package is not proof of publisher trust.
+        // In particular the fixture has a dummy signature; decode never
+        // authorizes it or modifies the original bytes.
+        assert_eq!(serde_json::to_vec(&original).unwrap(), bytes);
+        let mut bad = original;
+        bad["artifact_base64"] = json!("dGFtcGVyZWQ=");
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

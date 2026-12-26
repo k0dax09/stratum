@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
 };
@@ -299,25 +298,8 @@ pub(crate) fn read_root_policy(path: &Path, limit: usize) -> Result<Vec<u8>, &'s
         }
     }
     let first = fs::symlink_metadata(path).map_err(|_| "publisher policy unavailable")?;
-    if !first.is_file()
-        || first.uid() != 0
-        || first.permissions().mode() & 0o022 != 0
-        || first.len() > limit as u64
-    {
-        return Err("unsafe publisher policy file");
-    }
-    let file = fs::File::open(path).map_err(|_| "publisher policy unreadable")?;
-    let opened = file
-        .metadata()
-        .map_err(|_| "publisher policy unavailable")?;
-    if opened.dev() != first.dev() || opened.ino() != first.ino() {
-        return Err("publisher policy file changed");
-    }
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "publisher policy unreadable")?;
-    Ok(bytes)
+    super::protected_file::read_checked(path, 0, limit, &first)
+        .map_err(|_| "unsafe or changed publisher policy file")
 }
 pub(crate) fn module_agent_trust() -> Result<TrustStore, &'static str> {
     TrustStore::configured(

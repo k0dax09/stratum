@@ -23,6 +23,7 @@ jobs:
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+      - run: python3 tests/integration/policy-observation-query.py
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
@@ -49,17 +50,24 @@ jobs:
           cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
           python tests/integration/module-package-inspect.py
+          RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
+          python tests/integration/capacity-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report
+          python tests/integration/service-health-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-service-health
+          python tests/integration/package-checklist-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist
+          python tests/integration/maintenance-readiness-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness
+          python tests/integration/alt-platform-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-alt-platform-report
           (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           python -m pip install -r sdk/python/build-requirements.txt
           bash tests/sdk/python-wheel.sh "$PWD/sdk"
           bash tests/sdk/rust-crate.sh "$PWD"
           bash tests/sdk/go-source.sh "$PWD/sdk"
-          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry)
+          (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry test_discover_github test_review_github_candidate)
           STRATUM_CORE_BIN="$GITHUB_WORKSPACE/core/target/debug/stratum-core" cargo +stable test --locked --manifest-path core/Cargo.toml registry_builder_static_tree_is_accepted_over_https -- --ignored --nocapture
       - name: Verify API drafts and disposable local HTTPS contracts
         run: |
           python -m pip install -r tools/doc-requirements.txt
+          python tests/integration/module-registry-search.py
           python tools/generate-module-api.py --check
           python tools/check-module-api.py --require-jsonschema
           python tools/generate-admin-api.py --check
@@ -84,6 +92,7 @@ jobs:
           python tests/integration/sqlite-restore-stage.py
           python tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal
           python tests/integration/admin-api.py
+          python tests/integration/dispatch-inventory-query.py
           python tests/integration/rollout-api.py
           python tests/integration/service-operations-api.py
           python tests/integration/reconciliation-fences.py
@@ -148,6 +157,8 @@ jobs:
           test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
           bash tests/deploy/staging-safety.sh "$work/$archive/install.sh"
           bash tests/deploy/reproducible-archive.sh "$PWD/deploy/build.sh"
+          # Shared exact installed-candidate suite, also available locally.
+          bash tests/deploy/installed-release.sh "$work/$archive" "$DESTDIR" core/target/x86_64-unknown-linux-gnu/release
       - uses: actions/upload-artifact@v4
         with:
           name: stratum-linux-x86_64

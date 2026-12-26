@@ -1,4 +1,5 @@
 use super::*;
+use crate::tasks::claim::{prepare_claim, ClaimBlock};
 
 impl From<Error> for TaskError {
     fn from(error: Error) -> Self {
@@ -123,42 +124,44 @@ pub(in crate::api) async fn claim_task_capable(
     }
 
     let action: Action = serde_json::from_str(row.try_get(3)?)?;
-    if action.requires_managed_https() && !capabilities.secure_transport {
-        return finish_idle_claim(tx, &agent, now).await;
-    }
-    if !policy.permits(&action) {
-        tx.execute(
-            "UPDATE tasks SET status='failed',detail=$1,lease_until=NULL WHERE id=$2",
-            &[&MODULE_TRUST_DENIED, &id],
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO events(group_id,actor,event,object,attempt) VALUES ($1,$2,$3,$4,$5)",
-            &[
-                &agent.group,
-                &MODULE_TRUST_ACTOR,
-                &MODULE_TRUST_EVENT,
-                &id.to_string(),
-                &previous_attempt,
-            ],
-        )
-        .await?;
-        heartbeat(&tx, &agent, now, true).await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if !capabilities.permits(&action) {
-        return finish_idle_claim(tx, &agent, now).await;
-    }
-
-    let action = action
-        .for_device(agent.device)
-        .ok_or(TaskError::MissingSnapshotTarget)?;
-    let attempt = row
-        .try_get::<_, i64>(1)?
-        .checked_add(1)
-        .ok_or(TaskError::AttemptOverflow)?;
-    let lease_until = now + lease_seconds(&action);
+    let prepared = match prepare_claim(
+        id,
+        previous_attempt,
+        now,
+        agent.device,
+        action,
+        capabilities,
+        policy,
+    ) {
+        Ok(prepared) => prepared,
+        Err(ClaimBlock::Idle) => return finish_idle_claim(tx, &agent, now).await,
+        Err(ClaimBlock::TrustDenied) => {
+            tx.execute(
+                "UPDATE tasks SET status='failed',detail=$1,lease_until=NULL WHERE id=$2",
+                &[&MODULE_TRUST_DENIED, &id],
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO events(group_id,actor,event,object,attempt) VALUES ($1,$2,$3,$4,$5)",
+                &[
+                    &agent.group,
+                    &MODULE_TRUST_ACTOR,
+                    &MODULE_TRUST_EVENT,
+                    &id.to_string(),
+                    &previous_attempt,
+                ],
+            )
+            .await?;
+            heartbeat(&tx, &agent, now, true).await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
+        Err(ClaimBlock::MissingSnapshotTarget) => return Err(TaskError::MissingSnapshotTarget),
+        Err(ClaimBlock::AttemptOverflow) => return Err(TaskError::AttemptOverflow),
+    };
+    let assignment = prepared.assignment;
+    let attempt = assignment.attempt;
+    let lease_until = assignment.lease_until;
     heartbeat(&tx, &agent, now, true).await?;
     tx.execute(
         "UPDATE tasks SET status='leased',attempt=$1,lease_until=$2 WHERE id=$3",
@@ -166,7 +169,7 @@ pub(in crate::api) async fn claim_task_capable(
     )
     .await?;
     audit(&tx, &agent, "task.leased", id, attempt).await?;
-    if capabilities.artifact_retry_required && action.requires_artifact_download() {
+    if prepared.artifact_retry_audit {
         audit(
             &tx,
             &agent,
@@ -177,12 +180,7 @@ pub(in crate::api) async fn claim_task_capable(
         .await?;
     }
     tx.commit().await?;
-    Ok(Some(Assignment {
-        id,
-        attempt,
-        lease_until,
-        action,
-    }))
+    Ok(Some(assignment))
 }
 
 #[cfg(test)]
@@ -216,7 +214,7 @@ pub(in crate::api) async fn report_task_verified(
     let attempt: i64 = row.try_get(1)?;
     let detail: Option<&str> = row.try_get(2)?;
     let expiry: Option<i64> = row.try_get(3)?;
-    use super::super::report_policy::{decide, Decision, ReportSnapshot};
+    use crate::tasks::report::{decide, Decision, ReportSnapshot};
     let kind = match decide(
         ReportSnapshot {
             status,

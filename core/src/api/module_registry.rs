@@ -3,9 +3,10 @@ use super::*;
 use crate::modules::{
     package,
     registry_cache::Cache,
-    registry_index::{self, Selector, VerifiedIndex, MAX_INDEX},
+    registry_index::{self, SearchFilters, Selector, VerifiedIndex, MAX_INDEX},
     registry_transport::RegistryTransport,
 };
+use serde::Serialize;
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub(super) struct Registry {
@@ -118,10 +119,10 @@ impl Registry {
         }
         Ok(state)
     }
-    fn view(&self) -> Result<Json<Value>, ApiError> {
+    fn view(&self, filters: &SearchFilters) -> Result<Json<Value>, ApiError> {
         let state = self.snapshot()?;
         let now = registry_index::now().map_err(ApiError::internal)?;
-        Ok(Json(state.index.as_ref().map(|index| index.view(now)).unwrap_or_else(|| json!({
+        Ok(Json(state.index.as_ref().map(|index| index.search_view(now, filters)).unwrap_or_else(|| json!({
             "registry_id":self.id,"sequence":null,"generated_at":null,"expires_at":null,"status":"empty","releases":[]
         }))))
     }
@@ -181,10 +182,79 @@ fn upstream() -> ApiError {
 fn registry(app: &App) -> Result<&Registry, ApiError> {
     app.0.module_registry.as_ref().ok_or_else(unavailable)
 }
-pub(super) async fn list(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
+pub(super) async fn list(
+    actor: Actor,
+    State(app): State<App>,
+    filters: Result<Query<SearchFilters>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
-    registry(&app)?.view()
+    let Query(filters) = filters.map_err(|_| ApiError::bad("invalid registry search query"))?;
+    if !filters.valid() {
+        return Err(ApiError::bad("invalid registry search filter"));
+    }
+    registry(&app)?.view(&filters)
 }
+#[derive(Serialize)]
+pub(super) struct RegistryImportPreview {
+    sequence: u64,
+    entry: registry_index::Entry,
+    catalog_status: &'static str,
+    local_release: Option<crate::module_bundle::Release>,
+    publisher_policy: &'static str,
+    historical_version_reserved: bool,
+    import_enabled: bool,
+    package_verification: &'static str,
+}
+
+/// Advisory comparison of a fresh signed discovery selection with the
+/// currently loaded local catalog and policy. Never fetch package bytes, take
+/// an admission slot, authorize a publisher signature, or queue a task.
+pub(super) async fn preview_import(
+    actor: Actor,
+    State(app): State<App>,
+    input: Result<Json<Selector>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<RegistryImportPreview>, ApiError> {
+    actor.admin()?;
+    let service = registry(&app)?;
+    let Json(selector) = input.map_err(|_| ApiError::bad("invalid registry selector"))?;
+    if !selector.valid() {
+        return Err(ApiError::bad("invalid registry selector"));
+    }
+    let entry = service.select(&selector)?;
+    let catalog = app.module_catalog()?;
+    let trust = catalog.trust_store();
+    let local_release = catalog
+        .get_for_verification(&entry.id, &entry.version)
+        .map(|signed| signed.release.clone());
+    let catalog_status = match &local_release {
+        None => "absent",
+        Some(local)
+            if local.publisher == entry.publisher && local.sha256 == entry.artifact_sha256 =>
+        {
+            "matching_identity_and_artifact"
+        }
+        Some(_) => "conflicting_identity_or_artifact",
+    };
+    let publisher_policy = if trust.is_revoked(&entry.id) {
+        "revoked"
+    } else if trust.select(&entry.id, Some(&entry.publisher)).is_ok() {
+        "identity_allowed"
+    } else {
+        "identity_not_allowed"
+    };
+    let historical_version_reserved = trust.is_historical_version(&entry.id, &entry.version);
+    Ok(Json(RegistryImportPreview {
+        sequence: selector.sequence,
+        entry,
+        catalog_status,
+        local_release,
+        publisher_policy,
+        historical_version_reserved,
+        import_enabled: app.0.module_import_enabled,
+        package_verification: "not_checked",
+    }))
+}
+
 pub(super) async fn refresh(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
     actor.admin()?;
     let service = registry(&app)?;
@@ -228,10 +298,8 @@ pub(super) async fn import(
         {
             return Err(upstream());
         }
-        package::validate(&bytes).map_err(|_| upstream())?;
-        let input: module_import::ImportInput =
-            serde_json::from_slice(&bytes).map_err(|_| upstream())?;
-        let release = &input.signed_release.release;
+        let package = package::decode(&bytes).map_err(|_| upstream())?;
+        let release = &package.signed_release().release;
         if release.id != entry.id
             || release.version != entry.version
             || release.publisher != entry.publisher
@@ -239,7 +307,7 @@ pub(super) async fn import(
         {
             return Err(upstream());
         }
-        Ok::<_, ApiError>((input, gate, slot))
+        Ok::<_, ApiError>((module_import::AdmissionInput::Package(package), gate, slot))
     })
     .await
     .map_err(ApiError::internal)??;

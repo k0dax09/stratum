@@ -1,14 +1,32 @@
 //! SQLite agent claim/report transactions and heartbeat persistence.
-//! Shared lease policy, capability validation and task DTOs live in the parent.
+//! Policy decisions live in the task domain; this adapter owns transactions.
 use super::{
-    agent_key_active, lease_seconds,
-    report_policy::{decide, Decision, ReportSnapshot},
-    write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent, TaskError,
+    agent_key_active, write_event, ClaimCapabilities, ModuleClaimPolicy, TaskAgent, TaskError,
     ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS, MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED,
     MODULE_TRUST_EVENT,
 };
 use crate::contract::{Action, Assignment, Report};
+use crate::tasks::claim::{prepare_claim, ClaimBlock};
+use crate::tasks::report::{decide, Decision, ReportSnapshot};
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
+
+// The existing (device_id,status,id) index can return the first task for
+// each exact status without sorting every active task. Merge at most two
+// heads by ID; keep group checks in both branches and never skip a live lease.
+const CLAIM_HEAD_SQL: &str = "WITH queued AS (
+    SELECT tasks.id, attempt, lease_until, action
+    FROM tasks JOIN batches ON batches.id = tasks.batch_id
+    WHERE tasks.device_id = ?1 AND batches.group_id = ?2
+      AND tasks.status = 'queued' ORDER BY tasks.id LIMIT 1
+), leased AS (
+    SELECT tasks.id, attempt, lease_until, action
+    FROM tasks JOIN batches ON batches.id = tasks.batch_id
+    WHERE tasks.device_id = ?1 AND batches.group_id = ?2
+      AND tasks.status = 'leased' ORDER BY tasks.id LIMIT 1
+)
+SELECT id, attempt, lease_until, action FROM (
+    SELECT * FROM queued UNION ALL SELECT * FROM leased
+) ORDER BY id LIMIT 1";
 
 impl TaskAgent<'_> {
     fn require_active(&self, db: &Connection) -> Result<(), TaskError> {
@@ -55,21 +73,14 @@ pub(in crate::api) fn claim_task_verified(
     agent.require_active(&tx)?;
     let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
     let next = tx
-        .query_row(
-            "SELECT tasks.id, attempt, lease_until, action
-         FROM tasks JOIN batches ON batches.id = tasks.batch_id
-         WHERE tasks.device_id = ?1 AND batches.group_id = ?2
-           AND tasks.status IN ('queued', 'leased') ORDER BY tasks.id LIMIT 1",
-            params![agent.device, agent.group],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
+        .query_row(CLAIM_HEAD_SQL, params![agent.device, agent.group], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
         .optional()?;
     let Some((id, previous_attempt, previous_lease, payload)) = next else {
         return finish_idle_claim(tx, &agent, now);
@@ -85,39 +96,42 @@ pub(in crate::api) fn claim_task_verified(
         return finish_idle_claim(tx, &agent, now);
     }
     let action: Action = serde_json::from_str(&payload)?;
-    if action.requires_managed_https() && !capabilities.secure_transport {
-        return finish_idle_claim(tx, &agent, now);
-    }
-    if !policy.permits(&action) {
-        // Do not allocate a lease or disclose the signed action. An expired
-        // previous attempt remains in the audit and is never reissued here.
-        tx.execute(
-            "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
-            params![MODULE_TRUST_DENIED, id],
-        )?;
-        write_event(
-            &tx,
-            agent.group,
-            MODULE_TRUST_ACTOR,
-            MODULE_TRUST_EVENT,
-            &id.to_string(),
-            Some(previous_attempt),
-        )?;
-        persist_heartbeat(&tx, &agent, now, true)?;
-        tx.commit()?;
-        return Ok(None);
-    }
-    if !capabilities.permits(&action) {
-        return finish_idle_claim(tx, &agent, now);
-    }
-
-    let action = action
-        .for_device(agent.device)
-        .ok_or(TaskError::MissingSnapshotTarget)?;
-    let attempt = previous_attempt
-        .checked_add(1)
-        .ok_or(TaskError::AttemptOverflow)?;
-    let lease_until = now + lease_seconds(&action);
+    let prepared = match prepare_claim(
+        id,
+        previous_attempt,
+        now,
+        agent.device,
+        action,
+        capabilities,
+        policy,
+    ) {
+        Ok(prepared) => prepared,
+        Err(ClaimBlock::Idle) => return finish_idle_claim(tx, &agent, now),
+        Err(ClaimBlock::TrustDenied) => {
+            // Do not allocate a lease or disclose the signed action. An expired
+            // previous attempt remains in the audit and is never reissued here.
+            tx.execute(
+                "UPDATE tasks SET status='failed', detail=?1, lease_until=NULL WHERE id=?2",
+                params![MODULE_TRUST_DENIED, id],
+            )?;
+            write_event(
+                &tx,
+                agent.group,
+                MODULE_TRUST_ACTOR,
+                MODULE_TRUST_EVENT,
+                &id.to_string(),
+                Some(previous_attempt),
+            )?;
+            persist_heartbeat(&tx, &agent, now, true)?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        Err(ClaimBlock::MissingSnapshotTarget) => return Err(TaskError::MissingSnapshotTarget),
+        Err(ClaimBlock::AttemptOverflow) => return Err(TaskError::AttemptOverflow),
+    };
+    let assignment = prepared.assignment;
+    let attempt = assignment.attempt;
+    let lease_until = assignment.lease_until;
     persist_heartbeat(&tx, &agent, now, true)?;
     tx.execute(
         "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
@@ -131,7 +145,7 @@ pub(in crate::api) fn claim_task_verified(
         &id.to_string(),
         Some(attempt),
     )?;
-    if capabilities.artifact_retry_required && action.requires_artifact_download() {
+    if prepared.artifact_retry_audit {
         write_event(
             &tx,
             agent.group,
@@ -142,12 +156,7 @@ pub(in crate::api) fn claim_task_verified(
         )?;
     }
     tx.commit()?;
-    Ok(Some(Assignment {
-        id,
-        attempt,
-        lease_until,
-        action,
-    }))
+    Ok(Some(assignment))
 }
 
 pub(in crate::api) fn report_task(
@@ -203,6 +212,79 @@ pub(in crate::api) fn report_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use rusqlite::{types::Value, StatementStatus};
+
+    const BASELINE_CLAIM_HEAD: &str = "SELECT tasks.id, attempt, lease_until, action
+         FROM tasks JOIN batches ON batches.id = tasks.batch_id
+         WHERE tasks.device_id = ?1 AND batches.group_id = ?2
+           AND tasks.status IN ('queued', 'leased') ORDER BY tasks.id LIMIT 1";
+
+    fn claim_head(
+        db: &Connection,
+        sql: &str,
+        device: &str,
+        group: &str,
+    ) -> (Option<Vec<Value>>, i32) {
+        let mut statement = db.prepare(sql).unwrap();
+        let row = statement
+            .query_row(params![device, group], |row| {
+                (0..4)
+                    .map(|i| row.get(i))
+                    .collect::<rusqlite::Result<Vec<Value>>>()
+            })
+            .optional()
+            .unwrap();
+        (row, statement.get_status(StatementStatus::VmStep))
+    }
+
+    #[test]
+    fn claim_head_uses_two_indexed_status_heads_without_changing_fifo_scope() {
+        let db = scoped_fixture();
+        db.execute_batch(
+            r#"INSERT INTO devices(id,group_id) VALUES ('leased-first','lab'),('terminal','lab');
+               WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+               INSERT INTO batches(actor,request_key,group_id,action)
+               SELECT 'fixture',printf('job-%d',i),'lab','{"type":"inventory"}' FROM n;
+               INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until)
+               SELECT id,'pc',CASE WHEN id%2=0 THEN 'leased' ELSE 'queued' END,
+               CASE WHEN id%2=0 THEN 1 ELSE 0 END,CASE WHEN id%2=0 THEN 1 ELSE NULL END FROM batches;
+               INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until)
+               VALUES (1,'leased-first','leased',2,9999999999),(2,'leased-first','queued',0,NULL),
+                      (1,'terminal','applied',1,NULL),(2,'terminal','failed',1,NULL);
+               INSERT INTO batches(actor,request_key,group_id,action)
+               VALUES ('fixture','foreign','other','{"type":"inventory"}');
+               INSERT INTO tasks(batch_id,device_id,status) VALUES (20001,'peer','queued');
+               PRAGMA query_only=ON;"#,
+        ).unwrap();
+        // Includes live/expired leases, terminal-only and missing devices,
+        // foreign groups and empty matches. No filtering by lease deadline
+        // belongs in the query: the oldest live lease must block later work.
+        for device in ["pc", "leased-first", "terminal", "peer", "missing"] {
+            for group in ["lab", "other", "missing"] {
+                assert_eq!(
+                    claim_head(&db, CLAIM_HEAD_SQL, device, group).0,
+                    claim_head(&db, BASELINE_CLAIM_HEAD, device, group).0,
+                    "{device}/{group}"
+                );
+            }
+        }
+        let old = claim_head(&db, BASELINE_CLAIM_HEAD, "pc", "lab");
+        let new = claim_head(&db, CLAIM_HEAD_SQL, "pc", "lab");
+        eprintln!(
+            "SQLite {} active backlog VM steps {} -> {}",
+            rusqlite::version(),
+            old.1,
+            new.1
+        );
+        assert_eq!(new.0.unwrap()[0], Value::Integer(1));
+        assert!(
+            new.1 < old.1 / 20,
+            "FIFO selection must avoid scanning the active backlog: {} -> {}",
+            old.1,
+            new.1
+        );
+    }
 
     fn scoped_fixture() -> Connection {
         let db = Connection::open_in_memory().unwrap();

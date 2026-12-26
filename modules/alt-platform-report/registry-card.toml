@@ -1,0 +1,4 @@
+# Optional unsigned registry metadata.
+title = "ALT platform report"
+description = "Compare observed distribution, version and architecture with the ALT 11 x86_64 baseline; no repository or support claims."
+source_repo = "https://github.com/k0dax09/stratum"

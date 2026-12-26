@@ -4,7 +4,6 @@ pub(super) mod compatibility;
 #[cfg(feature = "postgres-storage")]
 pub(super) mod postgres;
 pub(super) mod reconciliation;
-mod report_policy;
 pub(super) mod service_operations;
 mod sqlite_agent;
 pub(super) mod sqlite_tasks;
@@ -90,20 +89,7 @@ pub(super) fn policy_observations(
 ) -> Result<Option<Vec<PolicyObservationRow>>> {
     // Match the transactional receipt, not the agent's wall clock or task ID.
     // Missing groups and empty groups are distinct in the same snapshot.
-    let mut query = db.prepare(
-        "SELECT d.id,d.last_seen_at,e.at,t.detail
-         FROM groups g LEFT JOIN devices d ON d.group_id=g.id
-         LEFT JOIN events e ON e.id=(
-           SELECT ev.id FROM tasks tt JOIN batches b ON b.id=tt.batch_id
-           JOIN events ev ON ev.group_id=b.group_id AND ev.event='task.applied'
-               AND ev.actor='agent/' || tt.device_id AND ev.object=CAST(tt.id AS TEXT)
-               AND ev.attempt=tt.attempt
-           WHERE tt.device_id=d.id AND b.group_id=g.id AND tt.status='applied'
-             AND json_extract(b.action,'$.type')='inventory'
-           ORDER BY ev.id DESC LIMIT 1)
-         LEFT JOIN tasks t ON t.device_id=d.id AND CAST(t.id AS TEXT)=e.object
-         WHERE g.id=?1 ORDER BY d.id",
-    )?;
+    let mut query = db.prepare(include_str!("storage/sql/policy_observations.sqlite.sql"))?;
     let mut rows = query.query([group])?;
     let mut result = Vec::new();
     let mut exists = false;
@@ -121,18 +107,7 @@ pub(super) fn policy_observations(
     Ok(exists.then_some(result))
 }
 
-/// Historical lifecycle receipt and latest assigned lifecycle task for one module.
-/// The rows are observations, not evidence that the on-device state is current.
-pub(super) struct ModuleObservationRow {
-    pub(super) id: String,
-    pub(super) last_seen_at: Option<i64>,
-    pub(super) latest_task_id: Option<i64>,
-    pub(super) latest_task_status: Option<String>,
-    pub(super) observed_task_id: Option<i64>,
-    pub(super) received_at: Option<i64>,
-    pub(super) action: Option<String>,
-    pub(super) detail: Option<String>,
-}
+pub(super) use crate::modules::observation::{ModuleObservationRow, MODULE_OVERVIEW_LIMIT};
 
 pub(super) fn module_observations(
     db: &Connection,
@@ -162,10 +137,6 @@ pub(super) fn module_observations(
     Ok(exists.then_some(result))
 }
 
-/// Read a complete small group snapshot, or refuse before loading history.
-/// The cap matches the existing managed lifecycle roster contract.
-pub(super) const MODULE_OVERVIEW_LIMIT: i64 = 64;
-
 pub(super) fn module_overview(
     db: &mut Connection,
     group: &str,
@@ -189,6 +160,17 @@ pub(super) fn module_overview(
     let now = tx.query_row("SELECT unixepoch()", [], |row| row.get::<_, i64>(0))?;
     tx.commit()?;
     Ok(rows.map(|rows| (rows, now)))
+}
+
+/// Exact compatible inventory for a previously validated roster. The
+/// dispatch path needs neither last-seen times nor os_release history.
+pub(super) fn dispatch_inventory(
+    db: &Connection,
+    group: &str,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut query = db.prepare(include_str!("storage/sql/dispatch_inventory.sqlite.sql"))?;
+    let rows = query.query_map([group], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
 }
 
 pub(super) struct DeviceCard {
@@ -260,7 +242,7 @@ pub(super) fn write_event(
     Ok(())
 }
 
-use crate::contract::{Action, Report};
+use crate::contract::Action;
 
 #[derive(Serialize)]
 pub(super) struct TaskSummary {
@@ -284,118 +266,10 @@ pub(super) struct AuditRecord {
     pub(super) at: i64,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct DispatchInput {
-    pub(super) group: String,
-    pub(super) action: Action,
-    pub(super) expected_devices: Option<Vec<String>>,
-}
-
-pub(super) struct DispatchRequest {
-    pub(super) input: DispatchInput,
-    pub(super) canonical_action: String,
-    pub(super) artifact_retry_required: bool,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(super) struct DispatchResult {
-    pub(super) batch_id: i64,
-    pub(super) task_ids: Vec<i64>,
-}
-
-// V1 terminal states remain wire-compatible. Attempt zero is reserved for
-// server cancellation: an agent report always has a positive attempt.
-pub(super) const CANCELLED_DETAIL: &str = "cancelled before first claim";
-pub(super) const CANCEL_CONFLICT: &str = "batch has already issued tasks; cannot cancel atomically";
-
-pub(super) struct CancelTask {
-    pub(super) id: i64,
-    pub(super) status: String,
-    pub(super) attempt: i64,
-    pub(super) lease_until: Option<i64>,
-    pub(super) detail: Option<String>,
-}
-
-pub(super) enum CancelState {
-    Ready,
-    AlreadyCancelled,
-    Conflict,
-}
-
-pub(super) fn cancel_state(tasks: &[CancelTask]) -> CancelState {
-    if tasks.is_empty() {
-        return CancelState::Conflict;
-    }
-    if tasks.iter().all(|task| {
-        task.status == "queued"
-            && task.attempt == 0
-            && task.lease_until.is_none()
-            && task.detail.is_none()
-    }) {
-        CancelState::Ready
-    } else if tasks.iter().all(|task| {
-        task.status == "failed"
-            && task.attempt == 0
-            && task.lease_until.is_none()
-            && task.detail.as_deref() == Some(CANCELLED_DETAIL)
-    }) {
-        CancelState::AlreadyCancelled
-    } else {
-        CancelState::Conflict
-    }
-}
-
-impl DispatchRequest {
-    pub(super) fn new(mut input: DispatchInput) -> std::result::Result<Self, super::ApiError> {
-        if !super::valid_id(&input.group) || !input.action.validate() {
-            return Err(super::ApiError::bad(
-                "invalid group identifier or action payload",
-            ));
-        }
-        let expected = if let Some(mut ids) = input.expected_devices.take() {
-            ids.sort_unstable();
-            if ids.is_empty()
-                || ids.iter().any(|id| !super::valid_id(id))
-                || ids.windows(2).any(|pair| pair[0] == pair[1])
-            {
-                return Err(super::ApiError::bad("invalid expected device set"));
-            }
-            Some(ids)
-        } else {
-            None
-        };
-        // The current exact-update action carries one snapshot receipt.
-        // A group-wide dispatch must not reuse it across multiple devices.
-        if matches!(&input.action, Action::PackageUpdateExact { .. })
-            && !matches!(expected.as_ref(), Some(ids) if ids.len() == 1)
-        {
-            return Err(super::ApiError::bad(
-                "exact update requires one explicit snapshot target",
-            ));
-        }
-        if let Action::PackageUpdateGroupExact { update } = &mut input.action {
-            // Include one receipt per frozen target, and serialize a canonical
-            // order so equivalent retries retain the original batch.
-            update
-                .targets
-                .sort_unstable_by(|a, b| a.device_id.cmp(&b.device_id));
-            let targets: Vec<_> = update.targets.iter().map(|t| t.device_id.clone()).collect();
-            if expected.as_ref() != Some(&targets) {
-                return Err(super::ApiError::bad(
-                    "group update snapshot targets differ from expected devices",
-                ));
-            }
-        }
-        let action = serde_json::to_string(&input.action).map_err(super::ApiError::internal)?;
-        input.expected_devices = expected;
-        Ok(Self {
-            input,
-            canonical_action: action,
-            artifact_retry_required: false,
-        })
-    }
-}
+pub(super) use crate::tasks::dispatch::{
+    cancel_state, CancelState, CancelTask, DispatchInput, DispatchRequest, DispatchResult,
+    CANCELLED_DETAIL, CANCEL_CONFLICT,
+};
 
 pub(super) struct TaskAgent<'a> {
     pub(super) device: &'a str,
@@ -431,247 +305,47 @@ impl From<serde_json::Error> for TaskError {
     }
 }
 
-fn validate_report_transport(payload: &str, secure: bool) -> Result<(), TaskError> {
-    if !secure && serde_json::from_str::<Action>(payload)?.requires_managed_https() {
-        return Err(TaskError::InsecureTransport);
-    }
-    Ok(())
-}
-
-fn validate_module_report(payload: &str, input: &Report) -> Result<(), TaskError> {
-    if input.outcome == crate::contract::Outcome::Applied {
-        match serde_json::from_str::<Action>(payload)? {
-            Action::ModuleInstall { release }
-                if !crate::module_bundle::valid_install_receipt(
-                    &release.release,
-                    &input.detail,
-                ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleReplace {
-                release,
-                previous,
-                restore,
-            } if !crate::module_bundle::valid_replace_receipt(
-                &release.release,
-                &previous,
-                restore,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleRemove { id, previous }
-                if !crate::module_bundle::valid_remove_receipt(&id, &previous, &input.detail) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleStatus { id }
-                if !crate::module_bundle::valid_status_receipt(&id, &input.detail) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ModuleInvoke {
-                release,
-                input: module_input,
-            } if !crate::module_bundle::valid_invoke_receipt(
-                &release.release,
-                &module_input,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            Action::ScriptRun {
-                script,
-                input: script_input,
-            } if !crate::script_release::valid_receipt(
-                &script.script,
-                &script_input,
-                &input.detail,
-            ) =>
-            {
-                return Err(TaskError::InvalidModuleReceipt)
-            }
-            _ => {}
+impl From<crate::tasks::report::ReportRejection> for TaskError {
+    fn from(error: crate::tasks::report::ReportRejection) -> Self {
+        use crate::tasks::report::ReportRejection;
+        match error {
+            ReportRejection::InvalidAction(error) => Self::InvalidAction(error),
+            ReportRejection::InvalidModuleReceipt => Self::InvalidModuleReceipt,
+            ReportRejection::InsecureTransport => Self::InsecureTransport,
+            ReportRejection::LeaseConflict => Self::LeaseConflict,
         }
     }
-    Ok(())
-}
-fn lease_seconds(action: &Action) -> i64 {
-    match action {
-        Action::PackageListInstall { .. }
-        | Action::PackageListInstallExact { .. }
-        | Action::PackageUpdateExact { .. }
-        | Action::PackageUpdateGroupExact { .. } => 1800,
-        Action::ModuleInstall { .. }
-        | Action::ModuleReplace { .. }
-        | Action::ModuleRemove { .. }
-        | Action::ModuleStatus { .. }
-        | Action::ModuleInvoke { .. }
-        | Action::ScriptRun { .. } => 150,
-        Action::PackageListCheck { .. } => 150,
-        _ => 30,
-    }
 }
 
-/// A claim-time recheck of the current verified catalog. An earlier
-/// successful dispatch does not authorize a later delivery after trust changes.
-pub(super) struct ModuleClaimPolicy<'a> {
-    catalog: Option<&'a crate::module_catalog::Catalog>,
-}
-impl<'a> ModuleClaimPolicy<'a> {
-    pub(super) fn new(catalog: Option<&'a crate::module_catalog::Catalog>) -> Self {
-        Self { catalog }
-    }
-
-    pub(super) fn permits(&self, action: &Action) -> bool {
-        let release = match action {
-            Action::ModuleInstall { release }
-            | Action::ModuleReplace { release, .. }
-            | Action::ModuleInvoke { release, .. } => release,
-            _ => return true, // status/removal and ordinary tasks remain available
-        };
-        self.catalog
-            .and_then(|catalog| catalog.get(&release.release.id, &release.release.version))
-            == Some(release)
-    }
-}
-pub(super) const MODULE_TRUST_DENIED: &str =
-    "module release is no longer trusted by the current server catalog";
-pub(super) const MODULE_TRUST_EVENT: &str = "task.module_not_trusted";
-pub(super) const MODULE_TRUST_ACTOR: &str = "server/catalog";
-pub(super) const ARTIFACT_RETRY_LEASE_EVENT: &str = "task.artifact_retry_claimed";
-
-/// Fresh capabilities on this poll; independently checked in both storage
-/// adapters. Unknown or absent headers never authorize a newer wire contract.
-#[derive(Clone, Copy, Default)]
-pub(super) struct ClaimCapabilities {
-    pub(super) secure_transport: bool,
-    pub(super) module_install: bool,
-    pub(super) script: bool,
-    pub(super) lifecycle: bool,
-    pub(super) read_report: bool,
-    pub(super) service_report: bool,
-    pub(super) artifact_retry: bool,
-    pub(super) artifact_retry_required: bool,
-}
-impl ClaimCapabilities {
-    pub(super) fn permits(&self, action: &Action) -> bool {
-        !(self.artifact_retry_required
-            && action.requires_artifact_download()
-            && !self.artifact_retry
-            || action.requires_managed_https() && !self.secure_transport
-            || action.requires_read_report() && !self.read_report
-            || action.requires_service_report() && !self.service_report
-            || matches!(action, Action::ModuleInstall { .. }) && !self.module_install
-            || matches!(action, Action::ScriptRun { .. }) && !self.script
-            || matches!(
-                action,
-                Action::ModuleReplace { .. }
-                    | Action::ModuleRemove { .. }
-                    | Action::ModuleStatus { .. }
-                    | Action::ModuleInvoke { .. }
-            ) && !self.lifecycle)
-    }
-}
-
-/// Idle polls may coalesce the persisted heartbeat; actual leases and
-/// accepted reports still record the exact database time.
-pub(super) const IDLE_HEARTBEAT_SECONDS: i64 = 10;
+pub(super) use crate::tasks::claim::{
+    ClaimCapabilities, ModuleClaimPolicy, ARTIFACT_RETRY_LEASE_EVENT, IDLE_HEARTBEAT_SECONDS,
+    MODULE_TRUST_ACTOR, MODULE_TRUST_DENIED, MODULE_TRUST_EVENT,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn claim_capabilities_do_not_offer_service_manifest_to_an_old_agent() {
-        use crate::module_bundle::{InvokeInput, Release, ReleasePin, SignedRelease};
-        let release = SignedRelease {
-            release: Release {
-                id: "report".into(),
-                version: "1.0.0".into(),
-                protocol: 1,
-                schema: "read_report".into(),
-                platform: "linux-x86_64-static".into(),
-                publisher: "lab".into(),
-                author: "Lab".into(),
-                license: "Apache-2.0".into(),
-                permissions: vec!["inventory.read".into(), "service.read".into()],
-                size: 128,
-                sha256: "ab".repeat(32),
-            },
-            signature: "11".repeat(64),
-        };
-        let old = ClaimCapabilities {
-            secure_transport: true,
-            module_install: true,
-            script: true,
-            lifecycle: true,
-            read_report: true,
-            service_report: false,
-            ..ClaimCapabilities::default()
-        };
-        let new = ClaimCapabilities {
-            service_report: true,
-            ..old
-        };
-        for action in [
-            Action::ModuleInstall {
-                release: release.clone(),
-            },
-            Action::ModuleReplace {
-                release: release.clone(),
-                previous: ReleasePin {
-                    version: "0.9.0".into(),
-                    sha256: "cd".repeat(32),
-                },
-                restore: false,
-            },
-            Action::ModuleReplace {
-                release: release.clone(),
-                previous: ReleasePin {
-                    version: "0.9.0".into(),
-                    sha256: "cd".repeat(32),
-                },
-                restore: true,
-            },
-            Action::ModuleInvoke {
-                release: release.clone(),
-                input: InvokeInput::ReadReport {
-                    inventory: true,
-                    os_release: false,
-                    packages: vec![],
-                    services: vec![],
-                },
-            },
-        ] {
-            assert!(!old.permits(&action));
-            assert!(new.permits(&action));
-        }
-        let mut legacy = release;
-        legacy.release.permissions.retain(|p| p != "service.read");
-        let install = Action::ModuleInstall { release: legacy };
-        assert!(old.permits(&install));
-        let bounded_old = ClaimCapabilities {
-            artifact_retry_required: true,
-            ..old
-        };
-        assert!(!bounded_old.permits(&install));
-        assert!(bounded_old.permits(&Action::Inventory {}));
-        assert!(bounded_old.permits(&Action::ModuleStatus {
-            id: "report".into()
-        }));
-        let bounded_new = ClaimCapabilities {
-            artifact_retry: true,
-            ..bounded_old
-        };
-        assert!(bounded_new.permits(&install));
-        assert!(old.permits(&Action::ModuleStatus {
-            id: "report".into()
-        }));
-        assert!(ClaimCapabilities::default().permits(&Action::Inventory {}));
+    fn report_rejections_map_back_to_existing_storage_errors() {
+        use crate::tasks::report::ReportRejection;
+        assert!(matches!(
+            TaskError::from(ReportRejection::InvalidModuleReceipt),
+            TaskError::InvalidModuleReceipt
+        ));
+        assert!(matches!(
+            TaskError::from(ReportRejection::InsecureTransport),
+            TaskError::InsecureTransport
+        ));
+        assert!(matches!(
+            TaskError::from(ReportRejection::LeaseConflict),
+            TaskError::LeaseConflict
+        ));
+        let error = serde_json::from_str::<Action>("malformed").unwrap_err();
+        assert!(matches!(
+            TaskError::from(ReportRejection::InvalidAction(error)),
+            TaskError::InvalidAction(_)
+        ));
     }
 
     #[test]

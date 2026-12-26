@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bound stock agent's received assignment envelope over pinned HTTPS."""
+"""Validate stock agent's received assignment envelope over pinned HTTPS."""
 
 import argparse
 import http.server
@@ -123,7 +123,7 @@ def run_case(binary, work, fixture, label, payload, chunked, accepted, expected_
         return (f"{label}: invalid response accepted or executed: exit={result.returncode}, "
                 f"reports={len(fixture.reports) - reports}, db_created={db.exists()}")
     if expected_error and expected_error not in result.stderr.decode(errors="replace"):
-        return f"{label}: unexpected error rather than assignment size refusal"
+        return f"{label}: expected assignment refusal: {expected_error}"
     print(f"PASS {label} rejected without local DB or terminal report", flush=True)
     return None
 
@@ -143,6 +143,17 @@ def scenario(binary, work):
             error = run_case(binary, work, fixture, shape + "-malformed", b'{"id":23', chunked, False)
             if error:
                 errors.append(error)
+            for field in ("id", "attempt", "lease_until"):
+                for invalid in ((-1,) if field == "lease_until" else (0, -1)):
+                    assignment = json.loads(padded_assignment(LIMIT))
+                    assignment[field] = invalid
+                    error = run_case(
+                        binary, work, fixture, f"{shape}-{field}-{invalid}",
+                        json.dumps(assignment).encode(), chunked, False,
+                        "invalid assignment envelope",
+                    )
+                    if error:
+                        errors.append(error)
         if errors:
             raise AssertionError("\n".join(errors))
         print("PASS assignment envelope size and framing checks", flush=True)

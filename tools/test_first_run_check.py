@@ -85,6 +85,29 @@ class FirstRunCheck(unittest.TestCase):
         self.assertEqual(self.pg.encode(), self.path.read_bytes())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_agent_enrollment_initial_profile(self):
+        template = (DEPLOY / "agent.env.example").read_text()
+        args = ("--profile", "agent-enroll")
+        self.check(template, *args)  # example hostname must be replaced
+        for origin in ("https://stratum.lab.test:8092", "https://192.0.2.20:8092",
+                       "https://[2001:db8::1]:8092", "https://localhost"):
+            content = template.replace("https://stratum.example:8092", origin)
+            self.check(content, *args, ok=True)
+            self.assertEqual(self.path.read_text(), content)
+        good = template.replace("https://stratum.example:8092", "https://stratum.lab.test:8092")
+        for origin in ("http://stratum.lab.test:8092", "https://", "https://a:b@host",
+                       "https://host/path", "https://host?query", "https://host:0",
+                       "https://host:65536", "https://host:", "https://[bad]:8092"):
+            self.check(good.replace("https://stratum.lab.test:8092", origin), *args)
+        for ca in ("relative.pem", "/etc/../ca.pem", "/", "/etc/stratum/ca.pem/"):
+            self.check(good.replace("/etc/stratum/ca.pem", ca), *args)
+        for addition in (f"STRATUM_CORE_AGENT_TOKEN={TOKEN}\n",
+                         "STRATUM_CORE_INVENTORY_GRANT=inventory.read\n",
+                         "STRATUM_CORE_URL=https://other.test\n",
+                         "STRATUM_CORE_AGENT_DB=/tmp/other.sqlite\n"):
+            self.check(good + addition, *args)
+        self.check(good.replace("STRATUM_CORE_CA_CERT=", "# STRATUM_CORE_CA_CERT="), *args)
+
     def test_private_regular_path_and_bounds(self):
         self.path.write_text(self.pg)
         self.path.chmod(0o644)

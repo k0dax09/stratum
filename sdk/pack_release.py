@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unicodedata
 
-from staging import _open_path, write_package, write_release
+from staging import _open_path, read_regular, write_package, write_release
 
 MAX_ARTIFACT = 8 * 1024 * 1024
 MAX_SCRIPT = 1024 * 1024
@@ -123,14 +123,15 @@ def read_signing_key(path):
         os.close(parent)
 
 
-def sign_release(path, data, release):
+def sign_artifact(path, data, message_bytes, artifact_kind):
+    """Sign a domain-specific message with one captured publisher key."""
     key = read_signing_key(path)
     whitespace = b" \t\r\n\v\f"
     normalized = key.translate(None, whitespace)
     # This is an accidental same-key disclosure guard, not a secret scanner.
     # The whitespace-normalized comparison also catches copied PEM blocks.
     if normalized and (key in data or normalized in data.translate(None, whitespace)):
-        raise ValueError("module artifact contains the signing key; no release written")
+        raise ValueError(f"{artifact_kind} artifact contains the signing key; no release written")
     # Keep both OpenSSL operations bound to the same captured bytes, and avoid
     # a second disk copy or leaking key bytes in argv. On Linux memfd allows
     # OpenSSL to read the key while preserving its normal passphrase prompt.
@@ -147,7 +148,7 @@ def sign_release(path, data, release):
             raise ValueError("publisher key must be Ed25519")
         with tempfile.TemporaryDirectory() as tmp:
             message = Path(tmp) / "message"
-            message.write_bytes(canonical(release))
+            message.write_bytes(message_bytes)
             signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", key_file, "-in", message)
         if len(signature) != 64:
             raise ValueError("invalid Ed25519 signature size")
@@ -156,9 +157,13 @@ def sign_release(path, data, release):
         os.close(descriptor)
 
 
+def sign_release(path, data, release):
+    return sign_artifact(path, data, canonical(release), "module")
+
+
 def pack(args):
-    with args.artifact.open("rb") as source:
-        data = source.read(MAX_ARTIFACT + 1)
+    # Legacy callers may explicitly select an ordinary file through a symlink.
+    data = read_regular(os.path.realpath(args.artifact, strict=True), MAX_ARTIFACT)
     return pack_bytes(args, data)
 
 
@@ -170,6 +175,7 @@ def pack_bytes(args, data):
     public_key, signature = sign_release(args.key, data, release)
     # Offline staging only: no symlink traversal or replacing an old release.
     signed = dict(release=release, signature=signature.hex())
+    receipt = {"publisher": args.publisher, "public_key": public_key}
     if args.package is not None:
         envelope = dict(signed_release=signed,
                         artifact_base64=base64.b64encode(data).decode("ascii"))
@@ -177,12 +183,15 @@ def pack_bytes(args, data):
         if len(record) > MAX_PACKAGE:
             raise ValueError("package exceeds 12 MiB")
         destination = write_package(args.package, record)
+        receipt.update(package=str(destination), package_size=len(record),
+                       package_sha256=hashlib.sha256(record).hexdigest())
     else:
         record = (json.dumps(signed, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         destination = write_release(args.output, args.id, args.version,
                                     {"module": (data, 0o700),
                                      "release.json": (record, 0o600)})
-    return destination, public_key
+        receipt["directory"] = str(destination)
+    return receipt
 
 
 def main():
@@ -207,8 +216,7 @@ def main():
                 import tomllib
             except ImportError as error:
                 raise ValueError("TOML manifests require Python 3.11+") from error
-            with args.manifest.open("rb") as manifest:
-                config = tomllib.load(manifest)
+            config = tomllib.loads(read_regular(os.path.realpath(args.manifest, strict=True), 64 * 1024).decode("utf-8"))
             if set(config) - set(fields) - {"platform", "permissions"} or not set(fields) <= set(config) or any(not isinstance(v, str) for k,v in config.items() if k != "permissions"):
                 raise ValueError("manifest needs six string metadata fields, optional platform and permissions")
             for name in fields:
@@ -224,11 +232,10 @@ def main():
         elif any(getattr(args, name) is None for name in fields):
             raise ValueError("provide --manifest or all six metadata flags")
         args.platform = args.platform or PLATFORMS[0]
-        destination, public_key = pack(args)
+        receipt = pack(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"pack-release: {error}\n")
-    print(json.dumps({"package" if args.package is not None else "directory": str(destination), "publisher": args.publisher,
-                      "public_key": public_key}))
+    print(json.dumps(receipt))
 
 
 if __name__ == "__main__":
