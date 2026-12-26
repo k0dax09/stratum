@@ -10,10 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  select:
+  build:
     runs-on: ubuntu-latest
-    outputs:
-      site: ${{ steps.paths.outputs.site }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,22 +28,12 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: python3 tools/ci_selection.py select
 
-  build:
-    needs: select
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
       - name: Require a valid site selection
         env:
-          SELECTION_RESULT: ${{ needs.select.result }}
-          SITE: ${{ needs.select.outputs.site }}
-        run: |
-          set -euo pipefail
-          test "$SELECTION_RESULT" = success
-          test "$SITE" = true || test "$SITE" = false
+          SITE: ${{ steps.paths.outputs.site }}
+        run: test "$SITE" = true || test "$SITE" = false
       - uses: actions/setup-node@v5
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
         with:
           node-version: 22
           cache: npm
@@ -67,21 +55,21 @@ jobs:
       - run: python3 -m unittest discover -s tools -p test_api_diff.py -v
       - run: python3 tools/api_diff.py docs/public/api docs/public/api --strict
       - run: npm ci --prefix docs
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
       - run: ./docs/node_modules/.bin/vitepress build docs
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
         env:
           DOCS_BASE: /stratum/
       - run: python3 tools/check-site-build.py docs/.vitepress/dist
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
       - run: node --test docs/tests/locale.test.mjs
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
       - run: node docs/tests/check-localization.mjs --require-full
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
         env:
           DOCS_BASE: /stratum/
       - name: Check repository map and privacy boundary
-        if: needs.select.outputs.site == 'true'
+        if: steps.paths.outputs.site == 'true'
         run: |
           test -f docs/.vitepress/dist/architecture/repository.html
           test ! -d docs/.vitepress/dist/private

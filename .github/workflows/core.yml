@@ -19,6 +19,7 @@ jobs:
       api: ${{ steps.paths.outputs.api }}
       package: ${{ steps.paths.outputs.package }}
       agent-package: ${{ steps.paths.outputs.agent-package }}
+      measure: ${{ steps.paths.outputs.measure }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -182,13 +183,10 @@ jobs:
           set -euo pipefail
           STRATUM_TEST_TRUST_REVIEW=1 cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core agent_preflight_checks_installed_and_removed_exact_releases_under_candidate_policy -- --nocapture | tee "$RUNNER_TEMP/trust-review-rust.log"
           STRATUM_TEST_TRUST_REVIEW_LOG="$RUNNER_TEMP/trust-review-rust.log" python tools/test_trust_review.py
-      - name: Verify rollout client and resource measurement tools
+      - name: Verify rollout client
         if: matrix.suite == 'contracts'
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s core -p test_rollout.py -v
-          (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_measure_agent test_release_summary test_fleet_diagnostic test_fleet_comparison)
-          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet-local.py --help >/dev/null
-          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet_compare.py --help >/dev/null
       - name: Verify test layout and CLI request contracts
         if: matrix.suite == 'contracts'
         run: |
@@ -199,6 +197,19 @@ jobs:
           python3 tests/test_check_layout.py
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
+
+  measure:
+    needs: select
+    if: needs.select.outputs.measure == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify resource measurement tools without compiling Rust
+        run: |
+          (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -p 'test_*.py' -v)
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/measure-agent/fleet-local.py --help >/dev/null
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/measure-agent/fleet_compare.py --help >/dev/null
+          for script in tools/measure-agent/*.sh; do bash -n "$script"; done
 
   package:
     needs: select
@@ -311,7 +322,7 @@ jobs:
 
   # Preserve the required build check; only intentional skips are accepted.
   build:
-    needs: [select, rust, sdk, api, package, agent-package]
+    needs: [select, rust, sdk, api, package, agent-package, measure]
     if: ${{ always() }}
     runs-on: ubuntu-22.04
     steps:
@@ -331,6 +342,8 @@ jobs:
           RESULT_PACKAGE: ${{ needs.package.result }}
           SELECT_AGENT_PACKAGE: ${{ needs.select.outputs.agent-package }}
           RESULT_AGENT_PACKAGE: ${{ needs.agent-package.result }}
+          SELECT_MEASURE: ${{ needs.select.outputs.measure }}
+          RESULT_MEASURE: ${{ needs.measure.result }}
         run: python3 tools/ci_selection.py gate
 
   release:

@@ -5,12 +5,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
-from ci_selection import classify, changed_paths, gate, JOBS
+from ci_selection import classify, changed_paths, gate, JOBS, LEAF_MODULES
 
 ALL = frozenset(JOBS)
-CORE = frozenset(("rust", "sdk", "api", "package", "agent-package"))
+CORE = frozenset(("rust", "sdk", "api", "package", "agent-package", "measure"))
 
 class SelectionTests(unittest.TestCase):
     def test_documentation_does_not_build_core(self):
@@ -24,8 +25,28 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(classify(["docs/LICENSE"]), {"docs", "site", "package", "agent-package"})
         self.assertEqual(classify(["sdk/LICENSE"]), CORE | {"docs"})
 
-    def test_measurement_source_runs_contracts(self):
-        self.assertEqual(classify(["tools/measure-agent/fleet_compare.py"]), {"api", "docs"})
+    def test_measurement_source_runs_only_its_own_tests(self):
+        self.assertEqual(classify(["tools/measure-agent/fleet_compare.py"]), {"measure", "docs"})
+        self.assertEqual(classify(["tools/measure-agent/alt-p11-release-case.sh"]), {"measure", "docs"})
+        self.assertEqual(classify(["tools/measure-agent/new-unknown.bin"]), ALL)
+
+    def test_module_leaf_changes_keep_every_consumer_but_skip_unrelated_jobs(self):
+        for name in ["capacity-report", "service-health", "package-checklist", "maintenance-readiness", "alt-platform-report"]:
+            for source in ("src/main.rs", "tests/contract.rs"):
+                self.assertEqual(classify([f"modules/{name}/{source}"]), {"rust", "sdk", "package", "docs"})
+            self.assertEqual(classify([f"modules/{name}/Cargo.toml"]), CORE | {"docs"})
+        self.assertEqual(classify(["modules/probe/probe.py"]), CORE | {"docs"})
+
+    def test_leaf_module_dependency_boundary(self):
+        root = Path(__file__).resolve().parents[1]
+        leaves = {root / Path(path).parent.parent for path in LEAF_MODULES}
+        names = {tomllib.loads((leaf / "Cargo.toml").read_text())["package"]["name"] for leaf in leaves}
+        lock = tomllib.loads((root / "Cargo.lock").read_text())
+        self.assertEqual(len(names), 5)
+        for package in lock["package"]:
+            deps = {item.split()[0] for item in package.get("dependencies", [])}
+            self.assertFalse(deps & names, f"{package['name']} depends on a selectively tested leaf module")
+        self.assertTrue(all((root / path).is_file() for path in LEAF_MODULES))
 
     def test_shared_and_unknown_inputs_force_full(self):
         for path in ["docs/public/api/admin-draft.openapi.json", ".github/workflows/core.yml", "tools/ci_selection.py", "unrecognized/file", "tools/measure-agent/evidence/not-prose.py", "docs/unrecognized.py"]:

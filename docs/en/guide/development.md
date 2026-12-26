@@ -52,9 +52,11 @@ For ordinary changes, CI compares the resulting Git tree with the base
 revision rather than only the last commit. README and measurement results
 do not rebuild the core; documentation is always validated, and the site
 is rebuilt when its content changes. License changes verify the relevant
-archives; measurement-tool changes run contract checks.
-Core, SDK, modules and tests still run together because they share
-dependencies. Unknown paths, unavailable comparison bases, manual runs
+archives; measurement-tool changes run their Python and shell checks
+without compiling Rust. Changes to the five built-in advisory module
+programs run workspace, SDK and installed-release tests, but not unrelated
+API and agent archive checks. Other core, SDK, manifest and test changes
+run together because they share dependencies. Unknown paths, unavailable comparison bases, manual runs
 and release tags run the full core verification suite. The final
 `build` check accepts only successful selected jobs and intentional skips.
 

@@ -7,10 +7,21 @@ import re
 import subprocess
 import sys
 
-CORE = frozenset(("rust", "sdk", "api", "package", "agent-package"))
+CORE = frozenset(("rust", "sdk", "api", "package", "agent-package", "measure"))
 JOBS = CORE | {"docs", "site"}
 PACKAGES = frozenset(("package", "agent-package"))
 SHA = re.compile(r"[0-9a-f]{40}")
+# Leaf program bodies have no dependency edge into the core or API fixtures.
+# The SDK and installed-release suites execute the actual five module binaries.
+# Manifests, registry metadata, other modules and new paths retain full checks.
+LEAF_MODULES = frozenset(
+    f"modules/{module}/{file}"
+    for module in (
+        "capacity-report", "service-health", "package-checklist",
+        "maintenance-readiness", "alt-platform-report",
+    )
+    for file in ("src/main.rs", "tests/contract.rs")
+)
 
 
 def classify(paths):
@@ -37,7 +48,12 @@ def classify(paths):
             if not path.endswith((".md", ".json", ".jsonl")):
                 return JOBS
         elif path.startswith("tools/measure-agent/"):
-            selected.add("api")
+            relative = path.removeprefix("tools/measure-agent/")
+            if "/" in relative or not relative.endswith((".py", ".sh")):
+                return JOBS
+            selected.add("measure")
+        elif path in LEAF_MODULES:
+            selected.update(("rust", "sdk", "package"))
         elif path in {"Cargo.toml", "Cargo.lock", "cli"} or path.startswith(
             (".cargo/", "core/", "sdk/", "modules/", "deploy/", "tests/")
         ):
