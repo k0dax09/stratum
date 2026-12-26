@@ -9,6 +9,9 @@ mod module_bundle;
 #[path = "../src/modules/catalog.rs"]
 mod module_catalog;
 #[cfg(test)]
+#[path = "../src/runtime/protected_file.rs"]
+mod protected_file;
+#[cfg(test)]
 #[allow(dead_code)]
 #[path = "../src/runtime/publisher_trust.rs"]
 mod publisher_trust;
