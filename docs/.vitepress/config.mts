@@ -6,7 +6,48 @@ export default defineConfig({
   lang: 'ru-RU',
   base: process.env.DOCS_BASE || '/',
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}stratum.svg` }]],
-  srcExclude: ["private/**"],
+  srcExclude: ["private/**", "tests/**"],
+  locales: {
+    root: { label: 'Русский', lang: 'ru-RU' },
+    en: {
+      label: 'English', lang: 'en-US', description: 'Stratum documentation',
+      themeConfig: {
+        i18nRouting: false,
+        logoLink: `${process.env.DOCS_BASE || '/'}en/`,
+        nav: [
+          { text: 'Documentation', link: '/en/documentation/' },
+          { text: 'Roadmap (RU)', link: '/roadmap' },
+          { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
+        ],
+        sidebar: [
+          { text: 'Getting started', items: [
+            { text: 'Overview', link: '/en/documentation/' },
+            { text: 'First run', link: '/en/guide/first-run' },
+            { text: 'Installation and agents', link: '/en/guide/installation' },
+          ] },
+          { text: 'Architecture', items: [
+            { text: 'Repository structure', link: '/en/architecture/repository' },
+            { text: 'Core scope', link: '/en/core-scope' },
+            { text: 'Client transport boundary', link: '/en/architecture/client-transport' },
+            { text: 'Report decision parity', link: '/en/architecture/report-policy' },
+          ] },
+          { text: 'Project and plans', items: [
+            { text: 'Project', link: '/en/project' },
+            { text: 'Rollout plan', link: '/en/rollout' },
+            { text: 'Comparative experiment', link: '/en/experiment' },
+            { text: 'Technical references', link: '/en/references' },
+          ] },
+        ],
+        outline: { label: 'On this page', level: [2, 3] },
+        docFooter: { prev: 'Previous', next: 'Next' },
+        darkModeSwitchLabel: 'Theme',
+        lightModeSwitchTitle: 'Light theme',
+        darkModeSwitchTitle: 'Dark theme',
+        sidebarMenuLabel: 'Menu',
+        returnToTopLabel: 'Back to top',
+      },
+    },
+  },
   markdown: {
     config(md) {
       md.core.ruler.after('inline', 'task-checkboxes', ({ tokens, Token }) => {
@@ -30,14 +71,15 @@ export default defineConfig({
     },
   },
   themeConfig: {
+    i18nRouting: false,
     logo: '/stratum.svg',
-    logoLink: process.env.DOCS_BASE || '/',
+    logoLink: `${process.env.DOCS_BASE || '/'}?lang=ru`,
     nav: [
       { text: 'Документация', link: '/documentation/' },
       { text: 'Дорожная карта', link: '/roadmap' },
       { text: 'GitHub', link: 'https://github.com/k0dax09/stratum' },
     ],
-    search: { provider: 'local', options: { translations: {
+    search: { provider: 'local', options: { locales: { en: { translations: { button: { buttonText: 'Search', buttonAriaLabel: 'Search documentation' }, modal: { noResultsText: 'No results found', resetButtonTitle: 'Reset search', footer: { selectText: 'select', navigateText: 'navigate', closeText: 'close' } } } } }, translations: {
       button: { buttonText: 'Поиск', buttonAriaLabel: 'Поиск по документации' },
       modal: {
         noResultsText: 'Ничего не найдено',

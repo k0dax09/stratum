@@ -1,24 +1,29 @@
 <script setup lang="ts">
-import { withBase } from 'vitepress'
+import { computed } from 'vue'
+import { useData, withBase } from 'vitepress'
 import ThemeSelector from './ThemeSelector.vue'
+import LanguageSelector from './LanguageSelector.vue'
+const { lang } = useData()
+const en = computed(() => lang.value.startsWith('en'))
+const prefix = computed(() => en.value ? '/en' : '')
 </script>
 
 <template>
   <div class="stratum-landing">
 
-<header class="site-header frame"><a class="brand" :href="withBase('/')" aria-label="Stratum"><img :src="withBase('/stratum.svg')" alt="">Stratum</a>
-<nav aria-label="Основная навигация"><a :href="withBase('/documentation/')">Документация</a><a :href="withBase('/roadmap.html')">Дорожная карта</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
+<header class="site-header frame"><a class="brand" :href="withBase(en ? '/en/' : '/?lang=ru')" aria-label="Stratum"><img :src="withBase('/stratum.svg')" alt="">Stratum</a>
+<nav :aria-label="en ? 'Main navigation' : 'Основная навигация'"><a :href="withBase(prefix + '/documentation/')">{{ en ? "Documentation" : "Документация" }}</a><a :href="withBase('/roadmap.html')">{{ en ? "Roadmap (RU)" : "Дорожная карта" }}</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
 <ThemeSelector id-prefix="landing" />
 </nav></header>
 <main class="frame">
 <section class="hero">
 <div class="copy">
 <h1>Stratum</h1>
-<h2>Управление Linux-инфраструктурой</h2>
-<p>Задачи, группы устройств и подписанные модули. Единое открытое ядро.</p>
-<div class="actions"><a class="button" :href="withBase('/documentation/')">Документация <span aria-hidden="true">→</span></a><a class="link" href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a></div>
+<h2>{{ en ? "Linux infrastructure management" : "Управление Linux-инфраструктурой" }}</h2>
+<p>{{ en ? "Tasks, device groups and signed modules. One open-source core." : "Задачи, группы устройств и подписанные модули. Единое открытое ядро." }}</p>
+<div class="actions"><a class="button" :href="withBase(prefix + '/documentation/')">{{ en ? "Documentation" : "Документация" }} <span aria-hidden="true">→</span></a><a class="link" href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a></div>
 </div>
-<svg class="network" viewBox="0 0 600 530" role="img" aria-label="Изометрическая композиция из связанных узлов архитектуры Stratum">
+<svg class="network" viewBox="0 0 600 530" role="img" :aria-label="en ? 'Isometric network of connected Stratum architecture nodes' : 'Изометрическая композиция из связанных узлов архитектуры Stratum'">
 <g class="grid" fill="none" stroke-width="1.15" stroke-dasharray="4 6"><path d="M300 33 55 172 55 376 300 514 550 376 550 172 300 33M300 33V514M55 172l245 138 250-138M55 376l245-139 250 139M55 274l245-138 250 138M178 102l245 138v204M423 102 178 240v204"/></g>
 <g class="trace" fill="none" stroke-width="2.2" stroke-linejoin="round"><path d="M300 162V252M300 312 124 410M300 312l178 100"/></g>
 <g class="junction"><circle cx="300" cy="211" r="4"/><circle cx="211" cy="361" r="4"/><circle cx="389" cy="362" r="4"/><circle cx="300" cy="33" r="3"/><circle cx="55" cy="172" r="3"/><circle cx="550" cy="172" r="3"/><circle cx="300" cy="514" r="3"/></g>
@@ -33,9 +38,9 @@ import ThemeSelector from './ThemeSelector.vue'
 <g transform="translate(178 296)"><use href="#node-side" class="baseEdge"/><use href="#node-top" class="base"/></g>
 </g></svg>
 </section>
-<section class="facts" aria-label="Технологии проекта"><span>Ядро на Rust</span><span>ALT p11</span><span>Модульная архитектура</span></section>
+<section class="facts" :aria-label="en ? 'Project technologies' : 'Технологии проекта'"><span>{{ en ? "Rust core" : "Ядро на Rust" }}</span><span>ALT p11</span><span>{{ en ? "Modular architecture" : "Модульная архитектура" }}</span></section>
 </main>
-<footer class="frame"><span>Stratum — открытый технический проект</span><a href="https://github.com/k0dax09/stratum">GitHub ↗</a></footer>
+<footer class="frame"><span>{{ en ? "Stratum — an open technical project" : "Stratum — открытый технический проект" }}</span><LanguageSelector /><a href="https://github.com/k0dax09/stratum">GitHub ↗</a></footer>
   </div>
 </template>
 
