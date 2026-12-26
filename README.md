@@ -1,6 +1,6 @@
 # Stratum
 
-[Русский](README.ru.md) · [Documentation (Russian)](https://k0dax09.github.io/stratum/) · [Roadmap](docs/roadmap.md)
+[Русский](README.ru.md) · [Documentation](https://k0dax09.github.io/stratum/en/) · [Roadmap](docs/en/roadmap.md)
 
 [![Core CI](https://github.com/k0dax09/stratum/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/k0dax09/stratum/actions/workflows/core.yml)
 
@@ -16,12 +16,12 @@ The project is in active development. **ALT Linux p11 is the first tested platfo
 - CLI; signed module catalog, read-only exact `module-install-preview` before explicitly requested install, explicit install/update/rollback/remove/restore, external JSON contracts and Rust, Python and Go SDKs. Modules are separately executed. Python uses an optional isolated runtime. Bash and Lua are separate signed automation scripts, not installed modules. An offline author starter creates TOML manifests and local SDK projects without signing or deploying them. The offline author CLI `sdk/stratum_module.py init` supports interactive/noninteractive setup; `check` reviews exact unsigned release metadata and artifact without a key or writes, and `pack` can pin that reviewed unsigned digest before signing. Optional registry card metadata is separate from the V1 publisher signature. Module packers refuse artifacts containing the actual signing key; review other secrets separately. Authors can package the result into one portable `.stratummod` JSON file using the SDK; `stratumctl module-import FILE.stratummod` imports through the existing authenticated HTTPS catalog API (legacy directory staging remains supported). `stratumctl module-package-inspect FILE.stratummod` reads metadata and checks artifact shape/digest offline; optional expected publisher and public key verify the signature, never server admission policy. Historical lifecycle receipts can be read per device through `module-observations`, without dispatching new tasks. Admins can compare one device's recent exact receipt with later verified local releases using `module-update-candidates GROUP ID DEVICE`; permission changes are shown, no automatic refresh or install. `module-update-overview GROUP ID` gives complete status counts and highest eligible local candidate per device for groups up to 64; larger groups are explicitly rejected, not truncated. The CLI `module-transition-plan` reviews exact previous receipts; optional `--expect-device ID` pins the full reviewed roster in the existing lifecycle writers.
 - Experimental opt-in signed external registry discovery: cached exact index, independent pinned registry key and explicit package import through existing publisher admission. Offline maintainer builder produces a signed, ready-to-host static directory; no public host or network publication yet.
 - Local catalog search by verified signed metadata, explicit publisher/module revocation, pinned historical key rotation, reviewed policy revisions and read-only agent trust preflight/observations. Typed read-only systemd service observations are implemented with explicit local grants and compatibility gates; distributed ALT acceptance for the newer workflows remains pending.
-- Four generated draft HTTP API specifications describe all 60 current HTTP operations. The signed catalog is global; assignment and receipts are scoped by group. An offline roster review compares catalog and agent candidate trust plans without applying them. Optional bounded artifact transfers negotiate support; default mode preserves the prior transfer protocol. Two stock binary versions passed a local HTTPS/SQLite upgrade test, not yet target-fleet acceptance.
+- Four generated draft HTTP API specifications describe all 61 current HTTP operations. The signed catalog is global; assignment and receipts are scoped by group. An offline roster review compares catalog and agent candidate trust plans without applying them. Optional bounded artifact transfers negotiate support; default mode preserves the prior transfer protocol. Two stock binary versions passed a local HTTPS/SQLite upgrade test, not yet target-fleet acceptance.
 - Signed offline ALT RPM delivery tested in QEMU. Exact package installation/update and snapshot recovery have been demonstrated using disposable packages and guests. A connected ALT p11 Btrfs QEMU test also verified real snapshot-bound update, restored root and a signed recovery proof through the stock agent; the device fence remains closed. The privileged helper and VM recovery are **experimental**, not a production rollback service.
 
 ### Local release-candidate boundary
 
-The current candidate adds a read-only group fence index, privacy-safe local support export, and pinned non-activating SQLite v0/v1 restore staging. The signed-module/offline-queue cloud fixture passed import, installation, reconnection and audit; restricted cloud sandbox execution was correctly refused, and live PostgreSQL was unavailable (AF_UNIX denied). Historical ALT p11 QEMU evidence does not establish native acceptance of this exact candidate. Experimental service-operation profile 2 requires signed leases, separately pinned root policy and no-NIC loopback lab testing; it is not deployed. [Exact local candidate workflow and native acceptance gates](docs/guide/alpha-candidate.md).
+The current candidate adds a read-only group fence index, privacy-safe local support export, and pinned non-activating SQLite v0/v1 restore staging. The signed-module/offline-queue cloud fixture passed import, installation, reconnection and audit; restricted cloud sandbox execution was correctly refused, and live PostgreSQL was unavailable (AF_UNIX denied). Historical ALT p11 QEMU evidence does not establish native acceptance of this exact candidate. Experimental service-operation profile 2 requires signed leases, separately pinned root policy and no-NIC loopback lab testing; it is not deployed. [Exact local candidate workflow and native acceptance gates](docs/en/guide/alpha-candidate.md).
 
 ### Resource measurements
 
@@ -35,7 +35,7 @@ A release agent was measured in two isolated QEMU guests with two vCPUs each. Th
 
 Peak lifetime RSS: **7.50 MiB**. These are agent-process measurements in a VM, not whole-system or physical-fleet results. [Method and evidence](tools/measure-agent/README.md).
 
-A separate same-host Debian diagnostic with 32 agents compared three paired 60-second idle windows: coalesced SQLite heartbeats reduced median server `/proc/PID/io:write_bytes` by **76.66%** (5,193,728 → 1,212,416 bytes), with 384 inventory tasks confirmed once each. This is not direct SSD wear, physical-fleet, ALT or PostgreSQL evidence. A separate 128-agent same-host diagnostic used a median 15.2 MiB server RSS and 6.42% of one CPU core; 1,344 inventory tasks passed across nine 32/64/128-agent runs. [Current status](docs/guide/status.md).
+A separate same-host Debian diagnostic with 32 agents compared three paired 60-second idle windows: coalesced SQLite heartbeats reduced median server `/proc/PID/io:write_bytes` by **76.66%** (5,193,728 → 1,212,416 bytes), with 384 inventory tasks confirmed once each. This is not direct SSD wear, physical-fleet, ALT or PostgreSQL evidence. A separate 128-agent same-host diagnostic used a median 15.2 MiB server RSS and 6.42% of one CPU core; 1,344 inventory tasks passed across nine 32/64/128-agent runs. [Current status](docs/en/guide/status.md).
 
 An optional `release-compact` profile reduced the executable by 48.8% on the measured same-source build. Separate paired Debian measurements found 13.8–17.5% lower median single-agent RSS and 22.7% lower server RSS with 32 agents; the normal deployment profile remains unchanged. [Method and exact binary fingerprints](tools/measure-agent/README.md).
 
@@ -72,12 +72,12 @@ tools/verify-local.sh --live --release --docs-build --sdk-starters
 
 ## Documentation
 
-- [Current status and limitations](docs/guide/status.md)
-- [Installation and migration](docs/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
-- [CLI and group reports](docs/guide/cli.md)
-- [Repository structure](docs/architecture/repository.md) · [Development and verification guide (Russian)](docs/guide/development.md)
-- [Core architecture](docs/architecture/core.md) · [Module contracts](docs/architecture/modules.md) · [SDK](sdk/README.md)
-- [Draft HTTP API](docs/api/index.md) · [Roadmap](docs/roadmap.md) · [Historical test records](docs/prototype.md)
+- [Current status and limitations](docs/en/guide/status.md)
+- [Installation and migration](docs/en/guide/installation.md) · [ALT RPM delivery](deploy/rpm/README.md)
+- [CLI and group reports](docs/en/guide/cli.md)
+- [Repository structure](docs/en/architecture/repository.md) · [Development and verification guide](docs/en/guide/development.md)
+- [Core architecture](docs/en/architecture/core.md) · [Module contracts](docs/en/architecture/modules.md) · [SDK](sdk/README.md)
+- [Draft HTTP API](docs/en/api/index.md) · [Roadmap](docs/en/roadmap.md) · [Historical test records](docs/en/prototype.md)
 
 The API and the SDKs are not declared stable yet. Public module publishing, coordinated agent policy deployment, production snapshot integration, real-fleet rollout and additional Linux distributions remain planned.
 

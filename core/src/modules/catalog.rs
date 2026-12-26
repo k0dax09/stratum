@@ -1,5 +1,5 @@
 //! A server-controlled catalog. No network lookups or arbitrary client paths.
-use crate::catalog_fs::{real_directory, safe_read, visit_releases};
+use crate::catalog_fs::{real_directory, safe_open, safe_read, visit_releases};
 use crate::module_bundle::{self, Release, SignedRelease, MAX_ARTIFACT};
 use crate::publisher_trust::TrustStore;
 use serde::{Deserialize, Serialize};
@@ -108,9 +108,22 @@ impl Catalog {
                 return Err("catalog path differs from signed release");
             }
             let executable = directory.join("module");
-            let bytes = safe_read(&executable, MAX_ARTIFACT)?;
-            let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
-            module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
+            if module_bundle::RuntimeKind::from_platform(&signed.release.platform)
+                == Some(module_bundle::RuntimeKind::Static)
+            {
+                let file = safe_open(&executable, MAX_ARTIFACT)?;
+                let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
+                module_bundle::verify_static_bundle_reader(&signed, &publisher, &key, file)
+                    .map_err(|error| match error {
+                        module_bundle::ArtifactStreamError::Read => "cannot read catalog file",
+                        module_bundle::ArtifactStreamError::Oversized => "oversized catalog file",
+                        module_bundle::ArtifactStreamError::Verification(reason) => reason,
+                    })?;
+            } else {
+                let bytes = safe_read(&executable, MAX_ARTIFACT)?;
+                let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
+                module_bundle::verify_bundle(&signed, &publisher, &key, &bytes)?;
+            }
             let admission = AdmissionRecord::read(directory, &signed.release)?;
             if entries
                 .insert(

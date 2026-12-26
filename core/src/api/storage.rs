@@ -19,18 +19,17 @@ pub(super) struct ScopedIdentity {
 }
 
 pub(super) fn active_identity(db: &Connection, digest: &[u8]) -> Result<Option<ScopedIdentity>> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT id, role, group_id FROM identities WHERE digest = ?1
          AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys WHERE digest = ?1)",
-        [digest],
-        |row| {
-            Ok(ScopedIdentity {
-                id: row.get(0)?,
-                role: row.get(1)?,
-                group: row.get(2)?,
-            })
-        },
-    )
+    )?
+    .query_row([digest], |row| {
+        Ok(ScopedIdentity {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            group: row.get(2)?,
+        })
+    })
     .optional()
 }
 
@@ -216,15 +215,16 @@ pub(super) fn agent_key_active(
     device: &str,
     group: &str,
 ) -> Result<bool> {
-    db.query_row(
+    // Reuse only the parameterized SQL program; authorization is evaluated
+    // against the current transaction on every invocation.
+    db.prepare_cached(
         "SELECT EXISTS(
             SELECT 1 FROM identities i JOIN devices d ON d.id=i.id AND d.group_id=i.group_id
             WHERE i.digest=?1 AND i.role='agent' AND i.id=?2 AND i.group_id=?3
               AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest)
          )",
-        params![credential, device, group],
-        |row| row.get(0),
-    )
+    )?
+    .query_row(params![credential, device, group], |row| row.get(0))
 }
 
 pub(super) fn write_event(
@@ -235,10 +235,10 @@ pub(super) fn write_event(
     object: &str,
     attempt: Option<i64>,
 ) -> Result<()> {
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO events (group_id, actor, event, object, attempt) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![group, actor, kind, object, attempt],
-    )?;
+    )?
+    .execute(params![group, actor, kind, object, attempt])?;
     Ok(())
 }
 

@@ -23,7 +23,7 @@ class Page(HTMLParser):
             self.ids.add(attrs["id"])
         if tag == "a" and attrs.get("href"):
             self.links.append(attrs["href"])
-            if "title" in (attrs.get("class") or "").split():
+            if {"title", "brand"}.intersection((attrs.get("class") or "").split()):
                 self.brand_links.append(attrs["href"])
         if tag == "input" and attrs.get("type") == "radio" and (attrs.get("name") or "").endswith("-theme-mode"):
             self.theme_modes.add(attrs.get("value"))
@@ -41,6 +41,14 @@ def verify(dist, base):
     for route in ("architecture/core.html", "architecture/modules.html",
                   "guide/first-run.html", "modules/catalog.html", "rollout.html"):
         assert "stratum-diagram" in pages[route].classes, f"Missing diagram: {route}"
+    en_home = pages["en/index.html"]
+    assert "stratum-landing" in en_home.classes, "English landing page missing"
+    assert base + "en/documentation/" in en_home.links, "English homepage must link to English docs"
+    assert base + "en/roadmap.html" in en_home.links, "English homepage must link to English roadmap"
+    for route in ("documentation/index.html", "architecture/core.html",
+                  "architecture/modules.html", "guide/first-run.html",
+                  "modules/catalog.html", "rollout.html"):
+        assert "stratum-diagram" in pages["en/" + route].classes, f"Missing English diagram: {route}"
     assert (dist / "stratum.svg").is_file()
     assert not (dist / "private").exists(), "Private documentation was built"
     css = "".join(p.read_text(encoding="utf-8") for p in (dist / "assets").glob("*.css"))
@@ -53,8 +61,11 @@ def verify(dist, base):
             continue
         if page.theme_modes != {"auto", "light", "dark"}:
             failures.append(f"{route}: missing shared three-state theme selector")
-        if route != "index.html" and base not in page.brand_links:
-            failures.append(f"{route}: logo must link to homepage")
+        expected_home = base + ("en/" if route.startswith("en/") else "?lang=ru")
+        if expected_home not in page.brand_links:
+            failures.append(f"{route}: logo must link to locale homepage")
+        if "language-control" not in page.classes:
+            failures.append(f"{route}: missing language selector")
     for route, page in pages.items():
         if route == "404.html":
             continue

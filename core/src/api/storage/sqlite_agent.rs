@@ -39,17 +39,17 @@ impl TaskAgent<'_> {
 }
 
 fn persist_heartbeat(db: &Connection, agent: &TaskAgent<'_>, now: i64, force: bool) -> Result<()> {
-    db.execute(
+    db.prepare_cached(
         "UPDATE devices SET last_seen_at=?1 WHERE id=?2 AND group_id=?3
          AND (?4 OR last_seen_at IS NULL OR last_seen_at<=?5 OR last_seen_at>?1)",
-        params![
-            now,
-            agent.device,
-            agent.group,
-            force,
-            now.saturating_sub(IDLE_HEARTBEAT_SECONDS)
-        ],
-    )?;
+    )?
+    .execute(params![
+        now,
+        agent.device,
+        agent.group,
+        force,
+        now.saturating_sub(IDLE_HEARTBEAT_SECONDS)
+    ])?;
     Ok(())
 }
 
@@ -71,9 +71,12 @@ pub(in crate::api) fn claim_task_verified(
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
-    let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let now: i64 = tx
+        .prepare_cached("SELECT unixepoch()")?
+        .query_row([], |row| row.get(0))?;
     let next = tx
-        .query_row(CLAIM_HEAD_SQL, params![agent.device, agent.group], |row| {
+        .prepare_cached(CLAIM_HEAD_SQL)?
+        .query_row(params![agent.device, agent.group], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -133,10 +136,10 @@ pub(in crate::api) fn claim_task_verified(
     let attempt = assignment.attempt;
     let lease_until = assignment.lease_until;
     persist_heartbeat(&tx, &agent, now, true)?;
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE tasks SET status = 'leased', attempt = ?1, lease_until = ?2 WHERE id = ?3",
-        params![attempt, lease_until, id],
-    )?;
+    )?
+    .execute(params![attempt, lease_until, id])?;
     write_event(
         &tx,
         agent.group,
@@ -168,8 +171,9 @@ pub(in crate::api) fn report_task(
 ) -> Result<(), TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
-    let row = tx.query_row(
+    let row = tx.prepare_cached(
         "SELECT t.status,t.attempt,t.detail,t.lease_until > unixepoch(),b.action FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3",
+    )?.query_row(
         params![id, agent.device, agent.group],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,row.get::<_,String>(4)?)),
     ).optional()?.ok_or(TaskError::Missing)?;
@@ -189,14 +193,14 @@ pub(in crate::api) fn report_task(
         Decision::Commit { audit_event } => audit_event,
     };
     let outcome = input.outcome.as_str();
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE tasks SET status = ?1, detail = ?2, lease_until = NULL WHERE id = ?3",
-        params![outcome, input.detail, id],
-    )?;
-    tx.execute(
+    )?
+    .execute(params![outcome, input.detail, id])?;
+    tx.prepare_cached(
         "UPDATE devices SET last_seen_at = unixepoch() WHERE id = ?1 AND group_id = ?2",
-        params![agent.device, agent.group],
-    )?;
+    )?
+    .execute(params![agent.device, agent.group])?;
     write_event(
         &tx,
         agent.group,
@@ -497,5 +501,195 @@ mod tests {
             .unwrap();
         assert!(matches!(claim(&mut db), Err(TaskError::InactiveKey)));
         assert_eq!(count(&db), 2);
+    }
+
+    #[test]
+    fn repeated_idle_claim_reuses_bounded_statements_without_reusing_authorization() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        db.execute("INSERT INTO groups VALUES ('cache-lab')", [])
+            .unwrap();
+        let devices: Vec<_> = (1..=16u8).map(|i| (format!("pc{i:02}"), [i])).collect();
+        for (device, digest) in &devices {
+            db.execute(
+                "INSERT INTO devices(id,group_id) VALUES (?1,'cache-lab')",
+                [device],
+            )
+            .unwrap();
+            db.execute("INSERT INTO identities(digest,id,role,group_id) VALUES (?1,?2,'agent','cache-lab')", params![digest, device]).unwrap();
+        }
+        let policy = ModuleClaimPolicy::new(None);
+        let claim = |db: &mut Connection, device: &str, digest: &[u8]| {
+            claim_task_verified(
+                db,
+                TaskAgent {
+                    device,
+                    group: "cache-lab",
+                    credential: digest,
+                    audit_actor: "agent/test",
+                },
+                ClaimCapabilities::default(),
+                &policy,
+            )
+        };
+        let bench = std::env::var_os("STRATUM_BENCH_IDLE_CLAIM").is_some();
+        let rounds = if bench { 500 } else { 2 };
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            for (device, digest) in &devices {
+                assert!(claim(&mut db, device, digest).unwrap().is_none());
+            }
+        }
+        if bench {
+            eprintln!(
+                "SQLite {} idle claims {} elapsed_ms={:.3}",
+                rusqlite::version(),
+                rounds * devices.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let count = live_statements(&db);
+        assert!(
+            (4..=16).contains(&count),
+            "expected bounded hot statements, got {count}"
+        );
+        db.execute(
+            "INSERT INTO revoked_agent_keys(digest) VALUES (?1)",
+            [&devices[0].1],
+        )
+        .unwrap();
+        assert!(matches!(
+            claim(&mut db, &devices[0].0, &devices[0].1),
+            Err(TaskError::InactiveKey)
+        ));
+        assert!(matches!(
+            claim(&mut db, &devices[1].0, &devices[0].1),
+            Err(TaskError::InactiveKey)
+        ));
+        assert!(claim(&mut db, &devices[1].0, &devices[1].1)
+            .unwrap()
+            .is_none());
+    }
+
+    // Prepared statements are SQLite VM programs, not cached rows or trust.
+    // SQLite's own iterator counts only currently live statements.
+    fn live_statements(db: &Connection) -> usize {
+        let mut count = 0;
+        unsafe {
+            let handle = db.handle();
+            let mut statement = std::ptr::null_mut();
+            loop {
+                statement = rusqlite::ffi::sqlite3_next_stmt(handle, statement);
+                if statement.is_null() {
+                    break;
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn complete_agent_cycle_reuses_sql_and_preserves_receipts() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        db.execute("INSERT INTO groups VALUES ('cycle')", [])
+            .unwrap();
+        let devices: Vec<_> = (1..=16u8).map(|i| (format!("pc{i:02}"), [i])).collect();
+        for (device, digest) in &devices {
+            db.execute(
+                "INSERT INTO devices(id,group_id) VALUES (?1,'cycle')",
+                [device],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO identities(digest,id,role,group_id) VALUES (?1,?2,'agent','cycle')",
+                params![digest, device],
+            )
+            .unwrap();
+        }
+        let bench = std::env::var_os("STRATUM_BENCH_AGENT_CYCLE").is_some();
+        let rounds = if bench { 100 } else { 2 };
+        for n in 0..rounds {
+            db.execute("INSERT INTO batches(actor,request_key,group_id,action) VALUES ('admin',?1,'cycle','{\"type\":\"inventory\"}')", [format!("cycle-{n}")]).unwrap();
+            let batch_id = db.last_insert_rowid();
+            for (device, _) in &devices {
+                db.execute(
+                    "INSERT INTO tasks(batch_id,device_id) VALUES (?1,?2)",
+                    params![batch_id, device],
+                )
+                .unwrap();
+            }
+        }
+        let policy = ModuleClaimPolicy::new(None);
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            for (device, digest) in &devices {
+                let agent = || TaskAgent {
+                    device,
+                    group: "cycle",
+                    credential: digest,
+                    audit_actor: "agent/test",
+                };
+                for_report_identity(&db, device, digest);
+                let assignment =
+                    claim_task_verified(&mut db, agent(), ClaimCapabilities::default(), &policy)
+                        .unwrap()
+                        .unwrap();
+                for_report_identity(&db, device, digest);
+                let report = || Report {
+                    attempt: assignment.attempt,
+                    outcome: crate::contract::Outcome::Applied,
+                    detail: "{}".into(),
+                };
+                report_task(&mut db, agent(), assignment.id, report(), true).unwrap();
+                report_task(&mut db, agent(), assignment.id, report(), true).unwrap();
+            }
+        }
+        let tasks = rounds * devices.len();
+        if bench {
+            eprintln!(
+                "SQLite {} complete cycles {} elapsed_ms={:.3}",
+                rusqlite::version(),
+                tasks,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let applied: i64 = db.query_row("SELECT count(*) FROM tasks WHERE status='applied' AND attempt=1 AND lease_until IS NULL", [], |r| r.get(0)).unwrap();
+        let events: i64 = db
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(applied, tasks as i64);
+        assert_eq!(
+            events,
+            (2 * tasks) as i64,
+            "replaying reports must not duplicate audit events"
+        );
+        let count = live_statements(&db);
+        assert!(
+            (10..=16).contains(&count),
+            "expected bounded complete-cycle statements, got {count}"
+        );
+        db.execute(
+            "INSERT INTO revoked_agent_keys(digest) VALUES (?1)",
+            [&devices[0].1],
+        )
+        .unwrap();
+        assert!(super::super::active_identity(&db, &devices[0].1)
+            .unwrap()
+            .is_none());
+        for_report_identity(&db, &devices[1].0, &devices[1].1);
+    }
+
+    fn for_report_identity(db: &Connection, device: &str, digest: &[u8]) {
+        let identity = super::super::active_identity(db, digest).unwrap().unwrap();
+        assert_eq!(
+            (
+                identity.id.as_str(),
+                identity.role.as_str(),
+                identity.group.as_str()
+            ),
+            (device, "agent", "cycle")
+        );
     }
 }

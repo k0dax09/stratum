@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { useData } from 'vitepress'
+import { computed, onMounted } from 'vue'
 import { useColorMode } from '@vueuse/core'
 
 defineProps<{ idPrefix: string }>()
+const { lang } = useData()
+const en = computed(() => lang.value.startsWith('en'))
 
 // Both layouts share VitePress' stored preference; its app controls the root class.
 const mode = useColorMode({
@@ -17,22 +20,22 @@ onMounted(() => {
 </script>
 
 <template>
-  <fieldset class="theme-control" aria-label="Цветовая тема">
-    <legend class="sr-only">Цветовая тема</legend>
+  <fieldset class="theme-control" :aria-label="en ? 'Color theme' : 'Цветовая тема'">
+    <legend class="sr-only">{{ en ? "Color theme" : "Цветовая тема" }}</legend>
     <input :id="idPrefix + '-auto'" :name="idPrefix + '-theme-mode'" type="radio" value="auto" v-model="mode">
-    <label :for="idPrefix + '-auto'" title="Системная">
+    <label :for="idPrefix + '-auto'" :title="en ? 'System' : 'Системная'">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
-      <span class="sr-only">Системная</span>
+      <span class="sr-only">{{ en ? "System" : "Системная" }}</span>
     </label>
     <input :id="idPrefix + '-light'" :name="idPrefix + '-theme-mode'" type="radio" value="light" v-model="mode">
-    <label :for="idPrefix + '-light'" title="Светлая">
+    <label :for="idPrefix + '-light'" :title="en ? 'Light' : 'Светлая'">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1m0-14.2L17 7M7 17l-2.1 2.1"/></svg>
-      <span class="sr-only">Светлая</span>
+      <span class="sr-only">{{ en ? "Light" : "Светлая" }}</span>
     </label>
     <input :id="idPrefix + '-dark'" :name="idPrefix + '-theme-mode'" type="radio" value="dark" v-model="mode">
-    <label :for="idPrefix + '-dark'" title="Тёмная">
+    <label :for="idPrefix + '-dark'" :title="en ? 'Dark' : 'Тёмная'">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14a8.8 8.8 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"/></svg>
-      <span class="sr-only">Тёмная</span>
+      <span class="sr-only">{{ en ? "Dark" : "Тёмная" }}</span>
     </label>
   </fieldset>
 </template>

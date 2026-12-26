@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 from pathlib import Path
+from openapi_common import ROUTER_SOURCE
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "docs/public/api/modules-draft.openapi.json"
@@ -94,7 +95,7 @@ def static_check(spec):
     assert spec["openapi"] == "3.1.0"
     assert all(server["url"].startswith("https://") for server in spec["servers"])
     assert spec["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
-    routes = (ROOT / "core/src/api.rs").read_text()
+    routes = (ROUTER_SOURCE).read_text()
     registered = set(re.findall(r'\.route\(\s*"([^"]+)"\s*,\s*(get|post|put|delete)\(', routes))
     actual = {(path, method): op["x-stratum-role"] for path, methods in spec["paths"].items()
               for method, op in methods.items()}

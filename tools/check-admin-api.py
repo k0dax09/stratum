@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from openapi_common import local_refs, registered_router_paths, rust_struct_fields
+from openapi_common import ROUTER_SOURCE, local_refs, registered_router_paths, rust_struct_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "docs/public/api/admin-draft.openapi.json"
@@ -60,7 +60,7 @@ def static_check(document):
               for path, methods in document["paths"].items()
               for method, op in methods.items()}
     assert actual == EXPECTED, f"foundational route coverage mismatch: {actual}"
-    assert set(actual) <= registered_router_paths(ROOT / "core/src/api.rs"), "draft route absent from core router"
+    assert set(actual) <= registered_router_paths(ROUTER_SOURCE), "draft route absent from core router"
     assert all(server["url"].startswith("https://") for server in document["servers"])
     ids = []
     for path, methods in document["paths"].items():
