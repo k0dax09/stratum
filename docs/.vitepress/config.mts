@@ -28,6 +28,7 @@ export default defineConfig({
             { text: 'Alpha demo acceptance', link: '/en/guide/alpha-demo' },
             { text: 'Native candidate acceptance', link: '/en/guide/alpha-candidate' },
             { text: 'Build and verification', link: '/en/guide/core' },
+            { text: 'Command line', link: '/en/guide/cli' },
             { text: 'SQLite recovery rehearsal', link: '/en/guide/sqlite-restore-stage' },
             { text: 'Support summary', link: '/en/guide/support-export' },
             { text: 'School demonstration', link: '/en/guide/defense-demo' },

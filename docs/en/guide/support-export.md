@@ -44,7 +44,7 @@ not current OS state. `supported:false` means an unavailable fence source
 in an older schema, not confirmation of absence of risk. `truncated:true`
 means the counts concern the first page rather than the whole fleet.
 For exact group analysis, use the
-[read-only fence index (Russian)](/guide/cli#незавершенные-операции-и-блокировки).
+[read-only fence index](/en/guide/cli#incomplete-operations-and-fences).
 
 ## What is excluded
 

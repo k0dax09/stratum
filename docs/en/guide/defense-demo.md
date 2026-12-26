@@ -17,7 +17,7 @@ ctl=cli/stratumctl
 "$ctl" tasks other
 ```
 
-Use fresh request IDs for a new demonstration. `packages-set` changes the group's list on the server; use a test group only. The agents must have explicit `inventory.read` and `package.read` permissions; see the [CLI guide (Russian)](/guide/cli).
+Use fresh request IDs for a new demonstration. `packages-set` changes the group's list on the server; use a test group only. The agents must have explicit `inventory.read` and `package.read` permissions; see the [CLI guide](/en/guide/cli).
 
 1. The first agent fetches its tasks. The second is still disconnected: its status is `queued`, not “package missing”.
 2. After the second agent reconnects, refresh `package-results` **without** resending `packages-check`. Compare task ID and result. The agent in the other group has no new tasks.

@@ -19,7 +19,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Alpha demo acceptance](/en/guide/alpha-demo), [native candidate acceptance](/en/guide/alpha-candidate) and [SQLite recovery rehearsal](/en/guide/sqlite-restore-stage).
 - [Support summary](/en/guide/support-export) and [school demonstration](/en/guide/defense-demo).
 - [Development and verification](/en/guide/development).
-- [Command line (Russian)](/guide/cli) – inventory checks and group reports.
+- [Command line](/en/guide/cli) – inventory checks and group reports.
 
 ## Architecture
 

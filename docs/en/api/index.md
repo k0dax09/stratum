@@ -33,7 +33,7 @@ All actions are sent in `POST /v1/tasks` inside the `action` field, with `Idempo
 | `package_update_exact` | `update`: name/from_version/version/snapshot_id | Experimental helper and package.update right; exactly one explicit expected_devices, group roster check |
 | `package_update_group_exact` | `update`: name/from_version/version/targets (device_id/snapshot_id) | Server group assignment with explicit complete expected_devices; each task receives its own `package_update_exact`, without other devices' receipts |
 
-Lists contain up to eight unique packages. Exact installation/update are not standard production rollback. Examples and rules in [CLI (Russian)](/guide/cli); type source [contract.rs](https://github.com/k0dax09/stratum/blob/main/core/src/contract.rs). Agent report is stored as text; client must check format before interpreting results. Overall status and boundaries [here](/en/guide/status).
+Lists contain up to eight unique packages. Exact installation/update are not standard production rollback. Examples and rules in [CLI](/en/guide/cli); type source [contract.rs](https://github.com/k0dax09/stratum/blob/main/core/src/contract.rs). Agent report is stored as text; client must check format before interpreting results. Overall status and boundaries [here](/en/guide/status).
 
 ## Unified module installation
 
@@ -183,4 +183,4 @@ Signed profile 2 additionally returns `authorization` in single claim: canonical
 
 ### Reconciliation fence index
 
-`GET /v1/reconciliation/fences?group=lab&source=service|rollout` (HTTPS, group-reader, optional `device` and `after`) is common typed read-only interface for two separate mechanisms. DTOs/error codes in [fourth OpenAPI draft](/api/service-operations-draft.openapi.json). Maximum 50 items and last-issued-ID cursor, `supported:false` if corresponding schema version absent. Current contract version covers 60 distinct HTTP operations in four drafts. Source and group required; no automatic activation/fence release, result creation or reissue. See [CLI (Russian)](/guide/cli#незавершенные-операции-и-блокировки).
+`GET /v1/reconciliation/fences?group=lab&source=service|rollout` (HTTPS, group-reader, optional `device` and `after`) is common typed read-only interface for two separate mechanisms. DTOs/error codes in [fourth OpenAPI draft](/api/service-operations-draft.openapi.json). Maximum 50 items and last-issued-ID cursor, `supported:false` if corresponding schema version absent. Current contract version covers 60 distinct HTTP operations in four drafts. Source and group required; no automatic activation/fence release, result creation or reissue. See [CLI](/en/guide/cli#incomplete-operations-and-fences).
