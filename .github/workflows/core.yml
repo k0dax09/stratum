@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [contracts, agent, service, lease]
+        suite: [registry, contracts, agent, service, lease]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -168,11 +168,11 @@ jobs:
           cache-provider: github
           save-if: ${{ github.event_name == 'push' }}
       - name: Build default core for registry search
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
       - name: Verify API drafts and registry search
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           python tests/integration/module-registry-search.py
           python tools/generate-module-api.py --check
@@ -187,6 +187,7 @@ jobs:
           python -m unittest discover -s tools -p test_dependency_inventory.py -v
           python tools/api_diff.py docs/public/api docs/public/api --strict
       - name: Build PostgreSQL-enabled core
+        if: matrix.suite != 'registry'
         run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core --features postgres-storage
       - name: Verify contracts HTTPS contracts
@@ -222,18 +223,18 @@ jobs:
         if: matrix.suite == 'lease'
         run: python tests/integration/service-lease-api.py
       - name: Verify offline module trust review against Rust planner output
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         shell: bash
         run: |
           set -euo pipefail
           STRATUM_TEST_TRUST_REVIEW=1 cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core agent_preflight_checks_installed_and_removed_exact_releases_under_candidate_policy -- --nocapture | tee "$RUNNER_TEMP/trust-review-rust.log"
           STRATUM_TEST_TRUST_REVIEW_LOG="$RUNNER_TEMP/trust-review-rust.log" python tools/test_trust_review.py
       - name: Verify rollout client
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s core -p test_rollout.py -v
       - name: Verify test layout and CLI request contracts
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           python tools/test_first_run_check.py
           bash -n tools/verify-local.sh
