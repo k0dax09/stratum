@@ -130,4 +130,14 @@ DESTDIR="$stage" bash ./install.sh agent
 
 This stages files, not systemd installation on the host. Do not remove DESTDIR or use sudo for this step. Then, in separate disposable ALT VM after positive native acceptance, follow the [installation guide](/en/guide/installation): create test CA/keys, initial PostgreSQL DB and roles, check enrollment of two test agents and read-only tasks. SQLite copy or running server are not replaced automatically; do not transfer an old V7 epoch to a restored server.
 
+## Upgrade and rollback compatibility {#upgrade-rehearsal}
+
+Before a new release, check two independently verified executables: the previous published release and the local candidate. From the repository root, as an ordinary user:
+
+```sh
+python3 tests/integration/alpha-upgrade.py --previous-binary /absolute/previous/stratum-core --candidate-binary /absolute/candidate/stratum-core
+```
+
+Expect four `PASS` records: previous enrollment and queue, upgrading both roles, rollback, and reupgrade. The test retains disposable SQLite databases, agent identity, schema and signed module; it verifies exact tasks and audits without invoking the external module. This is a local HTTPS fixture, not a native RPM upgrade, PostgreSQL or a production fleet test.
+
 Actual PCs, school network, public registry, publication/release, installation of access policies, production service control and automated recovery are not part of this rehearsal.
