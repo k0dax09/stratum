@@ -74,3 +74,5 @@ When changing HTTP API, update its generator or schema, generate and verify acco
 Follow the [license boundaries](https://github.com/k0dax09/stratum/blob/main/LICENSES.md): AGPL for core/CLI, Apache-2.0 for SDK/protocol, CC BY-SA 4.0 for documentation and separate logo policy. Do not copy third-party files without clear origin and terms. Distribution dependency inventory contains original notices but does not replace applicable license review.
 
 Do not commit actual secrets, private device data, dumps, build artifacts, logs containing keys, local working notes or environment settings. A review needs only the purpose of the change, concise diff, actual commands/PASS/FAIL and explicitly listed remaining limitations.
+
+<!-- Selective CI benchmark: site-only probe. -->
