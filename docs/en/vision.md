@@ -30,7 +30,7 @@ The required package catalog is defined per group. Groups limit policy scope and
 
 External modules are intended to run as separate processes. The manifest describes version, capabilities and requested permissions. The core and OS enforce permissions. Network, file and resource access is restricted as needed. Privileged operations are intended to use narrow typed requests to the agent, without arbitrary command line execution.
 
-The first module, `os_release`, uses a versioned manifest, locally granted permission and an isolated Bubblewrap process. An early scenario was verified on a separate Linux host, then the contract and Bubblewrap execution were verified in ALT p11 disk-based VMs. Memory and process-count restrictions remain ahead. [Current module contract (Russian)](/architecture/modules#os-release-contract).
+The first module, `os_release`, uses a versioned manifest, locally granted permission and an isolated Bubblewrap process. An early scenario was verified on a separate Linux host, then the contract and Bubblewrap execution were verified in ALT p11 disk-based VMs. Memory and process-count restrictions remain ahead. [Current module contract](/en/architecture/modules#os-release-contract).
 
 A module can communicate with the API as a separate program. The language is not restricted to Rust. Local Rust, Python and Go SDKs have been verified with common vectors. Compatibility rules for current formats are recorded; a stable public SDK and open catalog remain planned.
 

@@ -10,7 +10,7 @@ The panel, inventory, package updates and file checks use core facilities. A mod
 
 Agents enroll using one-time invitations over HTTPS. A key can be revoked and reissued without changing the device ID. An agent service is provided for Linux with systemd.
 
-The first external module, `os_release`, receives only the OS ID and version, runs under Bubblewrap and requires an explicitly granted local permission. [Module contract (Russian)](/architecture/modules#os-release-contract).
+The first external module, `os_release`, receives only the OS ID and version, runs under Bubblewrap and requires an explicitly granted local permission. [Module contract](/en/architecture/modules#os-release-contract).
 
 ## Future stages
 

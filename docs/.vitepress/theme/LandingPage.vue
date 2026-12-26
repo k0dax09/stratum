@@ -14,6 +14,7 @@ const prefix = computed(() => en.value ? '/en' : '')
 <header class="site-header frame"><a class="brand" :href="withBase(en ? '/en/' : '/?lang=ru')" aria-label="Stratum"><img :src="withBase('/stratum.svg')" alt="">Stratum</a>
 <nav :aria-label="en ? 'Main navigation' : 'Основная навигация'"><a :href="withBase(prefix + '/documentation/')">{{ en ? "Documentation" : "Документация" }}</a><a :href="withBase('/roadmap.html')">{{ en ? "Roadmap (RU)" : "Дорожная карта" }}</a><a href="https://github.com/k0dax09/stratum">GitHub <span aria-hidden="true">↗</span></a>
 <ThemeSelector id-prefix="landing" />
+<LanguageSelector />
 </nav></header>
 <main class="frame">
 <section class="hero">
@@ -40,7 +41,7 @@ const prefix = computed(() => en.value ? '/en' : '')
 </section>
 <section class="facts" :aria-label="en ? 'Project technologies' : 'Технологии проекта'"><span>{{ en ? "Rust core" : "Ядро на Rust" }}</span><span>ALT p11</span><span>{{ en ? "Modular architecture" : "Модульная архитектура" }}</span></section>
 </main>
-<footer class="frame"><span>{{ en ? "Stratum — an open technical project" : "Stratum — открытый технический проект" }}</span><LanguageSelector /><a href="https://github.com/k0dax09/stratum">GitHub ↗</a></footer>
+<footer class="frame"><span>{{ en ? "Stratum — an open technical project" : "Stratum — открытый технический проект" }}</span><a href="https://github.com/k0dax09/stratum">GitHub ↗</a></footer>
   </div>
 </template>
 

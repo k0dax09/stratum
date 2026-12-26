@@ -25,7 +25,7 @@ Code within `core/src/` is separated by responsibility, not by external interfac
 - `db/` — local storage schema and migrations, PostgreSQL connection; `recovery/` — recovery preconditions and proof checks.
 - `modules/`, `runtime/`, `scripts/` — signed-module metadata and storage, constrained execution runtime and separate scripts.
 
-A new HTTP or CLI interface should not duplicate queue, verification or execution logic. See [module contracts (Russian)](/architecture/modules) for external extensions, and [repository structure](/en/architecture/repository) for builds and tests.
+A new HTTP or CLI interface should not duplicate queue, verification or execution logic. See [module contracts](/en/architecture/modules) for external extensions, and [repository structure](/en/architecture/repository) for builds and tests.
 
 In the current core, enrollment assigns one group to a device. Administrators manage enrollment. Operators assign tasks to their own group. Observers read data in their own group. Agents authenticate with separate keys and receive only their own tasks.
 

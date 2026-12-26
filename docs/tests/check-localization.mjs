@@ -33,7 +33,7 @@ for (const path of original) assert(existsSync(disk(path)), 'Missing original ro
 for (const path of translated) {
   const content = readFileSync(disk('/en' + path), 'utf8')
   assert(content.includes('lang="en-US"'), 'Missing English HTML language: ' + path)
-  assert(content.includes('class="language-control"'), 'Missing language control: ' + path)
+  assert(/class="language-control(?: |")/.test(content), 'Missing navbar language control: ' + path)
 }
 for (const path of files(dist).filter(p => p.endsWith('.html'))) {
   const content = readFileSync(path, 'utf8')

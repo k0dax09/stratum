@@ -29,7 +29,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Pilot trust boundaries](/en/architecture/pilot-trust).
 - [API versioning](/en/api/versioning).
 - [Core and agents](/en/architecture/core) – roles, tasks and audit.
-- [Module isolation (Russian)](/architecture/modules) and [catalog (Russian)](/modules/catalog).
+- [Module isolation](/en/architecture/modules) and [catalog (Russian)](/modules/catalog).
 - [HTTP API (Russian)](/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.
 - [Service control experiment (Russian)](/architecture/service-control) and [signed service lease (Russian)](/architecture/service-lease) – lab scope only, not production rollout.
 

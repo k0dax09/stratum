@@ -22,6 +22,7 @@ onMounted(() => {
   <DefaultTheme.Layout v-else>
     <template #nav-bar-content-after>
       <ThemeSelector id-prefix="docs-desktop" class="docs-theme-control" />
+      <LanguageSelector class="docs-language-control" />
     </template>
     <template #nav-screen-content-after>
       <div class="docs-mobile-theme">
@@ -29,12 +30,5 @@ onMounted(() => {
         <ThemeSelector id-prefix="docs-mobile" />
       </div>
     </template>
-    <template #doc-after>
-      <div class="docs-language-footer"><LanguageSelector /></div>
-    </template>
   </DefaultTheme.Layout>
 </template>
-
-<style scoped>
-.docs-language-footer { display:flex; justify-content:flex-end; border-top:1px solid var(--vp-c-divider); padding:24px 0; margin-top:24px; color:var(--vp-c-text-2); }
-</style>

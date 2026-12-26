@@ -28,4 +28,4 @@ The comparison concerns the chosen control action and one-off SSH without retrie
 
 - [Core startup commands and assignment example (Russian)](/guide/core#локальная-проверка).
 - [Test record (Russian)](/prototype) with environments and observations.
-- [First external module contract (Russian)](/architecture/modules#os-release-contract).
+- [First external module contract](/en/architecture/modules#os-release-contract).
