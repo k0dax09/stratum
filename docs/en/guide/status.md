@@ -45,6 +45,8 @@ On the same local lab type, three 60-second runs for each of 32, 64 and 128 stan
 
 The optional Cargo `release-compact` profile reduced ELF from 15,671,664 to 8,024,328 bytes (−48.8%) on the same source version, compressed binary −38.3%. Paired local windows: median one-agent RSS 7660 → 6604 KiB at idle, 7684 → 6340 KiB under load; 24 exact tasks. Server with 32 unchanged agents: RSS 12312 → 9516 KiB (−22.7%), 384 exact tasks. CPU and latencies comparable within short windows; no speedup claim. The ordinary default release archive/RPM are unchanged. [Hashes and methodology](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
 
+**Optional standalone agent candidate (26 December 2026, source `539ce57`).** Same-source compact builds, 16 agents: RSS 5.69 → **4.57 MiB** (−19.7%), ELF 8,316,840 → 5,456,904 bytes. All 192 inventory tasks completed exactly once. Same-host Debian/HTTPS/SQLite, not published alpha.2 or native ALT/PG acceptance. [Measurement evidence](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#отдельный-компактный-агент-кандидат-26-декабря-2026).
+
 ## Experimental installation and recovery
 
 Five separate ALT p11 VMs: PostgreSQL server, three target agents and independent control. Exact staged installation and update of a synthetic RPM passed; control unchanged. Helper checks local permission, signature, hash and snapshot receipt. On explicit postcheck failure, the lab booted a new overlay of the previous unchanged base; on healthy check it retained the new version.
