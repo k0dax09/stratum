@@ -285,7 +285,19 @@ pub(crate) fn verify_artifact(signed: &SignedRelease, artifact: &[u8]) -> Result
     }
 }
 
-/// Verify a static catalog artifact without retaining its executable bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ArtifactStreamError {
+    Read,
+    Oversized,
+    Verification(&'static str),
+}
+impl From<&'static str> for ArtifactStreamError {
+    fn from(reason: &'static str) -> Self {
+        Self::Verification(reason)
+    }
+}
+
+/// Verify a static module artifact without retaining its executable bytes.
 /// Hash and capture the ELF header/table from the same forward-only bounded
 /// stream. The table has at most 1024 entries of 56 bytes each; no seeking or
 /// second read can substitute different structural bytes after hashing.
@@ -294,11 +306,11 @@ pub(crate) fn verify_static_bundle_reader(
     publisher: &str,
     key: &[u8; 32],
     reader: impl std::io::Read,
-) -> Result<(), &'static str> {
+) -> Result<(), ArtifactStreamError> {
     use std::io::{ErrorKind, Read};
     verify_release(signed, publisher, key)?;
     if RuntimeKind::from_platform(&signed.release.platform) != Some(RuntimeKind::Static) {
-        return Err("unsupported module runtime");
+        return Err("unsupported module runtime".into());
     }
     let expected_size = signed.release.size as usize;
     let expected_digest =
@@ -315,12 +327,12 @@ pub(crate) fn verify_static_bundle_reader(
             Ok(0) => break,
             Ok(n) => n,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return Err("cannot read catalog file"),
+            Err(_) => return Err(ArtifactStreamError::Read),
         };
         let start = total;
         total += n;
         if total > MAX_ARTIFACT {
-            return Err("oversized catalog file");
+            return Err(ArtifactStreamError::Oversized);
         }
         digest.update(&buffer[..n]);
         if start < header.len() {
@@ -343,16 +355,16 @@ pub(crate) fn verify_static_bundle_reader(
         }
     }
     if total != expected_size {
-        return Err("module artifact size mismatch");
+        return Err("module artifact size mismatch".into());
     }
     if digest.finish().as_ref() != expected_digest {
-        return Err("module artifact digest mismatch");
+        return Err("module artifact digest mismatch".into());
     }
     let range = layout.ok_or("unsupported native module artifact")?;
     if table.len() != range.len() {
-        return Err("unsupported native module artifact");
+        return Err("unsupported native module artifact".into());
     }
-    static_elf_segments(&table, total).ok_or("unsupported native module artifact")
+    static_elf_segments(&table, total).ok_or_else(|| "unsupported native module artifact".into())
 }
 
 #[cfg(test)]
@@ -445,7 +457,7 @@ mod streaming_tests {
         grew.push(0);
         assert_eq!(
             verify_static_bundle_reader(&signed, "lab", &key, grew.as_slice()),
-            Err("oversized catalog file")
+            Err(ArtifactStreamError::Oversized)
         );
         let mut interpreter = bytes;
         let last = 64 * 1024 - 11 + 1023 * 56;
@@ -457,7 +469,9 @@ mod streaming_tests {
         );
         assert_eq!(
             verify_static_bundle_reader(&signed, "lab", &key, interpreter.as_slice()),
-            Err("unsupported native module artifact")
+            Err(ArtifactStreamError::Verification(
+                "unsupported native module artifact"
+            ))
         );
     }
     #[test]
@@ -491,6 +505,7 @@ mod streaming_tests {
                     }
                 ),
                 verify_bundle(&signed, "lab", &key, &bytes)
+                    .map_err(ArtifactStreamError::Verification)
             );
         }
         let (signed, key) = sign(&valid);
@@ -498,15 +513,21 @@ mod streaming_tests {
         altered[4000] ^= 1;
         assert_eq!(
             verify_static_bundle_reader(&signed, "lab", &key, altered.as_slice()),
-            Err("module artifact digest mismatch")
+            Err(ArtifactStreamError::Verification(
+                "module artifact digest mismatch"
+            ))
         );
         assert_eq!(
             verify_static_bundle_reader(&signed, "lab", &key, &valid[..valid.len() - 1]),
-            Err("module artifact size mismatch")
+            Err(ArtifactStreamError::Verification(
+                "module artifact size mismatch"
+            ))
         );
         assert_eq!(
             verify_static_bundle_reader(&signed, "wrong", &key, valid.as_slice()),
-            Err("unsupported module release")
+            Err(ArtifactStreamError::Verification(
+                "unsupported module release"
+            ))
         );
     }
 }

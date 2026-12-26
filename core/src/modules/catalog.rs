@@ -113,7 +113,12 @@ impl Catalog {
             {
                 let file = safe_open(&executable, MAX_ARTIFACT)?;
                 let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
-                module_bundle::verify_static_bundle_reader(&signed, &publisher, &key, file)?;
+                module_bundle::verify_static_bundle_reader(&signed, &publisher, &key, file)
+                    .map_err(|error| match error {
+                        module_bundle::ArtifactStreamError::Read => "cannot read catalog file",
+                        module_bundle::ArtifactStreamError::Oversized => "oversized catalog file",
+                        module_bundle::ArtifactStreamError::Verification(reason) => reason,
+                    })?;
             } else {
                 let bytes = safe_read(&executable, MAX_ARTIFACT)?;
                 let (publisher, key) = trust.resolve_module_for_verification(&signed)?;
