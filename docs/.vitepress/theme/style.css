@@ -79,3 +79,8 @@
 @media (min-width: 768px) and (max-width: 959px) {
   .VPNavBarMenuLink { padding-inline: 6px !important; }
 }
+
+/* Locale navigation is provided by the shared navbar, with available-page checks. */
+.VPNavBarTranslations, .VPNavScreenTranslations { display:none !important; }
+
+.docs-language-control { display:inline-flex !important; margin-left:8px; color:var(--vp-c-text-2); }
