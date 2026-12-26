@@ -216,15 +216,16 @@ pub(super) fn agent_key_active(
     device: &str,
     group: &str,
 ) -> Result<bool> {
-    db.query_row(
+    // Reuse only the parameterized SQL program; authorization is evaluated
+    // against the current transaction on every invocation.
+    db.prepare_cached(
         "SELECT EXISTS(
             SELECT 1 FROM identities i JOIN devices d ON d.id=i.id AND d.group_id=i.group_id
             WHERE i.digest=?1 AND i.role='agent' AND i.id=?2 AND i.group_id=?3
               AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys r WHERE r.digest=i.digest)
          )",
-        params![credential, device, group],
-        |row| row.get(0),
-    )
+    )?
+    .query_row(params![credential, device, group], |row| row.get(0))
 }
 
 pub(super) fn write_event(

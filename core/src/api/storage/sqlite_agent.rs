@@ -39,17 +39,17 @@ impl TaskAgent<'_> {
 }
 
 fn persist_heartbeat(db: &Connection, agent: &TaskAgent<'_>, now: i64, force: bool) -> Result<()> {
-    db.execute(
+    db.prepare_cached(
         "UPDATE devices SET last_seen_at=?1 WHERE id=?2 AND group_id=?3
          AND (?4 OR last_seen_at IS NULL OR last_seen_at<=?5 OR last_seen_at>?1)",
-        params![
-            now,
-            agent.device,
-            agent.group,
-            force,
-            now.saturating_sub(IDLE_HEARTBEAT_SECONDS)
-        ],
-    )?;
+    )?
+    .execute(params![
+        now,
+        agent.device,
+        agent.group,
+        force,
+        now.saturating_sub(IDLE_HEARTBEAT_SECONDS)
+    ])?;
     Ok(())
 }
 
@@ -71,9 +71,12 @@ pub(in crate::api) fn claim_task_verified(
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     agent.require_active(&tx)?;
-    let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let now: i64 = tx
+        .prepare_cached("SELECT unixepoch()")?
+        .query_row([], |row| row.get(0))?;
     let next = tx
-        .query_row(CLAIM_HEAD_SQL, params![agent.device, agent.group], |row| {
+        .prepare_cached(CLAIM_HEAD_SQL)?
+        .query_row(params![agent.device, agent.group], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -497,5 +500,86 @@ mod tests {
             .unwrap();
         assert!(matches!(claim(&mut db), Err(TaskError::InactiveKey)));
         assert_eq!(count(&db), 2);
+    }
+
+    #[test]
+    fn repeated_idle_claim_reuses_bounded_statements_without_reusing_authorization() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SQLITE_SCHEMA).unwrap();
+        db.execute("INSERT INTO groups VALUES ('cache-lab')", [])
+            .unwrap();
+        let devices: Vec<_> = (1..=16u8).map(|i| (format!("pc{i:02}"), [i])).collect();
+        for (device, digest) in &devices {
+            db.execute(
+                "INSERT INTO devices(id,group_id) VALUES (?1,'cache-lab')",
+                [device],
+            )
+            .unwrap();
+            db.execute("INSERT INTO identities(digest,id,role,group_id) VALUES (?1,?2,'agent','cache-lab')", params![digest, device]).unwrap();
+        }
+        let policy = ModuleClaimPolicy::new(None);
+        let claim = |db: &mut Connection, device: &str, digest: &[u8]| {
+            claim_task_verified(
+                db,
+                TaskAgent {
+                    device,
+                    group: "cache-lab",
+                    credential: digest,
+                    audit_actor: "agent/test",
+                },
+                ClaimCapabilities::default(),
+                &policy,
+            )
+        };
+        let bench = std::env::var_os("STRATUM_BENCH_IDLE_CLAIM").is_some();
+        let rounds = if bench { 500 } else { 2 };
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            for (device, digest) in &devices {
+                assert!(claim(&mut db, device, digest).unwrap().is_none());
+            }
+        }
+        if bench {
+            eprintln!(
+                "SQLite {} idle claims {} elapsed_ms={:.3}",
+                rusqlite::version(),
+                rounds * devices.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        // Prepared statements are SQLite VM programs, not cached rows or trust.
+        // SQLite's own iterator can count only currently live statements.
+        let mut count = 0;
+        unsafe {
+            let handle = db.handle();
+            let mut statement = std::ptr::null_mut();
+            loop {
+                statement = rusqlite::ffi::sqlite3_next_stmt(handle, statement);
+                if statement.is_null() {
+                    break;
+                }
+                count += 1;
+            }
+        }
+        assert!(
+            (4..=16).contains(&count),
+            "expected bounded hot statements, got {count}"
+        );
+        db.execute(
+            "INSERT INTO revoked_agent_keys(digest) VALUES (?1)",
+            [&devices[0].1],
+        )
+        .unwrap();
+        assert!(matches!(
+            claim(&mut db, &devices[0].0, &devices[0].1),
+            Err(TaskError::InactiveKey)
+        ));
+        assert!(matches!(
+            claim(&mut db, &devices[1].0, &devices[0].1),
+            Err(TaskError::InactiveKey)
+        ));
+        assert!(claim(&mut db, &devices[1].0, &devices[1].1)
+            .unwrap()
+            .is_none());
     }
 }
