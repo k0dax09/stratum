@@ -1,0 +1,119 @@
+{
+  "baseline_sha256": {
+    "agent": "dd1086c116b9655c82b2006d71ac85d68e102f2861be7c3f322e13fda1c1a8cf",
+    "server": "dd1086c116b9655c82b2006d71ac85d68e102f2861be7c3f322e13fda1c1a8cf"
+  },
+  "candidate_sha256": {
+    "agent": "c386c10046217c5cc28eae830fef729cd8b6c2afab41523067848d49b206d4eb",
+    "server": "29c66905d7247eccf9b5357ab338ef64495ad9e3cda965c089cbad8faa801b74"
+  },
+  "comparison": "descriptive medians, not paired significance or a production performance budget",
+  "context": {
+    "affinity_cpus": 9,
+    "arch": "x86_64",
+    "clock_ticks": 100,
+    "cpu_quota": null,
+    "kernel": "6.18.64",
+    "mem_total_kib": 10206448,
+    "memory_limit": null,
+    "method_sha256": "b01634f455c8e2786e2c40e7b3d5013fbd417f2d8efbdb7c64cb3654cf477545",
+    "page_size": 4096,
+    "python": "3.12.16"
+  },
+  "scales": {
+    "16": {
+      "metrics": {
+        "agent_pss_median_kib": {
+          "absolute_delta": -260.5,
+          "baseline_median": 1029.0,
+          "candidate_median": 768.5,
+          "relative_percent": -25.31584062196307
+        },
+        "agent_rss_median_kib": {
+          "absolute_delta": -2346.0,
+          "baseline_median": 6962.0,
+          "candidate_median": 4616.0,
+          "relative_percent": -33.697213444412526
+        },
+        "all_agents_pss_sum_kib": {
+          "absolute_delta": -4433,
+          "baseline_median": 16829,
+          "candidate_median": 12396,
+          "relative_percent": -26.341434428664805
+        },
+        "first_batch_seconds": {
+          "absolute_delta": -0.016000000000000014,
+          "baseline_median": 3.075,
+          "candidate_median": 3.059,
+          "relative_percent": -0.5203252032520329
+        },
+        "half_offline_seconds": {
+          "absolute_delta": 0.0040000000000000036,
+          "baseline_median": 2.806,
+          "candidate_median": 2.81,
+          "relative_percent": 0.14255167498218116
+        },
+        "rejoin_seconds": {
+          "absolute_delta": 0.0,
+          "baseline_median": 0.269,
+          "candidate_median": 0.269,
+          "relative_percent": 0.0
+        },
+        "server_cpu_pct_one_core": {
+          "absolute_delta": -0.0666,
+          "baseline_median": 0.1333,
+          "candidate_median": 0.0667,
+          "relative_percent": -49.96249062265567
+        },
+        "server_pss_median_kib": {
+          "absolute_delta": 221.0,
+          "baseline_median": 11388.0,
+          "candidate_median": 11609.0,
+          "relative_percent": 1.9406392694063925
+        },
+        "server_rss_median_kib": {
+          "absolute_delta": 88.0,
+          "baseline_median": 11636.0,
+          "candidate_median": 11724.0,
+          "relative_percent": 0.7562736335510485
+        },
+        "server_syscw_delta": {
+          "absolute_delta": 0,
+          "baseline_median": 224,
+          "candidate_median": 224,
+          "relative_percent": 0.0
+        },
+        "server_wchar_delta": {
+          "absolute_delta": 0,
+          "baseline_median": 145600,
+          "candidate_median": 145600,
+          "relative_percent": 0.0
+        },
+        "server_write_bytes_delta": {
+          "absolute_delta": -8192,
+          "baseline_median": 270336,
+          "candidate_median": 262144,
+          "relative_percent": -3.0303030303030303
+        },
+        "sqlite_wal_size_after": {
+          "absolute_delta": 0,
+          "baseline_median": 972352,
+          "candidate_median": 972352,
+          "relative_percent": 0.0
+        },
+        "sqlite_wal_size_before": {
+          "absolute_delta": 0,
+          "baseline_median": 840512,
+          "candidate_median": 840512,
+          "relative_percent": 0.0
+        }
+      },
+      "runs_per_variant": 3
+    }
+  },
+  "schema": 1,
+  "scope": "Same-host Linux loopback HTTPS/SQLite; not a physical fleet, ALT p11 VM or PostgreSQL acceptance. Agent PSS shares executable pages on this host; write_bytes is kernel filesystem accounting, not physical SSD wear.",
+  "seconds_per_idle_window": 30,
+  "series": "93b31ea8e08fe618a07f660627fa8474",
+  "statistical_significance_claimed": false
+}

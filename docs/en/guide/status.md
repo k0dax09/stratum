@@ -25,17 +25,22 @@ The Stratum v0.1.0-alpha series is intended for Linux fleet management testing. 
 
 ## Resources
 
-**Published releases, 26 December 2026** — both official Linux x86-64 archives, tested on the same Debian 13 host, 16 agents, loopback HTTPS/SQLite, three 30-second idle windows per version. Runtime values are medians.
+**Published releases v0.1.0-alpha.2 → v0.1.0-alpha.3, 26 December 2026, 11:30–11:38 UTC.** Official Linux x86-64 archives, same Debian 13 host, 16 agents, loopback HTTPS/SQLite, three 30-second idle windows per configuration. Runtime values are medians; percentages compare to alpha.2. The standalone agent uses the alpha.3 standard server.
 
-| Metric | v0.1.0-alpha (before) | v0.1.0-alpha.2 (after) |
-| --- | ---: | ---: |
-| Agent process RSS | 7.22 MiB | 6.78 MiB (−6.2%) |
-| Server process RSS | 11.64 MiB | 11.52 MiB (−1.1%) |
-| Server CPU (one logical core) | 0.1667% | 0.1000% |
-| First 16 inventory tasks | 3.072 s | 3.045 s |
-| Published archive | 6,210,765 B | 6,193,308 B |
+| Metric | alpha.2 | alpha.3 standard | alpha.3 standalone agent |
+| --- | ---: | ---: | ---: |
+| Agent process RSS | 6.80 MiB | 6.51 MiB (−4.2%) | **4.51 MiB (−33.7%)** |
+| Agent process PSS | 1,029 KiB | 1,036 KiB | **768.5 KiB (−25.3%)** |
+| Total PSS of 16 agents | 16,829 KiB | 16,677 KiB | 12,396 KiB (−26.3%) |
+| Server process RSS | 11.36 MiB | 11.61 MiB | 11.45 MiB (+0.8%) |
+| Server CPU (one logical core) | 0.1333% | 0.1000% | 0.0667% |
+| First 16 inventory tasks | 3.075 s | 3.055 s | 3.059 s |
+| Agent ELF | 17,071,336 B | 17,149,504 B | **5,448,728 B (−68.1%)** |
+| Agent distribution archive | 6,193,308 B | 6,199,728 B | **2,468,892 B (−60.1%)** |
 
-All 96 inventory tasks per version were acknowledged exactly once. CPU and latency differences are descriptive, not proven speedups. Agent CPU and network traffic were not remeasured; the ALT baseline below remains separate. [Method, hashes and raw measurements](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#сравнение-опубликованных-релизов-26-декабря-2026).
+All 288 inventory tasks were acknowledged exactly once (96 per configuration). Server RSS increased slightly; latency remained similar. CPU and latency are descriptive medians, not statistically proven speedups. Agent CPU, network traffic and peak RSS were not measured in this series. The native ALT p11 result below is a separate test.
+
+[Method, hashes and raw measurements](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#опубликованные-alpha2-и-alpha3-26-декабря-2026). Previous alpha → alpha.2 measurements (agent RSS 7.22 → 6.78 MiB in a different series) remain in the [historical comparison](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#сравнение-опубликованных-релизов-26-декабря-2026).
 
 **Historical baseline, 22 December 2026 (pre-alpha build, binary SHA-256 prefix `87528ade1f18`).** Release unprivileged agent on dedicated ALT p11 QEMU: median 0.10% of one vCPU at idle and 0.15% under six Bash checks per minute. RSS 6.78–7.28 MiB at observation-window boundaries, lifetime peak 7.50 MiB. Isolated channel RX+TX: medians 190/269 B/s respectively. All 18 read-only tasks confirmed. [Measurement methodology](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
 
