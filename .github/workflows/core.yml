@@ -86,6 +86,10 @@ jobs:
     needs: select
     if: needs.select.outputs.sdk == 'true'
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [modules, authoring]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -93,15 +97,20 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/setup-go@v5
+        if: matrix.suite == 'authoring'
         with:
           go-version-file: sdk/go/go.mod
           cache: false
-      - name: Verify SDK wire contracts, signed author manifests and automation sources
+      - name: Prepare SDK integration prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
-          cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
+      - name: Build the core used by both SDK suites
+        run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
+      - name: Verify installed module binaries and signed packages
+        if: matrix.suite == 'modules'
+        run: |
           python tests/integration/module-package-inspect.py
           RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
           python tests/integration/capacity-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report
@@ -109,6 +118,10 @@ jobs:
           python tests/integration/package-checklist-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist
           python tests/integration/maintenance-readiness-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness
           python tests/integration/alt-platform-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-alt-platform-report
+      - name: Verify SDK wire contracts, signed author manifests and automation sources
+        if: matrix.suite == 'authoring'
+        run: |
+          cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           python -m pip install -r sdk/python/build-requirements.txt
@@ -139,6 +152,21 @@ jobs:
       - name: Install API schema validation dependencies
         run: |
           python -m pip install -r tools/doc-requirements.txt
+      # The service suite includes an actual 90-second expiry test.
+      # Cache dependencies only to shorten its build, not its safety checks.
+      - name: Cache service API dependencies for non-release checks
+        if: matrix.suite == 'service' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch'))
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: stratum-service-api-dependencies-v1
+          workspaces: '. -> core/target'
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          cache-all-crates: 'false'
+          cache-on-failure: 'false'
+          cache-provider: github
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build default core for registry search
         if: matrix.suite == 'contracts'
         run: |
