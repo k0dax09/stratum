@@ -41,6 +41,7 @@ export default defineConfig({
             { text: 'Client transport boundary', link: '/en/architecture/client-transport' },
             { text: 'Report decision parity', link: '/en/architecture/report-policy' },
             { text: 'Pilot trust boundaries', link: '/en/architecture/pilot-trust' },
+            { text: 'HTTP API (draft)', link: '/en/api/' },
             { text: 'API versioning', link: '/en/api/versioning' },
           ] },
           { text: 'Project and plans', items: [

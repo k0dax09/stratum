@@ -15,7 +15,7 @@ Details: [service installation](/en/guide/installation) and [core guide (Russian
 
 - Plain HTTP is limited to loopback. In a user's browser `127.0.0.1` refers to their device, not Stratum on another PC. Network access requires HTTPS and an appropriate certificate.
 - Design the future UI using the same API origin (scheme, host and port) or a separate trusted server-side intermediary. The current API has no ready-made CORS layer or browser sessions. Do not weaken certificate verification or expose the server externally for the UI. Use observer credentials for viewing; never embed an administrator token in the interface.
-- The [draft APIs (Russian)](/api/) describe current HTTP operations. Checking one package does not install software, but the general assignment route accepts other actions. OpenAPI does not grant permissions. The server verifies typed receipts for managed modules; an arbitrary inventory report is not verified against a full JSON schema and is not proof of current device state.
+- The [draft APIs](/en/api/) describe current HTTP operations. Checking one package does not install software, but the general assignment route accepts other actions. OpenAPI does not grant permissions. The server verifies typed receipts for managed modules; an arbitrary inventory report is not verified against a full JSON schema and is not proof of current device state.
 - The server database (PostgreSQL or SQLite) records main events: enrollment, revocation, task assignment and result. During a pilot compare group, device and task status to expected values. The prototype log is not independent immutable storage or proof of physical machine state.
 
 ## Modules and test boundaries

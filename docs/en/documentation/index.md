@@ -30,7 +30,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [API versioning](/en/api/versioning).
 - [Core and agents](/en/architecture/core) – roles, tasks and audit.
 - [Module isolation](/en/architecture/modules) and [catalog (Russian)](/modules/catalog).
-- [HTTP API (Russian)](/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.
+- [HTTP API](/en/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.
 - [Service control experiment (Russian)](/architecture/service-control) and [signed service lease](/en/architecture/service-lease) – lab scope only, not production rollout.
 
 ## Project and plans

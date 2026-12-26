@@ -60,4 +60,4 @@ The test creates a temporary HTTPS/SQLite lab under `core/target`, enrolls throu
 
 Two actual optimized binaries from consecutive development revisions were verified on one Debian host: seven tasks with single audit events, retained enrollment, same agent database file, signed installation and two replacements. This is not verification of every historical version or a mixed-version ALT p11/PostgreSQL test.
 
-[Return to the current API (Russian)](/api/).
+[Return to the current API](/en/api/).

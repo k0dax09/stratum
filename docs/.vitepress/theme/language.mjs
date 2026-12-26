@@ -5,7 +5,7 @@ export const englishPages = [
   '/architecture/client-transport.html', '/architecture/report-policy.html',
   '/architecture/repository.html', '/guide/installation.html', '/guide/first-run.html', '/guide/support-export.html',
   '/guide/defense-demo.html', '/guide/alpha-demo.html', '/guide/sqlite-restore-stage.html', '/architecture/pilot-trust.html',
-  '/guide/development.html', '/api/versioning.html', '/guide/status.html', '/vision.html', '/architecture/core.html', '/architecture/modules.html', '/architecture/service-lease.html', '/guide/alpha-candidate.html', '/prototype.html', '/roadmap.html',
+  '/guide/development.html', '/api/versioning.html', '/guide/status.html', '/vision.html', '/architecture/core.html', '/architecture/modules.html', '/architecture/service-lease.html', '/guide/alpha-candidate.html', '/prototype.html', '/roadmap.html', '/api/',
 ]
 export const languageKey = 'stratum-docs-language'
 
