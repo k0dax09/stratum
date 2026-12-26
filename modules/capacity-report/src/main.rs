@@ -57,3 +57,4 @@ fn main() -> io::Result<()> {
     )?
     .write(io::stdout().lock())
 }
+// Selective CI benchmark: leaf module probe.
