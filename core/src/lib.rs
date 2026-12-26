@@ -46,3 +46,4 @@ pub fn run_agent() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 // Selective CI benchmark: core-only probe.
+// Selective CI benchmark: warm dependency cache.
