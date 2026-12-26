@@ -60,6 +60,27 @@ run together because they share dependencies. Unknown paths, unavailable compari
 and release tags run the full core verification suite. The final
 `build` check accepts only successful selected jobs and intentional skips.
 
+### CI measurements
+
+26 December 2026, after `v0.1.0-alpha.3`. Measured from GitHub Actions
+run creation to completion (including runner queue time).
+
+| Scenario | Time | Run |
+| --- | ---: | --- |
+| Full CI on main (`a5dc14df`) | 3:32 | [51933162172](https://github.com/k0dax09/stratum/actions/runs/51933162172) |
+| Full CI on test branch, warm cache (`8e843ee`) | 3:41 | [51937971165](https://github.com/k0dax09/stratum/actions/runs/51937971165) |
+| README only | 27 s | [51935865249](https://github.com/k0dax09/stratum/actions/runs/51935865249) |
+| Documentation only, site build | 30 s | [51935958493](https://github.com/k0dax09/stratum/actions/runs/51935958493) |
+| Measurement tool only | 36 s | [51936191327](https://github.com/k0dax09/stratum/actions/runs/51936191327) |
+
+All selected checks passed. Full-suite time did not become consistently
+shorter: it depends on runner load and long integration scenarios.
+The warm run restored package and service API dependency caches but
+compiled the core afresh. Package release compilation took 38.53 s;
+this is one step, not the entire workflow. Release tags do not use
+these caches. Small changes save time by selecting affected checks,
+not by deleting tests.
+
 ## What counts as evidence
 
 - A unit or local HTTPS/SQLite check proves a specific scenario with stated inputs and expected results.
