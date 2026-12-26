@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  rust:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -36,6 +36,12 @@ jobs:
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
       - name: Verify signed module bundle
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
+
+  sdk:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -64,6 +70,21 @@ jobs:
           bash tests/sdk/go-source.sh "$PWD/sdk"
           (cd sdk && PYTHONDONTWRITEBYTECODE=1 STRATUM_TEST_BUNDLE_FIXTURE="$GITHUB_WORKSPACE/core/target/debug/examples/module-bundle-fixture" python -m unittest -v test_pack_release test_pack_script test_script_sdk test_new_project test_staging_containment test_author_cli test_build_registry test_discover_github test_review_github_candidate)
           STRATUM_CORE_BIN="$GITHUB_WORKSPACE/core/target/debug/stratum-core" cargo +stable test --locked --manifest-path core/Cargo.toml registry_builder_static_tree_is_accepted_over_https -- --ignored --nocapture
+
+  api:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install integration prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
+      - name: Build default core for registry search
+        run: cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
       - name: Verify API drafts and disposable local HTTPS contracts
         run: |
           python -m pip install -r tools/doc-requirements.txt
@@ -122,6 +143,22 @@ jobs:
           python3 tests/test_check_layout.py
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
+
+  package:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install integration prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
+      - name: Build module fixtures for installed release verification
+        run: |
+          RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
       - run: bash deploy/build.sh
         env:
           RUSTUP_TOOLCHAIN: stable
@@ -164,6 +201,20 @@ jobs:
           name: stratum-linux-x86_64
           path: core/target/dist/stratum-linux-*
           if-no-files-found: error
+
+  # Keep the existing required build check and fail closed on skipped/failed jobs.
+  build:
+    needs: [rust, sdk, api, package]
+    if: ${{ always() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Require every independent job to succeed
+        run: |
+          set -euo pipefail
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.sdk.result }}" = success
+          test "${{ needs.api.result }}" = success
+          test "${{ needs.package.result }}" = success
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
