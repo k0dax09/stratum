@@ -19,18 +19,17 @@ pub(super) struct ScopedIdentity {
 }
 
 pub(super) fn active_identity(db: &Connection, digest: &[u8]) -> Result<Option<ScopedIdentity>> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT id, role, group_id FROM identities WHERE digest = ?1
          AND NOT EXISTS (SELECT 1 FROM revoked_agent_keys WHERE digest = ?1)",
-        [digest],
-        |row| {
-            Ok(ScopedIdentity {
-                id: row.get(0)?,
-                role: row.get(1)?,
-                group: row.get(2)?,
-            })
-        },
-    )
+    )?
+    .query_row([digest], |row| {
+        Ok(ScopedIdentity {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            group: row.get(2)?,
+        })
+    })
     .optional()
 }
 
@@ -236,10 +235,10 @@ pub(super) fn write_event(
     object: &str,
     attempt: Option<i64>,
 ) -> Result<()> {
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO events (group_id, actor, event, object, attempt) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![group, actor, kind, object, attempt],
-    )?;
+    )?
+    .execute(params![group, actor, kind, object, attempt])?;
     Ok(())
 }
 
