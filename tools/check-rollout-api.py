@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from openapi_common import local_refs, registered_router_paths, rust_struct_fields
+from openapi_common import ROUTER_SOURCE, local_refs, registered_router_paths, rust_struct_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "docs/public/api/rollout-draft.openapi.json"
@@ -51,7 +51,7 @@ def static_check(document):
     assert document["openapi"] == "3.1.0"
     actual = {(route, method) for route, methods in document["paths"].items() for method in methods}
     assert actual == EXPECTED, (actual - EXPECTED, EXPECTED - actual)
-    assert actual <= registered_router_paths(ROOT / "core/src/api.rs")
+    assert actual <= registered_router_paths(ROUTER_SOURCE)
     operations = []
     for path, methods in document["paths"].items():
         for op in methods.values():
@@ -72,7 +72,7 @@ def static_check(document):
     # Dedicated managed routes are specified separately.
     admin = json.loads((ROOT / "docs/public/api/admin-draft.openapi.json").read_text())
     registry = {(route, method) for route, methods in admin["paths"].items() for method in methods}
-    omitted = registered_router_paths(ROOT / "core/src/api.rs") - actual - registry
+    omitted = registered_router_paths(ROUTER_SOURCE) - actual - registry
     assert not omitted, omitted
 
 

@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from openapi_common import registered_router_paths
+from openapi_common import ROUTER_SOURCE, registered_router_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "docs/public/api"
@@ -23,7 +23,7 @@ def main():
                     assert key == ("/v1/tasks", "get"), f"unexpected shared path: {key}"
                     assert seen[key] == scope, f"inconsistent shared role/TLS: {key}"
                 seen[key] = scope
-    path = ROOT / "core/src/api.rs"
+    path = ROUTER_SOURCE
     source = path.read_text().split("fn managed_routes()", 1)[1].split("pub fn router(", 1)[0]
     managed = set(re.findall(r'\.route\(\s*"([^"]+)"\s*,\s*(get|post|put|delete)\(', source))
     registered = registered_router_paths(path) | managed

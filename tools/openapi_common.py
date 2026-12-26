@@ -1,4 +1,7 @@
 """Small deterministic OpenAPI 3.1 builders shared by the draft generators."""
+from pathlib import Path
+
+ROUTER_SOURCE = Path(__file__).resolve().parents[1] / "core/src/api/routes.rs"
 
 
 def ref(name):
@@ -134,7 +137,6 @@ def registered_router_paths(path):
     """Read the ordinary router's chained GET/POST/PUT/DELETE expressions."""
     import re
     source = path.read_text().split("pub fn router(app: App)", 1)[1]
-    source = source.split("pub(crate) fn valid_id", 1)[0]
     found = set()
     for route in re.split(r"\.route\(\s*", source)[1:]:
         url, rest = route.split('"', 2)[1:]
