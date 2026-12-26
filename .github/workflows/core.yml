@@ -40,31 +40,46 @@ jobs:
     needs: select
     if: needs.select.outputs.rust == 'true'
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [default, postgres, standalone]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Verify canonical workspace and compatibility paths
+        if: matrix.suite == 'default'
         run: python3 tests/check_workspace.py
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
+        if: matrix.suite == 'default'
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+        if: matrix.suite == 'default'
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+        if: matrix.suite == 'default'
       - run: python3 tests/integration/policy-observation-query.py
+        if: matrix.suite == 'default'
       - name: Test the PostgreSQL-enabled release configuration
+        if: matrix.suite == 'postgres'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
+        if: matrix.suite == 'postgres'
       - name: Verify opt-in agent executable and combined CLI
+        if: matrix.suite == 'standalone'
         run: |
           cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core --features agent-binary --test agent_role_contract --test command_contract
           cargo +stable clippy --locked --manifest-path core/Cargo.toml -p stratum-core --all-targets --all-features -- -D warnings
           python3 tests/integration/agent-reconnect.py --binary core/target/debug/stratum-core --agent-binary core/target/debug/stratum-agent
       - name: Verify isolated service-control experiment
+        if: matrix.suite == 'default'
         run: |
           cargo +stable fmt --manifest-path core/tests/service-helper-experiment/Cargo.toml --check
           cargo +stable test --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml
           cargo +stable clippy --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml --all-targets -- -D warnings
       - name: Test offline recovery health verification
+        if: matrix.suite == 'default'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
       - name: Verify signed module bundle
+        if: matrix.suite == 'default'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
 
   sdk:
@@ -110,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [contracts, agent, service]
+        suite: [contracts, agent, service, lease]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -175,7 +190,9 @@ jobs:
           python tests/integration/service-operations-api.py
           python tests/integration/reconciliation-fences.py
           python -m unittest discover -s tests/alt-p11/support -p 'test_candidate*.py' -v
-          python tests/integration/service-lease-api.py
+      - name: Verify service lease HTTPS contract
+        if: matrix.suite == 'lease'
+        run: python tests/integration/service-lease-api.py
       - name: Verify offline module trust review against Rust planner output
         if: matrix.suite == 'contracts'
         shell: bash
@@ -227,6 +244,21 @@ jobs:
           sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
       - name: Install API schema validation dependencies
         run: python -m pip install -r tools/doc-requirements.txt
+      # Restore only registry dependencies; Stratum crates are rebuilt.
+      # Tagged release and manually dispatched verification remain cold.
+      - name: Cache compiled Rust dependencies for non-release checks
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: stratum-package-dependencies-v1
+          workspaces: '. -> core/target'
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          cache-all-crates: 'false'
+          cache-on-failure: 'false'
+          cache-provider: github
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build module fixtures for installed release verification
         run: |
           RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
