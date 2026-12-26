@@ -2,48 +2,94 @@ name: Core CI
 
 on:
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', 'tools/measure-agent/**', 'tools/verify-local.sh', 'tools/sqlite-restore-stage.py', 'tools/first-run-check.py', 'tools/test_first_run_check.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/trust_review.py', 'tools/test_trust_review.py', 'tools/dependency_inventory.py', 'tools/test_dependency_inventory.py', 'tools/openapi_common.py', 'tools/doc-requirements.txt', 'docs/public/api/**', '.github/workflows/core.yml']
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'core/**', 'sdk/**', 'modules/**', 'cli/**', 'deploy/**', 'tests/**', 'tools/measure-agent/**', 'tools/verify-local.sh', 'tools/sqlite-restore-stage.py', 'tools/first-run-check.py', 'tools/test_first_run_check.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/trust_review.py', 'tools/test_trust_review.py', 'tools/dependency_inventory.py', 'tools/test_dependency_inventory.py', 'tools/openapi_common.py', 'tools/doc-requirements.txt', 'docs/public/api/**', '.github/workflows/core.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      sdk: ${{ steps.paths.outputs.sdk }}
+      api: ${{ steps.paths.outputs.api }}
+      package: ${{ steps.paths.outputs.package }}
+      agent-package: ${{ steps.paths.outputs.agent-package }}
+      measure: ${{ steps.paths.outputs.measure }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify selection and gate contracts
+        run: python3 -m unittest discover -s tools -p test_ci_selection.py -v
+      - id: paths
+        name: Select jobs from changed paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python3 tools/ci_selection.py select
+
   rust:
+    needs: select
+    if: needs.select.outputs.rust == 'true'
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [default, postgres, standalone]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Verify canonical workspace and compatibility paths
+        if: matrix.suite == 'default'
         run: python3 tests/check_workspace.py
       - run: cargo +stable fmt --manifest-path core/Cargo.toml --all -- --check
+        if: matrix.suite == 'default'
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+        if: matrix.suite == 'default'
       - run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace
+        if: matrix.suite == 'default'
       - run: python3 tests/integration/policy-observation-query.py
+        if: matrix.suite == 'default'
       - name: Test the PostgreSQL-enabled release configuration
+        if: matrix.suite == 'postgres'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
+        if: matrix.suite == 'postgres'
       - name: Verify opt-in agent executable and combined CLI
+        if: matrix.suite == 'standalone'
         run: |
           cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core --features agent-binary --test agent_role_contract --test command_contract
           cargo +stable clippy --locked --manifest-path core/Cargo.toml -p stratum-core --all-targets --all-features -- -D warnings
           python3 tests/integration/agent-reconnect.py --binary core/target/debug/stratum-core --agent-binary core/target/debug/stratum-agent
       - name: Verify isolated service-control experiment
+        if: matrix.suite == 'default'
         run: |
           cargo +stable fmt --manifest-path core/tests/service-helper-experiment/Cargo.toml --check
           cargo +stable test --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml
           cargo +stable clippy --locked --manifest-path core/tests/service-helper-experiment/Cargo.toml --all-targets -- -D warnings
       - name: Test offline recovery health verification
+        if: matrix.suite == 'default'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example recovery-health-fixture
       - name: Verify signed module bundle
+        if: matrix.suite == 'default'
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
 
   sdk:
+    needs: select
+    if: needs.select.outputs.sdk == 'true'
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [modules, authoring]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -51,15 +97,20 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/setup-go@v5
+        if: matrix.suite == 'authoring'
         with:
           go-version-file: sdk/go/go.mod
           cache: false
-      - name: Verify SDK wire contracts, signed author manifests and automation sources
+      - name: Prepare SDK integration prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
-          cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
+      - name: Build the core used by both SDK suites
+        run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
+      - name: Verify installed module binaries and signed packages
+        if: matrix.suite == 'modules'
+        run: |
           python tests/integration/module-package-inspect.py
           RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
           python tests/integration/capacity-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-capacity-report
@@ -67,6 +118,10 @@ jobs:
           python tests/integration/package-checklist-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-package-checklist
           python tests/integration/maintenance-readiness-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-maintenance-readiness
           python tests/integration/alt-platform-module.py --artifact core/target/x86_64-unknown-linux-gnu/release/stratum-alt-platform-report
+      - name: Verify SDK wire contracts, signed author manifests and automation sources
+        if: matrix.suite == 'authoring'
+        run: |
+          cargo +stable build --locked --manifest-path core/Cargo.toml --example module-bundle-fixture
           (cd sdk/go && GOTOOLCHAIN=local GOPROXY=off go test ./...)
           (cd sdk/python && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_protocol test_read_report)
           python -m pip install -r sdk/python/build-requirements.txt
@@ -77,11 +132,13 @@ jobs:
           STRATUM_CORE_BIN="$GITHUB_WORKSPACE/core/target/debug/stratum-core" cargo +stable test --locked --manifest-path core/Cargo.toml registry_builder_static_tree_is_accepted_over_https -- --ignored --nocapture
 
   api:
+    needs: select
+    if: needs.select.outputs.api == 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        suite: [contracts, agent, service]
+        suite: [registry, contracts, agent, service, lease]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -95,12 +152,27 @@ jobs:
       - name: Install API schema validation dependencies
         run: |
           python -m pip install -r tools/doc-requirements.txt
+      # The service suite includes an actual 90-second expiry test.
+      # Cache dependencies only to shorten its build, not its safety checks.
+      - name: Cache service API dependencies for non-release checks
+        if: matrix.suite == 'service' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch'))
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: stratum-service-api-dependencies-v1
+          workspaces: '. -> core/target'
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          cache-all-crates: 'false'
+          cache-on-failure: 'false'
+          cache-provider: github
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build default core for registry search
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core
       - name: Verify API drafts and registry search
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           python tests/integration/module-registry-search.py
           python tools/generate-module-api.py --check
@@ -115,6 +187,7 @@ jobs:
           python -m unittest discover -s tools -p test_dependency_inventory.py -v
           python tools/api_diff.py docs/public/api docs/public/api --strict
       - name: Build PostgreSQL-enabled core
+        if: matrix.suite != 'registry'
         run: |
           cargo +stable build --locked --manifest-path core/Cargo.toml -p stratum-core --features postgres-storage
       - name: Verify contracts HTTPS contracts
@@ -146,23 +219,22 @@ jobs:
           python tests/integration/service-operations-api.py
           python tests/integration/reconciliation-fences.py
           python -m unittest discover -s tests/alt-p11/support -p 'test_candidate*.py' -v
-          python tests/integration/service-lease-api.py
+      - name: Verify service lease HTTPS contract
+        if: matrix.suite == 'lease'
+        run: python tests/integration/service-lease-api.py
       - name: Verify offline module trust review against Rust planner output
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         shell: bash
         run: |
           set -euo pipefail
           STRATUM_TEST_TRUST_REVIEW=1 cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core agent_preflight_checks_installed_and_removed_exact_releases_under_candidate_policy -- --nocapture | tee "$RUNNER_TEMP/trust-review-rust.log"
           STRATUM_TEST_TRUST_REVIEW_LOG="$RUNNER_TEMP/trust-review-rust.log" python tools/test_trust_review.py
-      - name: Verify rollout client and resource measurement tools
-        if: matrix.suite == 'contracts'
+      - name: Verify rollout client
+        if: matrix.suite == 'registry'
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s core -p test_rollout.py -v
-          (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python -m unittest -v test_measure_agent test_release_summary test_fleet_diagnostic test_fleet_comparison)
-          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet-local.py --help >/dev/null
-          PYTHONDONTWRITEBYTECODE=1 python tools/measure-agent/fleet_compare.py --help >/dev/null
       - name: Verify test layout and CLI request contracts
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'registry'
         run: |
           python tools/test_first_run_check.py
           bash -n tools/verify-local.sh
@@ -172,7 +244,22 @@ jobs:
           python3 tests/check_layout.py
           for test in tests/cli/*.sh; do bash "$test"; done
 
+  measure:
+    needs: select
+    if: needs.select.outputs.measure == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify resource measurement tools without compiling Rust
+        run: |
+          (cd tools/measure-agent && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -p 'test_*.py' -v)
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/measure-agent/fleet-local.py --help >/dev/null
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/measure-agent/fleet_compare.py --help >/dev/null
+          for script in tools/measure-agent/*.sh; do bash -n "$script"; done
+
   package:
+    needs: select
+    if: needs.select.outputs.package == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -186,6 +273,21 @@ jobs:
           sudo apt-get install --no-install-recommends -y lua5.4 jq bubblewrap
       - name: Install API schema validation dependencies
         run: python -m pip install -r tools/doc-requirements.txt
+      # Restore only registry dependencies; Stratum crates are rebuilt.
+      # Tagged release and manually dispatched verification remain cold.
+      - name: Cache compiled Rust dependencies for non-release checks
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: stratum-package-dependencies-v1
+          workspaces: '. -> core/target'
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          cache-all-crates: 'false'
+          cache-on-failure: 'false'
+          cache-provider: github
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build module fixtures for installed release verification
         run: |
           RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build --locked --release --target x86_64-unknown-linux-gnu -p stratum-capacity-report -p stratum-service-health -p stratum-package-checklist -p stratum-maintenance-readiness -p stratum-alt-platform-report
@@ -234,6 +336,8 @@ jobs:
           if-no-files-found: error
 
   agent-package:
+    needs: select
+    if: needs.select.outputs.agent-package == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -277,20 +381,31 @@ jobs:
           path: core/target/dist/stratum-agent-linux-*
           if-no-files-found: error
 
-  # Keep the existing required build check and fail closed on skipped/failed jobs.
+  # Preserve the required build check; only intentional skips are accepted.
   build:
-    needs: [rust, sdk, api, package, agent-package]
+    needs: [select, rust, sdk, api, package, agent-package, measure]
     if: ${{ always() }}
     runs-on: ubuntu-22.04
     steps:
-      - name: Require every independent job to succeed
-        run: |
-          set -euo pipefail
-          test "${{ needs.rust.result }}" = success
-          test "${{ needs.sdk.result }}" = success
-          test "${{ needs.api.result }}" = success
-          test "${{ needs.package.result }}" = success
-          test "${{ needs.agent-package.result }}" = success
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Require every selected job to succeed
+        env:
+          SELECTION_RESULT: ${{ needs.select.result }}
+          SELECT_RUST: ${{ needs.select.outputs.rust }}
+          RESULT_RUST: ${{ needs.rust.result }}
+          SELECT_SDK: ${{ needs.select.outputs.sdk }}
+          RESULT_SDK: ${{ needs.sdk.result }}
+          SELECT_API: ${{ needs.select.outputs.api }}
+          RESULT_API: ${{ needs.api.result }}
+          SELECT_PACKAGE: ${{ needs.select.outputs.package }}
+          RESULT_PACKAGE: ${{ needs.package.result }}
+          SELECT_AGENT_PACKAGE: ${{ needs.select.outputs.agent-package }}
+          RESULT_AGENT_PACKAGE: ${{ needs.agent-package.result }}
+          SELECT_MEASURE: ${{ needs.select.outputs.measure }}
+          RESULT_MEASURE: ${{ needs.measure.result }}
+        run: python3 tools/ci_selection.py gate
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

@@ -2,27 +2,8 @@ name: Documentation CI
 
 on:
   pull_request:
-    paths:
-      - 'docs/**'
-      - 'README.md'
-      - 'README.ru.md'
-      - 'sdk/**'
-      - 'modules/**'
-      - 'deploy/**'
-      - 'tests/**'
-      - 'core/src/contract.rs'
-      - 'core/src/api/**'
-      - 'core/src/modules/**'
-      - 'core/src/tasks/**'
-      - 'core/src/scripts/**'
-      - 'core/src/runtime/publisher_policy_document.rs'
-      - 'tools/check-docs.py'
-      - 'tools/check-site-build.py'
-      - 'tools/test_check_docs.py'
-      - 'tools/check-module-api.py'
-      - 'tools/generate-module-api.py'
-      - 'tools/doc-requirements.txt'
-      - '.github/workflows/docs-check.yml'
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -33,7 +14,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify selection and gate contracts
+        run: python3 -m unittest discover -s tools -p test_ci_selection.py -v
+      - id: paths
+        name: Select jobs from changed paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python3 tools/ci_selection.py select
+
+      - name: Require a valid site selection
+        env:
+          SITE: ${{ steps.paths.outputs.site }}
+        run: test "$SITE" = true || test "$SITE" = false
       - uses: actions/setup-node@v5
+        if: steps.paths.outputs.site == 'true'
         with:
           node-version: 22
           cache: npm
@@ -46,16 +46,30 @@ jobs:
       - run: python3 tools/generate-module-api.py --check
       - run: python3 tools/check-module-api.py --require-jsonschema
       - run: python3 -B tools/test_check_docs.py
+      - run: python3 tools/generate-admin-api.py --check
+      - run: python3 tools/check-admin-api.py --require-jsonschema
+      - run: python3 tools/generate-rollout-api.py --check
+      - run: python3 tools/check-rollout-api.py --require-jsonschema
+      - run: python3 tools/generate-service-api.py --check
+      - run: python3 tools/check-api-coverage.py
+      - run: python3 -m unittest discover -s tools -p test_api_diff.py -v
+      - run: python3 tools/api_diff.py docs/public/api docs/public/api --strict
       - run: npm ci --prefix docs
+        if: steps.paths.outputs.site == 'true'
       - run: ./docs/node_modules/.bin/vitepress build docs
+        if: steps.paths.outputs.site == 'true'
         env:
           DOCS_BASE: /stratum/
       - run: python3 tools/check-site-build.py docs/.vitepress/dist
+        if: steps.paths.outputs.site == 'true'
       - run: node --test docs/tests/locale.test.mjs
+        if: steps.paths.outputs.site == 'true'
       - run: node docs/tests/check-localization.mjs --require-full
+        if: steps.paths.outputs.site == 'true'
         env:
           DOCS_BASE: /stratum/
       - name: Check repository map and privacy boundary
+        if: steps.paths.outputs.site == 'true'
         run: |
           test -f docs/.vitepress/dist/architecture/repository.html
           test ! -d docs/.vitepress/dist/private

@@ -3,7 +3,7 @@ name: Deploy documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'README.md', 'README.ru.md', 'core/src/contract.rs', 'tools/check-docs.py', 'tools/test_check_docs.py', 'tools/*-api.py', 'tools/check-api-coverage.py', 'tools/api_diff.py', 'tools/test_api_diff.py', 'tools/openapi_common.py', '.github/workflows/pages.yml']
+    paths: ['docs/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
