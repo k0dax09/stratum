@@ -36,6 +36,7 @@ export default defineConfig({
             { text: 'Core scope', link: '/en/core-scope' },
             { text: 'Core and agents', link: '/en/architecture/core' },
             { text: 'Modules and isolation', link: '/en/architecture/modules' },
+            { text: 'Signed service lease', link: '/en/architecture/service-lease' },
             { text: 'Client transport boundary', link: '/en/architecture/client-transport' },
             { text: 'Report decision parity', link: '/en/architecture/report-policy' },
             { text: 'Pilot trust boundaries', link: '/en/architecture/pilot-trust' },
