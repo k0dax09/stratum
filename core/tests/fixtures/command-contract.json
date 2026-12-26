@@ -1,0 +1,290 @@
+[
+  {
+    "args": [],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core {server|module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]|module-package-envelope FILE.stratummod|catalog-import [--apply] RELEASE|catalog-admission-audit-init PATH|module-registry-cache-init PATH|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|support-export GROUP OUTPUT.json|sqlite-snapshot-check SNAPSHOT|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|agent-recovery-health-proof-submit|service-lease-public-key PATH|agent-service-operation-observe|agent-service-operation-run OP_ID EPOCH|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}\"\n"
+  },
+  {
+    "args": [
+      "--help"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core {server|module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]|module-package-envelope FILE.stratummod|catalog-import [--apply] RELEASE|catalog-admission-audit-init PATH|module-registry-cache-init PATH|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|support-export GROUP OUTPUT.json|sqlite-snapshot-check SNAPSHOT|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|agent-recovery-health-proof-submit|service-lease-public-key PATH|agent-service-operation-observe|agent-service-operation-run OP_ID EPOCH|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}\"\n"
+  },
+  {
+    "args": [
+      "unknown-command"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core {server|module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]|module-package-envelope FILE.stratummod|catalog-import [--apply] RELEASE|catalog-admission-audit-init PATH|module-registry-cache-init PATH|catalog-trust-plan CANDIDATE|catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE|catalog-trust-history|agent-trust-plan CANDIDATE|support-export GROUP OUTPUT.json|sqlite-snapshot-check SNAPSHOT|migrate-sqlite [--apply] SNAPSHOT|agent-enroll|agent-reissue|agent-once|agent-run|agent-recovery-proof-submit|agent-recovery-health-proof-submit|service-lease-public-key PATH|agent-service-operation-observe|agent-service-operation-run OP_ID EPOCH|os-release-check|snapshot-preflight|script-check ID VERSION|module-check ID|module-package-assess ID PACKAGE VERSION}\"\n"
+  },
+  {
+    "args": [
+      "server"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: NotPresent\n"
+  },
+  {
+    "args": [
+      "module-package-inspect"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core module-package-inspect FILE.stratummod [--publisher ID --public-key HEX]\"\n"
+  },
+  {
+    "args": [
+      "module-package-inspect",
+      "/nonexistent-test",
+      "--publisher",
+      "lab",
+      "--public-key",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"invalid Ed25519 public key (expected nonzero lowercase hex)\"\n"
+  },
+  {
+    "args": [
+      "module-package-envelope"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core module-package-envelope FILE.stratummod\"\n"
+  },
+  {
+    "args": [
+      "catalog-import"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core catalog-import [--apply] /absolute/staging/ID/VERSION\"\n"
+  },
+  {
+    "args": [
+      "module-registry-cache-init"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core module-registry-cache-init /absolute/private/index.json\"\n"
+  },
+  {
+    "args": [
+      "catalog-admission-audit-init"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core catalog-admission-audit-init /absolute/private/import-errors.json\"\n"
+  },
+  {
+    "args": [
+      "catalog-trust-apply"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core catalog-trust-apply --apply --expect SHA256 --expect-candidate SHA256 --reason REASON CANDIDATE\"\n"
+  },
+  {
+    "args": [
+      "catalog-trust-apply",
+      "bad",
+      "--expect",
+      "a",
+      "--expect-candidate",
+      "b",
+      "--reason",
+      "c",
+      "/nonexistent-test"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"explicit --apply, --expect, --expect-candidate and --reason required\"\n"
+  },
+  {
+    "args": [
+      "catalog-trust-history",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"catalog-trust-history takes no arguments\"\n"
+  },
+  {
+    "args": [
+      "catalog-trust-plan"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core catalog-trust-plan /absolute/root-owned/candidate.json\"\n"
+  },
+  {
+    "args": [
+      "agent-trust-plan"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core agent-trust-plan /absolute/root-owned/candidate.json\"\n"
+  },
+  {
+    "args": [
+      "support-export"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core support-export GROUP /absolute/private/new.json\"\n"
+  },
+  {
+    "args": [
+      "sqlite-snapshot-check"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core sqlite-snapshot-check /absolute/private/snapshot.sqlite\"\n"
+  },
+  {
+    "args": [
+      "migrate-sqlite"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"usage: stratum-core migrate-sqlite [--apply] /absolute/private/snapshot.sqlite\"\n"
+  },
+  {
+    "args": [
+      "agent-enroll"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: NotPresent\n"
+  },
+  {
+    "args": [
+      "agent-reissue"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: NotPresent\n"
+  },
+  {
+    "args": [
+      "script-check"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"expected script ID and version\"\n"
+  },
+  {
+    "args": [
+      "module-check"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"expected one module ID\"\n"
+  },
+  {
+    "args": [
+      "module-package-assess"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"expected module ID, package and exact version\"\n"
+  },
+  {
+    "args": [
+      "snapshot-preflight",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"snapshot-preflight takes no arguments\"\n"
+  },
+  {
+    "args": [
+      "os-release-check"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"os_release.read is not granted\"\n"
+  },
+  {
+    "args": [
+      "service-lease-public-key"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"expected private lease seed file path\"\n"
+  },
+  {
+    "args": [
+      "agent-service-operation-observe",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"agent-service-operation-observe takes no arguments\"\n"
+  },
+  {
+    "args": [
+      "agent-service-operation-run"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"expected operation ID and epoch\"\n"
+  },
+  {
+    "args": [
+      "agent-once"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: NotPresent\n"
+  },
+  {
+    "args": [
+      "agent-run"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: NotPresent\n"
+  },
+  {
+    "args": [
+      "agent-recovery-proof-submit"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"recovery.proof.submit is not granted\"\n"
+  },
+  {
+    "args": [
+      "agent-recovery-health-proof-submit"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"recovery.health.proof.submit is not granted\"\n"
+  },
+  {
+    "args": [
+      "agent-recovery-proof-submit",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"agent-recovery-proof-submit reads JSON from stdin only\"\n"
+  },
+  {
+    "args": [
+      "agent-recovery-health-proof-submit",
+      "bad"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Error: \"agent-recovery-health-proof-submit reads JSON from stdin only\"\n"
+  }
+]
