@@ -3,7 +3,7 @@ name: Documentation CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, ci/selective-verification]
   workflow_dispatch:
 
 permissions:
