@@ -22,7 +22,13 @@ bash deploy/build.sh
 
 Опциональный бинарник кандидата использует те же команды агента, HTTPS,
 учётные данные и SQLite, но отвергает серверные и административные команды.
-Сборка без серверной PostgreSQL feature:
+Собрать отдельный проверяемый архив без серверной PostgreSQL feature:
+
+```sh
+bash deploy/build.sh --agent-only
+```
+
+Архив `core/target/dist/stratum-agent-linux-<архитектура>.tar.gz` и его SHA-256 не заменяют обычную поставку. Для второго варианта можно собрать только бинарник:
 
 ```sh
 cargo build --locked --profile release-compact -p stratum-core --features agent-binary --bin stratum-agent

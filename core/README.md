@@ -38,6 +38,8 @@ cargo build --locked --offline --profile release-compact -p stratum-core --featu
 cargo build --locked --profile release-compact -p stratum-core --features agent-binary --bin stratum-agent
 ```
 
+Для отдельного архивного пакета: `bash deploy/build.sh --agent-only`. Он включает собственную SHA-256, инвентарь зависимостей и установщик.
+
 Путь: `core/target/release-compact/stratum-agent`. Агент использует тот же
 HTTPS-протокол, локальную SQLite, регистрацию, права и модульный runtime.
 Обычный `stratum-core` и релизный архив по умолчанию сохраняются.

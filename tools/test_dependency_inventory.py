@@ -96,6 +96,17 @@ class DependencyInventoryTests(unittest.TestCase):
         self.assertNotIn(str(self.base), payload)
         self.assertEqual(inventory.verify(out), report)
 
+    def test_agent_inventory_records_explicit_feature_and_cannot_be_mistaken_for_server(self):
+        metadata, lock = self.fixture(self.base / "agent-source")
+        out = self.base / "agent-inventory"
+        report = inventory.generate(metadata, lock, TARGET, out, features=["agent-binary"])
+        self.assertEqual(report["features"], ["agent-binary"])
+        self.assertEqual(inventory.verify(out, features=["agent-binary"]), report)
+        with self.assertRaises(ValueError):
+            inventory.verify(out)
+        with self.assertRaises(ValueError):
+            inventory.generate(metadata, lock, TARGET, self.base / "bad", features=["agent-binary", "postgres-storage"])
+
     def test_deterministic_independent_location_and_no_overwrite(self):
         first, second = self.base / "out1", self.base / "out2"
         self.generate(self.base / "first", first)

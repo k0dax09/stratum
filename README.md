@@ -74,6 +74,7 @@ Build the native deployment archive (Python 3.11+ is also required at build time
 
 ```sh
 bash deploy/build.sh
+bash deploy/build.sh --agent-only
 ```
 
 Use an isolated ALT p11 test system for installation. The archive includes server and agent service files and configuration templates. A fresh PostgreSQL server requires explicit database bootstrap; do not overwrite a working SQLite server configuration.

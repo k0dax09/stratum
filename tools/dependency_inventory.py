@@ -23,6 +23,7 @@ MAX_NOTICE = 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_FILES = 4096
 FEATURES = ["postgres-storage"]
+AGENT_FEATURES = ["agent-binary"]
 SCOPE = ("Cargo-resolved normal and build dependency graph for stratum-core on the "
          "recorded target, including proc macros/build tooling; excludes dev-only edges. "
          "Notice discovery from cached crate source is not a binary linkage map, "
@@ -213,7 +214,13 @@ def write_inventory(output, files):
         raise
 
 
-def generate(metadata, lock_path, target, output):
+def validate_features(features):
+    if features not in (FEATURES, AGENT_FEATURES):
+        raise ValueError("unsupported dependency inventory features")
+
+
+def generate(metadata, lock_path, target, output, *, features=FEATURES):
+    validate_features(features)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", target):
         raise ValueError("invalid target triple")
     lock_bytes = Path(lock_path).read_bytes()
@@ -228,20 +235,21 @@ def generate(metadata, lock_path, target, output):
         records.append(package_record(package, members, locked, files))
         if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_TOTAL:
             raise ValueError("notice inventory exceeds the size bound")
-    report = {"schema": 1, "scope": SCOPE, "target": target, "features": FEATURES,
+    report = {"schema": 1, "scope": SCOPE, "target": target, "features": features,
               "cargo_lock_sha256": sha(lock_bytes), "packages": records, "summary": summary(records)}
     files["DEPENDENCIES.json"] = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode()
     write_inventory(output, files)
     return report
 
 
-def verify(output):
+def verify(output, *, features=FEATURES):
+    validate_features(features)
     output = Path(output)
     if not stat.S_ISDIR(output.lstat().st_mode):
         raise ValueError("inventory must be a real directory")
     try:
         report = json.loads(bounded_read(output, "DEPENDENCIES.json", MAX_TOTAL))
-        if report["schema"] != 1 or report["features"] != FEATURES or not DIGEST.fullmatch(report["cargo_lock_sha256"]):
+        if report["schema"] != 1 or report["features"] != features or not DIGEST.fullmatch(report["cargo_lock_sha256"]):
             raise ValueError("unsupported dependency inventory")
         packages = report["packages"]
         if summary(packages) != report["summary"]:
@@ -290,19 +298,21 @@ def main():
     action.add_argument("--output", type=Path, help="new directory for inventory and notices")
     action.add_argument("--verify", type=Path, help="check inventory and recorded notice bytes")
     parser.add_argument("--offline", action="store_true", help="require an existing Cargo cache")
+    parser.add_argument("--agent-only", action="store_true", help="select the standalone agent Cargo feature")
     args = parser.parse_args()
+    features = AGENT_FEATURES if args.agent_only else FEATURES
     try:
         if args.verify:
-            report = verify(args.verify)
+            report = verify(args.verify, features=features)
         else:
             target = host_target()
             command = ["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path",
-                       str(ROOT / "core/Cargo.toml"), "--features", ",".join(FEATURES),
+                       str(ROOT / "core/Cargo.toml"), "--features", ",".join(features),
                        "--filter-platform", target]
             if args.offline:
                 command.append("--offline")
             metadata = json.loads(subprocess.check_output(command))
-            report = generate(metadata, ROOT / "Cargo.lock", target, args.output)
+            report = generate(metadata, ROOT / "Cargo.lock", target, args.output, features=features)
         print(json.dumps(report["summary"], sort_keys=True))
     except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"dependency inventory: {error}\n")

@@ -1,6 +1,6 @@
 # Current status
 
-Stratum v0.1.0-alpha is a preview release for Linux fleet management tests. Core scenarios were tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
+The Stratum v0.1.0-alpha series is intended for Linux fleet management testing. Alpha.3 provides the standard distribution and a separate compact agent archive; the standalone agent was verified locally, while native ALT p11/PostgreSQL acceptance of this build remains pending. Core scenarios were tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
 
 ## Implemented and verified
 

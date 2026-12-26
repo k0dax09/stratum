@@ -72,6 +72,7 @@ cargo build --locked --release --manifest-path core/Cargo.toml --features postgr
 
 ```sh
 bash deploy/build.sh
+bash deploy/build.sh --agent-only
 ```
 
 Устанавливайте сначала на изолированной тестовой ALT p11. Архив содержит службы сервера и агента и шаблоны конфигурации. Новому PostgreSQL-серверу необходим явный bootstrap базы; не перезаписывайте конфигурацию работающего SQLite-сервера.

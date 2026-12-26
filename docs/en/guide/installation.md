@@ -22,7 +22,13 @@ For checks without installation, use the [local lab](/en/guide/core#local-verifi
 
 The opt-in candidate binary uses the same agent commands, HTTPS,
 credentials and SQLite but rejects server and administrative commands.
-Build without the server PostgreSQL feature:
+Build a separate checksummed archive without the server PostgreSQL feature:
+
+```sh
+bash deploy/build.sh --agent-only
+```
+
+The archive `core/target/dist/stratum-agent-linux-<architecture>.tar.gz` and its SHA-256 do not replace the standard distribution. Alternatively build only the executable:
 
 ```sh
 cargo build --locked --profile release-compact -p stratum-core --features agent-binary --bin stratum-agent
