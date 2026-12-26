@@ -6,6 +6,15 @@
 cli/stratumctl --help
 ```
 
+**Choose the task:**
+
+- [Enroll a device](#connect-a-computer-to-a-classroom) → [view its details and queue](#device-card-and-tasks).
+- [Collect inventory and check packages](#inventory-and-package-list) or [assess exact versions across a group](#exact-version-group-assessment-read-only). Checks do not install software.
+- [Find a signed module](#search-signed-releases-in-shared-catalog) → [preview](#install-preview-no-state-changes) → [install](#install-signed-module). For your own package, [verify offline](#inspect-portable-package-offline).
+- [Manage module versions and execution](#module-lifecycle), [collect a report](#report-with-selected-observations) or [run an authorized script](#bash-and-lua-scripts).
+- [Plan package installation](#staged-package-installation-on-alt-linux) — lab only; [check snapshot suitability](#snapshot-suitability-diagnosis).
+- [Inspect incomplete operations and fences](#incomplete-operations-and-fences), [collect support report](#anonymized-local-support-report).
+
 ## Connect a computer to a classroom
 
 In the example two students use ALT Education classroom computers. Specify server HTTPS address and administrator key on operator machine. For a private CA, configure its certificate path.
@@ -247,9 +256,7 @@ Before import, `module-registry-import-preview` compares exact selection with lo
 
 Select exact sequence number, ID, version and file SHA-256 from fresh response. Adds package to common catalog, no install assignment. Separate local publisher policy still required; [configuration](/en/modules/catalog#external-signed-registry-experimental-v1).
 
-File format is one signed JSON package; client needs stock `stratum-core` in PATH or `STRATUM_CORE_BIN`. Local shape/size/SHA-256 checks do not replace server signature verification.
-
-Command uses HTTPS and same admin credentials/CA as others. Checks size and SHA-256 locally then sends signed release to server. Server independently verifies signature, publisher and content. Replay returns `already_present`; without explicit import approval server refuses. No group or assignment, module does not run. Read-only `module-admissions` returns successful admission receipts stored with releases; older releases without receipts get no invented date. `module-admission-errors` reads bounded authorized online-import error history if explicitly initialized/enabled; log does not replace successful receipts. For local no-submission plan see [catalog-import](/en/modules/catalog#attach-a-custom-release-to-the-shared-catalog).
+File format is one signed JSON package; client needs stock `stratum-core` in PATH or `STRATUM_CORE_BIN`. CLI checks shape, size and SHA-256 locally, then sends verified bytes via HTTPS with administrator credentials and CA. Server independently checks signature, publisher and content; local checks do not replace that authorization. Replay returns `already_present`; without explicit import approval server refuses. No group or assignment, module does not run. Read-only `module-admissions` returns successful admission receipts stored with releases; older releases without receipts get no invented date. `module-admission-errors` reads bounded authorized online-import error history if explicitly initialized/enabled; log does not replace successful receipts. For local no-submission plan see [catalog-import](/en/modules/catalog#attach-a-custom-release-to-the-shared-catalog).
 
 ## Search signed releases in shared catalog
 

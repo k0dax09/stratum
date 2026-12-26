@@ -1,8 +1,38 @@
 # First run: safe rehearsal
 
-You do not need a working school computer, Docker or Compose for an introduction. Prepare a separate local test checkout or an official disposable ALT p11 VM. A new server installed from the archive uses PostgreSQL 18, and an agent always has its own SQLite database. The server-side SQLite below is only an explicitly selected HTTPS laboratory profile.
+The goal of the first run is **an inventory report from an agent**: OS version, CPU, memory and root partition. Do not use a working school computer; Docker and Compose are not needed.
+
+## Shortest verified path: local lab
+
+**Requirements:** a separate Linux x86-64 checkout, ordinary user (not root), Rust/Cargo with a populated cache, static libc, binutils, Python 3.11+, OpenSSL, curl, jq, Bash and stock Bubblewrap at `/usr/bin/bwrap`. From the source root:
+
+```sh
+cargo build --locked -p stratum-core --features postgres-storage
+python3 tests/integration/alpha-demo.py --expect-blocked
+```
+
+The script creates a temporary HTTPS server with SQLite, its own test keys and two agents. It waits for successful `inventory` tasks, checks CPU count against the host and then tests the disconnected-agent queue. It installs no system services or packages on the host.
+
+**Expected result:** the `enrolled_and_offline` record contains `actual_inventory_task_ids`; the last line starts with `PASS: cloud partial gate`. External module execution is deliberately refused: this verifies inventory and delivery, not positive sandbox or PostgreSQL acceptance.
+
+If it fails, do not weaken checks. See [alpha demo requirements](./alpha-demo.md); for positive module execution use a separate ALT VM and [native acceptance](./alpha-candidate.md).
+
+## If you want to connect a separate computer
+
+For a test server and persistent agent, follow the [installation guide](./installation.md).
+
+1. Configure trusted CA and HTTPS address, create a group and enroll a test device using the [connection commands](./cli.md#connect-a-computer-to-a-classroom).
+2. Enable only the local `STRATUM_CORE_INVENTORY_GRANT=inventory.read` permission and apply agent configuration.
+3. On the operator machine run `cli/stratumctl inventory classroom info-01`, then `cli/stratumctl tasks classroom` and `cli/stratumctl device classroom pc-01`. Use actual group, request ID and device.
+4. `applied` means a report was received; `queued` means waiting for the agent; `failed` means inspect report reason. See [inventory and package list](./cli.md#inventory-and-package-list). For connectivity, trust and queue issues use the [support summary](./support-export.md).
+
+New server distribution uses PostgreSQL 18 by default; each agent always has its own SQLite. The local SQLite profile above is a separate lab profile.
 
 <ArchitectureDiagram kind="first-run" />
+
+## Additional packaging checks
+
+The following steps verify an archive, configuration and recovery rehearsal; they are not required for every local demo run.
 
 ## 1. Verify without installing
 
@@ -47,7 +77,7 @@ The `agent-enroll` check accepts only a literal HTTPS origin and CA path; it rej
 
 ## 3. Explicit SQLite HTTPS lab without system installation
 
-For contract checks on a machine with a built Rust binary in core/target/debug/stratum-core, use the standard isolated scenario in the source tree:
+To extend the quick run with a separate recovery rehearsal, use this extended scenario once `core/target/debug/stratum-core` is built:
 
 ```sh
 python3 tests/integration/alpha-demo.py --expect-blocked --restore-rehearsal

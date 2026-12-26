@@ -1,15 +1,15 @@
 # Modules and catalog
 
-## Planned official modules
+A module is a separate program with a signed contract and local permissions. The catalog stores releases; adding a file does not install the module on devices.
 
-- Device management and enrollment screen.
-- Software inventory and shared version catalog.
-- Software updates with per-device results.
-- Availability, CPU, RAM and disk monitoring.
-- DNS, firewall and local-group policies.
-- File checking, potentially incorporating work from the `antivirus` project.
+**Choose the task:**
 
-Official panel and core capabilities are envisaged in the installation kit. Wizard may propose recommended modules with descriptions and selection. Exact MVP composition not approved yet.
+- **Use existing modules:** [disk capacity](#capacity-report), [services](#service-health), [packages](#package-checklist), [maintenance readiness](#maintenance-readiness), [target platform](#alt-platform-report).
+- **Attach your own release:** [sign and import](#attach-a-custom-release-to-the-shared-catalog); [find a GitHub candidate](#find-candidates-on-github) or [configure an external registry](#external-signed-registry-experimental-v1).
+- **Install on a group:** [local search](#local-catalog-search) → [assignment preview](#installation-preview-no-assignment) → [installation](#first-working-installation-scenario).
+- **Update or remove:** [observations and receipts](#latest-lifecycle-observation), [available versions](#check-available-updates), [verified roster](#verified-roster-for-lifecycle).
+- **Change trust:** [candidate plan](#verify-trust-policy-change-without-applying), [revocation](#explicit-module-revocation), [rotation](#rotation-with-exact-historic-pins), [controlled apply](#controlled-application-and-file-policy-history). Never trust a module automatically from a search result.
+- **Investigate import failure:** [error journal](#durable-online-import-error-journal).
 
 ## Module catalogs
 
@@ -182,6 +182,17 @@ stratumctl module-report classroom platform-01 alt-platform-report 0.1.0 "$ARTIF
 ```
 
 Signing and offline verification: `python3 tests/integration/alt-platform-module.py --artifact "$artifact"`. Module changes nothing; public release and native acceptance not done.
+
+## Planned official modules
+
+- Device management and enrollment screen.
+- Software inventory and shared version catalog.
+- Software updates with per-device results.
+- Availability, CPU, RAM and disk monitoring.
+- DNS, firewall and local-group policies.
+- File checking, potentially incorporating work from the `antivirus` project.
+
+Official panel and core capabilities are envisaged in the installation kit. Wizard may propose recommended modules with descriptions and selection. Exact MVP composition not approved yet.
 
 ## Module concepts {#module-concepts}
 

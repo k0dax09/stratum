@@ -1,6 +1,6 @@
 # Repository structure
 
-Stratum separates execution, extension interfaces, packaging and testing. The core remains one binary for the server and agent; an external module is a separate process with a restricted JSON contract.
+Stratum separates execution, extension interfaces, packaging and testing. The core remains one binary for the server and agent; an external module is a separate process with a restricted JSON contract. The core entry point delegates to `core/src/commands/`, separating server, agent, catalog, local checks and maintenance.
 
 ## Source map
 
@@ -24,7 +24,7 @@ stratum/
 
 ## Build workspace
 
-The root Cargo workspace combines the core, Rust SDK and `os_release` module. The old manifest path `core/Cargo.toml` and canonical root `Cargo.toml` resolve the same packages. Build artifacts are stored in `core/target/`.
+The root Cargo workspace combines the core, Rust SDK, separate `core/service-lease` library, and standard Rust modules in `modules/`: `os-release`, `capacity-report`, `service-health`, `package-checklist`, `maintenance-readiness`, `alt-platform-report`. The old manifest path `core/Cargo.toml` and canonical root `Cargo.toml` resolve the same packages. Build artifacts are stored in `core/target/`.
 
 ```sh
 cargo metadata --locked --no-deps --format-version=1

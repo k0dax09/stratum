@@ -17,8 +17,9 @@ For every translation:
    duplicate shared public SVG or OpenAPI JSON files.
 2. Add the same path under `docs/en/` and list it in
    `.vitepress/theme/language.mjs` (this registry contains real translations,
-   not placeholder pages). Update locale-specific nav/sidebar and the
-   English index. Route links to an English counterpart when available;
+   not placeholder pages). Update the shared `.vitepress/navigation.mjs` task groups and both documentation
+   overview pages in the same order. Each nonlanding page must appear exactly
+   once in each language sidebar and once in the overview (except the overview itself). Route links to an English counterpart when available;
    otherwise label the Russian link explicitly. Verify fragment links by
    checking target headings or their stable explicit anchors.
 3. Update both language files when the underlying behavior changes. Compare

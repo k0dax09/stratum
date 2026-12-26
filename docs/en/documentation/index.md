@@ -1,41 +1,40 @@
 # Stratum documentation
 
-Stratum is a modular platform for centralized Linux infrastructure management, targeting the Russian market. Administrators assign tasks to groups and verify the result for each computer. The core stores devices, groups, tasks and events; each agent receives its own tasks and sends back results.
+Stratum centrally manages groups of Linux devices. The server accepts tasks and stores results; the unprivileged agent executes only its own authorized operations. Signed modules extend the core.
 
-The current version is a laboratory prototype under development. PostgreSQL and SQLite are supported on the server, the agent runs without privileges, and the CLI shows group results. Packaging and core scenarios have been tested on dedicated ALT p11 virtual machines.
+Version **v0.1.0-alpha** is a preview release for testing. ALT p11 is the first target platform. Laboratory evidence does not establish readiness for deployment on working computers.
 
 <ArchitectureDiagram kind="core" />
 
-## Getting started
+## Quick start
 
-- [Installation and agents](/en/guide/installation) – verified lab installation, PostgreSQL and SQLite migration.
-- [Current status](/en/guide/status) – implementation, test results and limitations.
-- [First run](/en/guide/first-run) – a safe first-run rehearsal.
-- [Build and local verification](/en/guide/core) – launch the core and test two devices.
-- [Alpha demo acceptance](/en/guide/alpha-demo), [native candidate acceptance](/en/guide/alpha-candidate) and [SQLite recovery rehearsal](/en/guide/sqlite-restore-stage).
-- [Support summary](/en/guide/support-export) and [school demonstration](/en/guide/defense-demo).
-- [Development and verification](/en/guide/development).
-- [Command line](/en/guide/cli) – inventory checks and group reports.
+- [Check release capabilities and limits](/en/guide/status) — what is implemented, verified and not yet ready.
+- [Get your first inventory report](/en/guide/first-run) — local HTTPS lab without system installation, or a separate ALT VM.
+- [Install the server and enroll an agent](/en/guide/installation) — PostgreSQL, TLS, services and SQLite migration.
 
-## Architecture
+## Administration
 
-- [Repository structure](/en/architecture/repository) – sources, Cargo workspace, SDK, packaging and tests.
-- [Core scope](/en/core-scope) – the scope of the core and future steps.
-- [Client transport boundary](/en/architecture/client-transport) and [report decision parity](/en/architecture/report-policy).
-- [Pilot trust boundaries](/en/architecture/pilot-trust).
-- [API versioning](/en/api/versioning).
-- [Core and agents](/en/architecture/core) – roles, tasks and audit.
-- [Module isolation](/en/architecture/modules) and [catalog](/en/modules/catalog).
-- [HTTP API](/en/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.
-- [Service control experiment](/en/architecture/service-control) and [signed service lease](/en/architecture/service-lease) – lab scope only, not production rollout.
+- [Work with groups, devices and tasks](/en/guide/cli) — inventory, package checks and module management.
+- [Investigate errors and collect a summary](/en/guide/support-export) — anonymized local JSON.
+- [Check pilot permissions and trust](/en/architecture/pilot-trust) — groups, keys, audit and access boundaries.
+- [Rehearse SQLite recovery](/en/guide/sqlite-restore-stage) — safe inactive copy.
+- [Plan deployment](/en/rollout) — staged verification and separate acceptance criteria.
 
-## Project and plans
+## Development and architecture
 
-- [Project description](/en/project) – problem, goal and hypothesis.
-- [Rollout plan](/en/rollout).
-- [Vision](/en/vision) and [roadmap](/en/roadmap).
+- [Find the relevant code](/en/architecture/repository), [build the core and run tests](/en/guide/core), [verify changes](/en/guide/development).
+- [Core scope](/en/core-scope), [core and agents](/en/architecture/core), [modules and isolation](/en/architecture/modules).
+- [Client transport](/en/architecture/client-transport), [report decision parity](/en/architecture/report-policy).
 
-## History and tests
+## Reference and extensions
 
-- [Comparative experiment](/en/experiment) and [test record](/en/prototype).
+- [Prepare, verify and attach a module](/en/modules/catalog) — catalog, signature, permissions and lifecycle.
+- [HTTP API](/en/api/) — operations, limitations and shared OpenAPI files. [Compatibility rules](/en/api/versioning).
+- [Service-control experiment](/en/architecture/service-control), [signed lease](/en/architecture/service-lease) — laboratory boundaries, not standard management.
 - [Technical references](/en/references).
+
+## Project and test evidence
+
+- [Project description](/en/project), [vision](/en/vision), [roadmap](/en/roadmap).
+- [Alpha demo acceptance](/en/guide/alpha-demo), [native candidate acceptance](/en/guide/alpha-candidate), [school demonstration](/en/guide/defense-demo).
+- [Test record](/en/prototype), [comparative experiment methodology](/en/experiment).

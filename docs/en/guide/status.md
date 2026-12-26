@@ -1,6 +1,6 @@
 # Current status
 
-Stratum is a working laboratory prototype for Linux fleet management, tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
+Stratum v0.1.0-alpha is a preview release for Linux fleet management tests. Core scenarios were tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
 
 ## Implemented and verified
 
