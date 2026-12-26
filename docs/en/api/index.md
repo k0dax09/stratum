@@ -175,9 +175,9 @@ Original three drafts cover basic operation groups; additional fourth covers exp
 
 Separate opt-in HTTPS transport, not generic Action. `POST /v1/service-operations/epoch` (admin, no body), `POST /v1/service-operations` (admin, exact request), `GET /v1/service-operations/{id}` (admin), `POST /v1/agent/service-operations/{id}/claim` (agent, epoch), `POST /v1/agent/service-operations/receipt` (agent, exact receipt). Claim 200 once, 204 on repeat, uncertainty retained; stock agent does not execute requests automatically; separate explicit lab-only command below.
 
-[OpenAPI 3.1: experimental one-shot service operations](/api/service-operations-draft.openapi.json). Details: [service-control boundary (Russian)](/architecture/service-control).
+[OpenAPI 3.1: experimental one-shot service operations](/api/service-operations-draft.openapi.json). Details: [service-control boundary](/en/architecture/service-control).
 
-Claim assignment includes `device` and `group`, pinned by authenticated server for exact request. Strict local check and one-shot transport described in [experiment (Russian)](/architecture/service-control#штатныи-агент-явныи-локальныи-эксперимент).
+Claim assignment includes `device` and `group`, pinned by authenticated server for exact request. Strict local check and one-shot transport described in [experiment](/en/architecture/service-control#stock-agent-explicit-local-experiment).
 
 Signed profile 2 additionally returns `authorization` in single claim: canonical Ed25519 lease with exact scope, clock and immutable V7 issue. [Signed lease boundary](/en/architecture/service-lease). No live native acceptance/production deployment.
 
