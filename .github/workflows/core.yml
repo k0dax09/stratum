@@ -27,6 +27,11 @@ jobs:
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
+      - name: Verify opt-in agent executable and combined CLI
+        run: |
+          cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core --features agent-binary --test agent_role_contract --test command_contract
+          cargo +stable clippy --locked --manifest-path core/Cargo.toml -p stratum-core --all-targets --all-features -- -D warnings
+          python3 tests/integration/agent-reconnect.py --binary core/target/debug/stratum-core --agent-binary core/target/debug/stratum-agent
       - name: Verify isolated service-control experiment
         run: |
           cargo +stable fmt --manifest-path core/tests/service-helper-experiment/Cargo.toml --check
@@ -218,6 +223,7 @@ jobs:
           test -f "$DESTDIR/etc/systemd/system/stratum-agent.service"
           test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
           bash tests/deploy/staging-safety.sh "$work/$archive/install.sh"
+          bash tests/deploy/standalone-agent-staging.sh "$work/$archive/install.sh"
           bash tests/deploy/reproducible-archive.sh "$PWD/deploy/build.sh"
           # Shared exact installed-candidate suite, also available locally.
           bash tests/deploy/installed-release.sh "$work/$archive" "$DESTDIR" core/target/x86_64-unknown-linux-gnu/release

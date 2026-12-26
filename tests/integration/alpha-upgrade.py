@@ -22,7 +22,7 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def scenario(stand, previous, candidate, releases, artifact):
+def scenario(stand, previous, candidate, candidate_agent, releases, artifact):
     admin, modules = stand.admin.request, stand.modules.request
     del stand.agent_env["STRATUM_CORE_AGENT_TOKEN"]
     stand.agent_env.update(STRATUM_CORE_MODULE_UPDATE_GRANT="module.update",
@@ -110,11 +110,11 @@ def scenario(stand, previous, candidate, releases, artifact):
     assert_state()
     assert task(pending)["status"] == "queued"
     complete(pending, previous)  # old agent against upgraded server
-    complete(inventory("alpha2-inventory"), candidate)  # reuse saved enrollment
+    complete(inventory("alpha2-inventory"), candidate_agent)  # reuse saved enrollment
     second = modules("POST", "/v1/modules/replace", 201, key="alpha2-replace",
                      body={"group": "lab", "id": "probe", "expected_devices": ["pc"],
                            **pin("2.0.0"), "previous": pin("1.0.0"), "restore": False})
-    complete(second, candidate)
+    complete(second, candidate_agent)
     installed("2.0.0")
     assert_state()
     print("PASS upgrade reused both DBs, credential, old queued assignment and updated signed module", flush=True)
@@ -123,7 +123,7 @@ def scenario(stand, previous, candidate, releases, artifact):
     stand.binary = previous
     stand.start()
     assert_state()
-    complete(inventory("new-agent-old-server"), candidate)
+    complete(inventory("new-agent-old-server"), candidate_agent)
     complete(inventory("old-agent-old-server"), previous)
     installed("2.0.0")
     assert_state()
@@ -132,7 +132,7 @@ def scenario(stand, previous, candidate, releases, artifact):
     stand.stop()
     stand.binary = candidate
     stand.start()
-    complete(inventory("candidate-reupgrade"), candidate)
+    complete(inventory("candidate-reupgrade"), candidate_agent)
     assert_state()
     installed("2.0.0")
     tasks = admin("GET", "/v1/tasks", 200, path="/v1/tasks?group=lab")
@@ -149,12 +149,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous-binary", required=True, type=Path)
     parser.add_argument("--candidate-binary", required=True, type=Path)
+    parser.add_argument("--candidate-agent-binary", type=Path,
+                        help="optional separate candidate agent; server still uses --candidate-binary")
     args = parser.parse_args()
     previous, candidate = (args.previous_binary.resolve(strict=True), args.candidate_binary.resolve(strict=True))
-    hashes = [digest(binary) for binary in (previous, candidate)]
-    if os.getuid() == 0 or not __debug__ or hashes[0] == hashes[1] or not all(os.access(b, os.X_OK) for b in (previous, candidate)):
+    candidate_agent = args.candidate_agent_binary.resolve(strict=True) if args.candidate_agent_binary else candidate
+    hashes = [digest(binary) for binary in (previous, candidate, candidate_agent)]
+    if os.getuid() == 0 or not __debug__ or hashes[0] == hashes[1] or not all(os.access(b, os.X_OK) for b in (previous, candidate, candidate_agent)):
         parser.error("requires unprivileged user, assertions enabled, and distinct executable binaries")
     print(json.dumps({"previous_sha256": hashes[0], "candidate_sha256": hashes[1],
+                      "candidate_agent_sha256": hashes[2],
                       "scope": "same-host HTTPS/SQLite, no module invocation or native package upgrade"}), flush=True)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="stratum-alpha-upgrade-") as directory:
@@ -162,7 +166,7 @@ def main():
         publisher, releases, artifact = prepare_module_releases(work, ("1.0.0", "2.0.0"))
         stand = Stand(work, publisher, previous)
         try:
-            scenario(stand, previous, candidate, releases, artifact)
+            scenario(stand, previous, candidate, candidate_agent, releases, artifact)
         finally:
             stand.stop()
 

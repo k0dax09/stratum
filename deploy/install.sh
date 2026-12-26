@@ -3,17 +3,28 @@ set -euo pipefail
 
 case "${1:-}" in
   server|agent) role=$1 ;;
-  *) printf 'Usage: %s server|agent\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s server|agent [--standalone-agent]\n' "$0" >&2; exit 2 ;;
 esac
-if [[ $# != 1 ]]; then
-  printf 'Expected one service role\n' >&2
+target_name=stratum-core
+if [[ $# == 2 && $role == agent && $2 == --standalone-agent ]]; then
+  target_name=stratum-agent
+elif [[ $# != 1 ]]; then
+  printf 'Expected one service role (optional --standalone-agent only for agent)\n' >&2
   exit 2
 fi
 
 deploy=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-binary="${STRATUM_INSTALL_BINARY:-$deploy/stratum-core}"
+binary="${STRATUM_INSTALL_BINARY:-$deploy/$target_name}"
 if [[ ! -f $binary || ! -x $binary ]]; then
   printf 'Missing executable: %s\n' "$binary" >&2
+  exit 1
+fi
+
+# Verify that the optional service will inherit the stock sandbox settings;
+# only its executable path is changed.
+unit_template="$deploy/stratum-$role.service"
+if [[ $target_name == stratum-agent ]] && [[ $(grep -Fxc 'ExecStart=/usr/local/bin/stratum-core agent-run' "$unit_template") != 1 ]]; then
+  printf 'Invalid agent unit template\n' >&2
   exit 1
 fi
 
@@ -33,7 +44,7 @@ if [[ -n $root ]]; then
       exit 2
     fi
   done
-  for relative in "etc/stratum/$role.env" "etc/systemd/system/stratum-$role.service" usr/local/bin/stratum-core usr/local/bin/stratumctl; do
+  for relative in "etc/stratum/$role.env" "etc/systemd/system/stratum-$role.service" "usr/local/bin/$target_name" usr/local/bin/stratumctl; do
     path="$root/$relative"
     if [[ -L $path || ( -e $path && ! -f $path ) ]]; then
       printf 'Unsafe staging file: %s\n' "$relative" >&2
@@ -88,12 +99,20 @@ fi
 
 bin_dir="$root/usr/local/bin"
 (umask 022; mkdir -p -- "$bin_dir" "$root/etc/systemd/system" "$root/etc/stratum")
-temporary_binary=$(mktemp "$bin_dir/.stratum-core.XXXXXXXX")
-trap 'rm -f -- "$temporary_binary"' EXIT
+temporary_binary=$(mktemp "$bin_dir/.$target_name.XXXXXXXX")
+temporary_unit=
+trap 'rm -f -- "$temporary_binary" "$temporary_unit"' EXIT
 install -m 0755 "$binary" "$temporary_binary"
-mv -Tf -- "$temporary_binary" "$bin_dir/stratum-core"
-install -m 0644 "$deploy/stratum-$role.service" "$root/etc/systemd/system/"
-if [[ -x $deploy/stratumctl ]]; then
+mv -Tf -- "$temporary_binary" "$bin_dir/$target_name"
+if [[ $target_name == stratum-agent ]]; then
+  temporary_unit=$(mktemp "$root/etc/systemd/system/.stratum-agent.XXXXXXXX")
+  sed 's|^ExecStart=/usr/local/bin/stratum-core agent-run$|ExecStart=/usr/local/bin/stratum-agent agent-run|' "$unit_template" > "$temporary_unit"
+  chmod 0644 "$temporary_unit"
+  mv -Tf -- "$temporary_unit" "$root/etc/systemd/system/stratum-agent.service"
+else
+  install -m 0644 "$unit_template" "$root/etc/systemd/system/"
+fi
+if [[ $target_name == stratum-core && -x $deploy/stratumctl ]]; then
   install -m 0755 "$deploy/stratumctl" "$bin_dir/stratumctl"
 fi
 

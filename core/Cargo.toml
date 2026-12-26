@@ -2,11 +2,24 @@
 name = "stratum-core"
 version = "0.1.0"
 edition = "2021"
+default-run = "stratum-core"
 license = "AGPL-3.0-only"
 
 [features]
 # Enables explicit local PostgreSQL server and offline migration options.
 postgres-storage = ["dep:tokio-postgres"]
+# Opt-in standalone agent executable; does not change the standard core.
+agent-binary = []
+
+[[bin]]
+name = "stratum-agent"
+path = "src/bin/stratum-agent.rs"
+required-features = ["agent-binary"]
+
+[[test]]
+name = "agent_role_contract"
+path = "tests/agent_role_contract.rs"
+required-features = ["agent-binary"]
 
 [dependencies]
 axum = "0.8"

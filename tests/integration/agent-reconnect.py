@@ -19,6 +19,7 @@ import urllib.error
 
 REPO = Path(__file__).resolve().parents[2]
 BINARY = REPO / "core/target/debug/stratum-core"
+AGENT_BINARY = BINARY
 CLEAN_ENV = {key: value for key, value in os.environ.items()
              if not key.startswith("STRATUM_")}
 
@@ -122,7 +123,7 @@ def lost_report_ack(work, backend, opener, agent_env, task):
     try:
         env = {**agent_env, "STRATUM_CORE_URL": f"https://127.0.0.1:{relay.server_port}"}
         with (work / "relay-agent.log").open("wb") as log:
-            agent = subprocess.Popen([BINARY, "agent-run"], env=env, stdout=log, stderr=log)
+            agent = subprocess.Popen([AGENT_BINARY, "agent-run"], env=env, stdout=log, stderr=log)
         wait_until(lambda: len(trace) >= 3)
         assert trace[:3] == ["/v1/agent/claim", report_path, report_path], trace
         wait_until(lambda: len(forwarded) >= 2, timeout=25)
@@ -245,7 +246,7 @@ def scenario(work, report_retry_only=False):
             return
 
         with (work / "agent.log").open("ab") as log:
-            agent = subprocess.Popen([BINARY, "agent-run"], env=agent_env,
+            agent = subprocess.Popen([AGENT_BINARY, "agent-run"], env=agent_env,
                                      stdout=log, stderr=log)
         initial = enqueue("initial")
         wait_until(lambda: applied(initial))
@@ -290,12 +291,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BINARY,
                         help="exact stock server/agent binary (debug or installed release)")
+    parser.add_argument("--agent-binary", type=Path,
+                        help="optional separate agent executable (defaults to --binary)")
     parser.add_argument("--report-retry-only", action="store_true")
     args = parser.parse_args()
     BINARY = args.binary.resolve()
+    AGENT_BINARY = args.agent_binary.resolve() if args.agent_binary else BINARY
     if os.getuid() == 0 or not __debug__:
         parser.error("run unprivileged with assertions")
-    if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
-        parser.error(f"binary is not an executable file: {BINARY}")
+    for binary in (BINARY, AGENT_BINARY):
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error(f"binary is not an executable file: {binary}")
     with tempfile.TemporaryDirectory(prefix="agent-reconnect-", dir=REPO / "core/target") as path:
         scenario(Path(path), report_retry_only=args.report_retry_only)

@@ -29,6 +29,20 @@ cargo build --locked --offline --profile release-compact -p stratum-core --featu
 Обычная сборка `--release`, сценарий `deploy/build.sh` и ALT RPM по умолчанию не меняются.
 Компактный файл прошёл локальные HTTPS/SQLite проверки; отдельная приёмка на ALT p11 и PostgreSQL ещё нужна.
 
+### Отдельный компактный агент
+
+На исходниках кандидата можно явно собрать самостоятельный агент, без
+серверных и административных команд в его исполняемом файле:
+
+```sh
+cargo build --locked --profile release-compact -p stratum-core --features agent-binary --bin stratum-agent
+```
+
+Путь: `core/target/release-compact/stratum-agent`. Агент использует тот же
+HTTPS-протокол, локальную SQLite, регистрацию, права и модульный runtime.
+Обычный `stratum-core` и релизный архив по умолчанию сохраняются.
+[Проверка и отдельная установка](../docs/guide/installation.md#отдельный-компактный-агент).
+
 ## Локальная проверка
 
 Запустите блок в Bash из корня репозитория. Нужны `curl`, `jq`, `openssl` и `sqlite3`. Пример использует порт 8092, временные базы и отдельный случайный ключ для каждого участника.
