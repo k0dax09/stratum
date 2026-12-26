@@ -16,6 +16,9 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Current status (Russian)](/guide/status) – implementation, test results and limitations.
 - [First run](/en/guide/first-run) – a safe first-run rehearsal.
 - [Build and local verification (Russian)](/guide/core) – launch the core and test two devices.
+- [Alpha demo acceptance](/en/guide/alpha-demo) and [SQLite recovery rehearsal](/en/guide/sqlite-restore-stage).
+- [Support summary](/en/guide/support-export) and [school demonstration](/en/guide/defense-demo).
+- [Development and verification](/en/guide/development).
 - [Command line (Russian)](/guide/cli) – inventory checks and group reports.
 
 ## Architecture
@@ -23,6 +26,8 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Repository structure](/en/architecture/repository) – sources, Cargo workspace, SDK, packaging and tests.
 - [Core scope](/en/core-scope) – the scope of the core and future steps.
 - [Client transport boundary](/en/architecture/client-transport) and [report decision parity](/en/architecture/report-policy).
+- [Pilot trust boundaries](/en/architecture/pilot-trust).
+- [API versioning](/en/api/versioning).
 - [Core and agents (Russian)](/architecture/core) – roles, tasks and audit.
 - [Module isolation (Russian)](/architecture/modules) and [catalog (Russian)](/modules/catalog).
 - [HTTP API (Russian)](/api/) – current operations and limitations. The shared machine-readable OpenAPI files are linked there.

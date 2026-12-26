@@ -1,0 +1,62 @@
+# Stratum development
+
+Stratum develops through individually verifiable changes. The goal is predictable Linux fleet management with low resource consumption, not a collection of independent tools with diverging rules.
+
+## Where to change code
+
+Begin with [core architecture (Russian)](/architecture/core), the
+[repository map](/en/architecture/repository) and [current status (Russian)](/guide/status).
+
+- The server determines permissions, assignment membership, leases and audit; the agent executes only its own typed tasks with local permissions. Rules are not duplicated in the CLI or future UI.
+- SQLite and PostgreSQL implement identical external semantics. Any new transactional operation needs checks for both stores; PostgreSQL feature compilation does not prove operation of a live database.
+- External modules use a signed JSON contract and separate process. Rust, Go and Python SDKs are conveniences for authors, not mandatory core languages. Bash/Lua are a separate automation type, not installed modules. A new contract requires synchronization of schemas, SDKs, examples, permissions and negative scenarios.
+- System changes and recovery must not bypass explicit assignment, local grants, supported providers or verified stop/fence behavior.
+
+Keep small functions with clear responsibilities. Extract common code where semantics genuinely match, not merely because request formats look similar. Before adding a runtime or recurring service, check whether an existing tool or one on-demand invocation handles the task. Set explicit limits for network/file inputs on size, time, rights and failure consequences.
+
+## Working branches and verification
+
+Work in a separate branch for one roadmap stage or a coherent set of fixes. Check working-tree state before starting and retain other people's unfinished changes.
+
+```sh
+git status --short
+git diff --stat
+# From a verified base, if the working tree is ready:
+git switch -c feature/example
+```
+
+One logical commit can include code, regression test and documentation updates. Review the full diff and test results before combining large changes. Do not rewrite shared history without an explicit decision or publish intermediate lab data. Generated specifications can be large: distinguish them from new application logic or mechanically moved files.
+
+Minimum local checks:
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace
+cargo test --locked --workspace --features postgres-storage
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --features postgres-storage --all-targets -- -D warnings
+```
+
+With a populated cache, add `--offline`. For the full reproducible suite (with prerequisites installed):
+
+```sh
+tools/verify-local.sh --live --release --docs-build --sdk-starters
+```
+
+This verifies both Rust configurations, SDKs and 13 starter variants, CLI, generated API specifications, protected local HTTPS, archive and private `DESTDIR`, and documentation. Logs and `summary.tsv` remain under `core/target/verify.*`. [Test index](https://github.com/k0dax09/stratum/blob/main/tests/README.md).
+Ordinary tests run unprivileged with synthetic keys and separate directories. Do not point lab tests at an actual fleet, real databases, actual keys or an active module catalog.
+
+## What counts as evidence
+
+- A unit or local HTTPS/SQLite check proves a specific scenario with stated inputs and expected results.
+- Native RPM, repository signatures, PostgreSQL and recovery on the first target platform require separate official ALT p11 VM tests. Rootless Podman is useful for a lab, but does not replace an actual QEMU guest.
+- A resource measurement specifies binary, hash, platform, workload and observation period. RSS, PSS and file I/O counters are not interchangeable. The method and optional compact profile are described in [agent measurements](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
+- Do not mark a roadmap item complete based on preliminary research alone. Keep implemented, locally tested, target-tested and awaiting acceptance statuses distinct.
+
+## Contracts, documentation and licenses
+
+When changing HTTP API, update its generator or schema, generate and verify according to [version rules](/en/api/versioning). Update Russian and English README files, documentation and roadmap with behavior, rather than after release. Verify negative cases where relevant: another group, repeated request, wrong version, loss of connectivity and local permission denial.
+
+Follow the [license boundaries](https://github.com/k0dax09/stratum/blob/main/LICENSES.md): AGPL for core/CLI, Apache-2.0 for SDK/protocol, CC BY-SA 4.0 for documentation and separate logo policy. Do not copy third-party files without clear origin and terms. Distribution dependency inventory contains original notices but does not replace applicable license review.
+
+Do not commit actual secrets, private device data, dumps, build artifacts, logs containing keys, local working notes or environment settings. A review needs only the purpose of the change, concise diff, actual commands/PASS/FAIL and explicitly listed remaining limitations.
