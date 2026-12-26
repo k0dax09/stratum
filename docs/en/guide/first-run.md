@@ -33,7 +33,7 @@ sudo python3 /usr/share/stratum/first-run-check.py /etc/stratum/server.env
 
 The result configuration_only, runtime_verified:false does not prove PG is running, certificates match or the service is ready: it only verifies the initial configuration shape. Optional flags, custom paths, more complex systemd syntax and migration are outside this narrow contract.
 
-In the same disposable ALT VM, you may continue normal installation and verify HTTPS with the trusted CA, create a demonstration group and enroll test devices as described in [enrollment (Russian)](/guide/core#регистрация-отзыв-и-перевыпуск). Native verification does not authorize use on an operational fleet.
+In the same disposable ALT VM, you may continue normal installation and verify HTTPS with the trusted CA, create a demonstration group and enroll test devices as described in [enrollment](/en/guide/core#enrollment-revocation-and-reissue). Native verification does not authorize use on an operational fleet.
 
 Before the first enrollment in each separate test VM, replace `stratum.example` with the actual HTTPS server name or IP (the certificate must contain that name/IP), specify the absolute CA path in the private `/etc/stratum/agent.env` (0600) and leave the other permissions commented out:
 

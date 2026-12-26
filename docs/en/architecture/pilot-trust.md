@@ -9,7 +9,7 @@ This checklist describes prototype capabilities, not guarantees for deployment a
 - **Secrets.** Set the administrator token in the server environment (`STRATUM_CORE_ADMIN_TOKEN`), or private configuration when running as a service. Do not include it, TLS private key, databases or invitations in repositories, a static UI, screenshots or logs. Restrict access to configuration, SQLite and backups.
 - **Revocation and replacement.** Revoking a device key stops access to tasks and submission of reports; it does not undo completed actions. Key reissue through a separate invitation retains ID, group and history. This is not administrator token rotation: change that in server configuration and restart for it to take effect. Update copies used by authorized administrators separately; the device reissue route does not change the administrator token.
 
-Details: [service installation](/en/guide/installation) and [core guide (Russian)](/guide/core).
+Details: [service installation](/en/guide/installation) and [core guide](/en/guide/core).
 
 ## Network, future UI and audit
 

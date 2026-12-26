@@ -32,7 +32,7 @@ cargo test --locked --workspace
 cargo test --locked --workspace --features postgres-storage
 ```
 
-See the [build guide (Russian)](/guide/core) for detailed verified commands and prerequisites. Old SDK, modules, CLI and deployment paths under `core/` remain compatibility symlinks; new changes belong in the canonical directories.
+See the [build guide](/en/guide/core) for detailed verified commands and prerequisites. Old SDK, modules, CLI and deployment paths under `core/` remain compatibility symlinks; new changes belong in the canonical directories.
 
 ## Verification
 

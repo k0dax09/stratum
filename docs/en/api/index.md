@@ -1,6 +1,6 @@
 # API
 
-The current HTTP API is intended for local core verification and may change. Server supports HTTPS. HTTP mode is limited to loopback and ordinary demonstration tasks. Signed module/script routes (including catalog and artifacts), and managed-task assignment, claim and report require actual HTTPS. HTTP requests do not receive managed tasks even through common `/v1/tasks` or agent claim; pending task remains queued. Full route list, roles and call examples are in the [core README (Russian)](/guide/core.md#http-api).
+The current HTTP API is intended for local core verification and may change. Server supports HTTPS. HTTP mode is limited to loopback and ordinary demonstration tasks. Signed module/script routes (including catalog and artifacts), and managed-task assignment, claim and report require actual HTTPS. HTTP requests do not receive managed tasks even through common `/v1/tasks` or agent claim; pending task remains queued. Full route list, roles and call examples are in the [core README](/en/guide/core#http-api).
 
 In a device card, `last_seen_at` is the persisted heartbeat, not the exact time of every empty poll. Server coalesces idle writes in a 10-second window. Lease issue and accepted reports retain exact server time.
 
@@ -105,7 +105,7 @@ Schema v4 exposes analogous `POST /v1/rollouts/{id}/stages/pilot/submit` and `PO
 
 HTTP 202 `{"state":"awaiting_fresh_checks","probes":[...]}` means next stage not assigned. Repeating same explicit submit verifies stored receipts; each probe includes `prior_stage`, `batch_id`, `task_ids`, `created_at`. Stale (>120 seconds) probe prevents progression; next submit creates new one. Version mismatch or erroneous result is 409; new probe after expiry can confirm corrected state. Production requires fresh confirmation of **both** test and pilot. Server never opens next stage itself. Stop also stops reissue of read-only probes and does not accept their late results; this is not proof of stopping prior issued update.
 
-[Enable v2–v6 (Russian)](/guide/core#rollout-registry-v2).
+[Enable v2–v6](/en/guide/core#rollout-registry-v2).
 
 ### Recovery state of stopped rollout
 

@@ -4,7 +4,7 @@ Sections before “New core and local verification” describe the early prototy
 
 ## Test environment
 
-A lab can be assembled on a single Debian computer. The first stage runs a server and clients A and B in three Debian containers on one host. The commands and artifacts for this lab belong to the previous prototype. For the current core use the [guide (Russian)](/guide/core). A VM may be used separately, for example to test client reboot. Each must have its own package database, local user and independently changeable network settings. Use test names, accounts and packages. Physical printers and school computers are not required.
+A lab can be assembled on a single Debian computer. The first stage runs a server and clients A and B in three Debian containers on one host. The commands and artifacts for this lab belong to the previous prototype. For the current core use the [guide](/en/guide/core). A VM may be used separately, for example to test client reboot. Each must have its own package database, local user and independently changeable network settings. Use test names, accounts and packages. Physical printers and school computers are not required.
 
 On Debian one can check registration, task delivery, installation of a test DEB and version report. To confirm ALT Linux support, separately check installation from an ALT repository and agent service operation on that target.
 
@@ -62,7 +62,7 @@ This run covered the core and demonstration action on a separate Linux host. The
 
 ## Secure connection of the new core
 
-On a separate Linux host, the server ran over HTTPS. Two independent QEMU guests booted Linux 6.18.68-2-lts and ran actual agent binaries. Each rejected connections with an untrusted CA and mismatched server name, then connected with the correct CA. An operator assigned a label to the first agent's group via HTTPS. The guest SQLite result matched its API report. The guest outside the group received no task and created no local database. Commands and requirements are in the [core guide (Russian)](/guide/core#испытание-в-двух-виртуальных-машинах).
+On a separate Linux host, the server ran over HTTPS. Two independent QEMU guests booted Linux 6.18.68-2-lts and ran actual agent binaries. Each rejected connections with an untrusted CA and mismatched server name, then connected with the correct CA. An operator assigned a label to the first agent's group via HTTPS. The guest SQLite result matched its API report. The guest outside the group received no task and created no local database. Commands and requirements are in the [core guide](/en/guide/core#two-virtual-machine-test).
 
 The test verified secure connection using preissued keys. Results of subsequent stages follow.
 
@@ -83,13 +83,13 @@ Two separate QEMU machines booted ALT p11 userspace with systemd `258.9-alt2` an
 | Reissue and restart | Agent `room-a` received a new key, kept the previous ID and wrote label `restored`. Both device tasks remained in the API. |
 | Second machine operation | `room-b` service remained active. Agent wrote label `after-revocation`. |
 
-Guest SQLite label values were compared to API results. Six Cargo tests passed including history retention and rejected stale-attempt report after reissue. Stock ALT kernel, RPM installation and physical clients still had to be verified. [QEMU reproduction (Russian)](/guide/core#испытание-в-двух-виртуальных-машинах).
+Guest SQLite label values were compared to API results. Six Cargo tests passed including history retention and rejected stale-attempt report after reissue. Stock ALT kernel, RPM installation and physical clients still had to be verified. [QEMU reproduction](/en/guide/core#two-virtual-machine-test).
 
 ## External module os_release {#os-release-test}
 
 On a separate Linux host, a server and two local test agents were launched. Action `os_release` was assigned via API to group A. Agent A returned an error without explicit permission and with unsupported manifest version. After granting permission the external module ran under Bubblewrap. Its API report matched system `os-release` ID and version. Agent B outside the target group received no task.
 
-A test process with the same manifest could not read `/etc/os-release` directly, obtain the agent key via environment or connect to the local lab HTTP server. Verification ran on a separate Linux host. Module startup within the ALT p11 service, memory and process-count limits still required separate checks. [Verification command (Russian)](/guide/core#external-module).
+A test process with the same manifest could not read `/etc/os-release` directly, obtain the agent key via environment or connect to the local lab HTTP server. Verification ran on a separate Linux host. Module startup within the ALT p11 service, memory and process-count limits still required separate checks. [Verification command](/en/guide/core#external-module).
 
 ## One assignment with different connection times
 

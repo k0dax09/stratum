@@ -26,6 +26,6 @@ The comparison concerns the chosen control action and one-off SSH without retrie
 
 ## Reproduction materials
 
-- [Core startup commands and assignment example (Russian)](/guide/core#локальная-проверка).
+- [Core startup commands and assignment example](/en/guide/core#local-verification).
 - [Test record](/en/prototype) with environments and observations.
 - [First external module contract](/en/architecture/modules#os-release-contract).

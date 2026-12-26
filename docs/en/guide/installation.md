@@ -16,7 +16,7 @@ The script checks `Cargo.lock`, builds the core in release mode and creates `cor
 
 Given identical input bytes, the archive is reproducible: paths are sorted, ownership and timestamps normalized, and the gzip header omits packaging time. The default epoch is zero; `SOURCE_DATE_EPOCH` explicitly specifies a source Unix timestamp. This is a packaging guarantee for identical bytes, not a claim of byte-identical compilation across systems. Artifacts and SHA-256 are first prepared alongside the previous archive; tar, gzip or hashing failures do not damage the previous pair. Symlinks in output names and the dist directory are rejected. The final two renames are not atomic together: verify SHA-256 before use.
 
-For checks without installation, use the [local lab (Russian)](/guide/core#локальная-проверка) or [two QEMU VMs (Russian)](/guide/core#испытание-в-двух-виртуальных-машинах).
+For checks without installation, use the [local lab](/en/guide/core#local-verification) or [two QEMU VMs](/en/guide/core#two-virtual-machine-test).
 
 ## Release archive
 
@@ -83,7 +83,7 @@ sudo systemctl enable --now stratum-agent
 sudo systemctl status stratum-agent
 ```
 
-Agent data stays in `/var/lib/stratum-agent`. Invitations, revocation and key reissue are covered in the [core guide (Russian)](/guide/core#регистрация-отзыв-и-перевыпуск).
+Agent data stays in `/var/lib/stratum-agent`. Invitations, revocation and key reissue are covered in the [core guide](/en/guide/core#enrollment-revocation-and-reissue).
 
 ## Reinstalling
 

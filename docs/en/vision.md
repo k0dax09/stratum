@@ -16,7 +16,7 @@ The core includes a device and group registry, storage, authorization, task queu
 
 A module provides a distinct function. It can operate without its own screen, supplying results to the common log and device detail view. Module screens and dynamic attachment remain planned.
 
-The new core under `core/` supports groups, devices, roles, queues, results and events. Transport supports HTTPS with configured server trust. Local demonstration HTTP is limited to loopback. The agent supports the built-in `device_label` action and external `os_release` module. Verified commands are in the [core guide (Russian)](/guide/core).
+The new core under `core/` supports groups, devices, roles, queues, results and events. Transport supports HTTPS with configured server trust. Local demonstration HTTP is limited to loopback. The agent supports the built-in `device_label` action and external `os_release` module. Verified commands are in the [core guide](/en/guide/core).
 
 ## Official components
 
@@ -46,7 +46,7 @@ A module card should show author, version, compatibility, license and requested 
 
 A web wizard is planned for configuring the administrator, server address, recommended modules and instructions. Initial wizard access must be restricted. Availability and verified server trust matter for connecting from an organization network.
 
-The agent verifies the server and enrolls with a one-time invitation over HTTPS. The administrator can revoke or reissue a device key through the API. The web wizard and installation from packages were planned at the vision stage. [Agent enrollment and service (Russian)](/guide/core#защищенное-подключение-агента).
+The agent verifies the server and enrolls with a one-time invitation over HTTPS. The administrator can revoke or reissue a device key through the API. The web wizard and installation from packages were planned at the vision stage. [Agent enrollment and service](/en/guide/core#secure-agent-connection).
 
 Separate ALT Linux RPM packages for server and agent were envisaged. A project repository could come first, followed by consideration of inclusion in ALT repositories. The agent service was tested in two virtual machines with ALT p11 userspace; package publication and stock ALT kernel tests were further stages in this vision. See [test record](/en/prototype#key-reissue-and-systemd-service-on-alt-p11) and [current status](/en/guide/status) for later progress.
 

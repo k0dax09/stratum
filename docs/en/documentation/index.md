@@ -15,7 +15,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 - [Installation and agents](/en/guide/installation) – verified lab installation, PostgreSQL and SQLite migration.
 - [Current status](/en/guide/status) – implementation, test results and limitations.
 - [First run](/en/guide/first-run) – a safe first-run rehearsal.
-- [Build and local verification (Russian)](/guide/core) – launch the core and test two devices.
+- [Build and local verification](/en/guide/core) – launch the core and test two devices.
 - [Alpha demo acceptance](/en/guide/alpha-demo), [native candidate acceptance](/en/guide/alpha-candidate) and [SQLite recovery rehearsal](/en/guide/sqlite-restore-stage).
 - [Support summary](/en/guide/support-export) and [school demonstration](/en/guide/defense-demo).
 - [Development and verification](/en/guide/development).
