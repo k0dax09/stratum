@@ -191,32 +191,36 @@ pub(crate) fn verify_release(
         .map_err(|_| "invalid module signature")
 }
 
-fn static_x86_64_elf(bytes: &[u8]) -> Option<()> {
-    fn u16_at(b: &[u8], n: usize) -> Option<u16> {
-        Some(u16::from_le_bytes(b.get(n..n + 2)?.try_into().ok()?))
-    }
-    fn u32_at(b: &[u8], n: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(n..n + 4)?.try_into().ok()?))
-    }
-    fn u64_at(b: &[u8], n: usize) -> Option<u64> {
-        Some(u64::from_le_bytes(b.get(n..n + 8)?.try_into().ok()?))
-    }
-    if bytes.get(..7)? != b"\x7fELF\x02\x01\x01"
-        || !matches!(u16_at(bytes, 16)?, 2 | 3)
-        || u16_at(bytes, 18)? != 62
-        || u32_at(bytes, 20)? != 1
-        || u16_at(bytes, 52)? != 64
-        || u16_at(bytes, 54)? != 56
+fn u16_at(b: &[u8], n: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(n..n + 2)?.try_into().ok()?))
+}
+fn u32_at(b: &[u8], n: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(n..n + 4)?.try_into().ok()?))
+}
+fn u64_at(b: &[u8], n: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(n..n + 8)?.try_into().ok()?))
+}
+
+fn static_elf_program_table(header: &[u8]) -> Option<std::ops::Range<usize>> {
+    if header.get(..7)? != b"\x7fELF\x02\x01\x01"
+        || !matches!(u16_at(header, 16)?, 2 | 3)
+        || u16_at(header, 18)? != 62
+        || u32_at(header, 20)? != 1
+        || u16_at(header, 52)? != 64
+        || u16_at(header, 54)? != 56
     {
         return None;
     }
-    let offset = usize::try_from(u64_at(bytes, 32)?).ok()?;
-    let count = usize::from(u16_at(bytes, 56)?);
+    let offset = usize::try_from(u64_at(header, 32)?).ok()?;
+    let count = usize::from(u16_at(header, 56)?);
     if offset < 64 || !(1..=1024).contains(&count) {
         return None;
     }
     let end = offset.checked_add(count.checked_mul(56)?)?;
-    let table = bytes.get(offset..end)?;
+    Some(offset..end)
+}
+
+fn static_elf_segments(table: &[u8], size: usize) -> Option<()> {
     let mut load = false;
     for entry in table.as_chunks::<56>().0 {
         match u32_at(entry, 0)? {
@@ -225,16 +229,20 @@ fn static_x86_64_elf(bytes: &[u8]) -> Option<()> {
             1 => {
                 let offset = usize::try_from(u64_at(entry, 8)?).ok()?;
                 let filesz = usize::try_from(u64_at(entry, 32)?).ok()?;
-                if u64_at(entry, 32)? > u64_at(entry, 40)? {
+                if u64_at(entry, 32)? > u64_at(entry, 40)? || offset.checked_add(filesz)? > size {
                     return None;
                 }
-                bytes.get(offset..offset.checked_add(filesz)?)?;
                 load = true;
             }
             _ => {}
         }
     }
     load.then_some(())
+}
+
+fn static_x86_64_elf(bytes: &[u8]) -> Option<()> {
+    let table = bytes.get(static_elf_program_table(bytes)?)?;
+    static_elf_segments(table, bytes.len())
 }
 
 pub(crate) fn verify_bundle(
@@ -274,5 +282,231 @@ pub(crate) fn verify_artifact(signed: &SignedRelease, artifact: &[u8]) -> Result
             Ok(())
         }
         _ => Err("invalid UTF-8 script artifact"),
+    }
+}
+
+/// Verify a static catalog artifact without retaining its executable bytes.
+/// Hash and capture the ELF header/table from the same forward-only bounded
+/// stream. The table has at most 1024 entries of 56 bytes each; no seeking or
+/// second read can substitute different structural bytes after hashing.
+pub(crate) fn verify_static_bundle_reader(
+    signed: &SignedRelease,
+    publisher: &str,
+    key: &[u8; 32],
+    reader: impl std::io::Read,
+) -> Result<(), &'static str> {
+    use std::io::{ErrorKind, Read};
+    verify_release(signed, publisher, key)?;
+    if RuntimeKind::from_platform(&signed.release.platform) != Some(RuntimeKind::Static) {
+        return Err("unsupported module runtime");
+    }
+    let expected_size = signed.release.size as usize;
+    let expected_digest =
+        decode_hex::<32>(&signed.release.sha256).ok_or("invalid module digest")?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut stream = reader.take((MAX_ARTIFACT + 1) as u64);
+    let mut buffer = [0; 64 * 1024];
+    let mut header = [0; 64];
+    let mut layout: Option<std::ops::Range<usize>> = None;
+    let mut table = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let n = match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err("cannot read catalog file"),
+        };
+        let start = total;
+        total += n;
+        if total > MAX_ARTIFACT {
+            return Err("oversized catalog file");
+        }
+        digest.update(&buffer[..n]);
+        if start < header.len() {
+            let header_end = total.min(header.len());
+            header[start..header_end].copy_from_slice(&buffer[..header_end - start]);
+            if total >= header.len() {
+                layout =
+                    static_elf_program_table(&header).filter(|range| range.end <= expected_size);
+                if let Some(range) = &layout {
+                    table.reserve_exact(range.len());
+                }
+            }
+        }
+        if let Some(range) = &layout {
+            let from = range.start.max(start);
+            let to = range.end.min(total);
+            if from < to {
+                table.extend_from_slice(&buffer[from - start..to - start]);
+            }
+        }
+    }
+    if total != expected_size {
+        return Err("module artifact size mismatch");
+    }
+    if digest.finish().as_ref() != expected_digest {
+        return Err("module artifact digest mismatch");
+    }
+    let range = layout.ok_or("unsupported native module artifact")?;
+    if table.len() != range.len() {
+        return Err("unsupported native module artifact");
+    }
+    static_elf_segments(&table, total).ok_or("unsupported native module artifact")
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::io::{self, Read};
+
+    fn elf(size: usize, offset: usize, count: u16) -> Vec<u8> {
+        let mut bytes = vec![0; size];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[32..40].copy_from_slice(&(offset as u64).to_le_bytes());
+        bytes[52..54].copy_from_slice(&64u16.to_le_bytes());
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+        bytes[56..58].copy_from_slice(&count.to_le_bytes());
+        if offset.checked_add(56).is_some_and(|end| end <= size) {
+            bytes[offset..offset + 4].copy_from_slice(&1u32.to_le_bytes());
+            bytes[offset + 32..offset + 40].copy_from_slice(&(size as u64).to_le_bytes());
+            bytes[offset + 40..offset + 48].copy_from_slice(&(size as u64).to_le_bytes());
+        }
+        bytes
+    }
+    fn sign(bytes: &[u8]) -> (SignedRelease, [u8; 32]) {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let release = Release {
+            id: "probe".into(),
+            version: "1.0".into(),
+            protocol: 1,
+            schema: "ping".into(),
+            platform: RuntimeKind::Static.platform().into(),
+            publisher: "lab".into(),
+            author: "Lab".into(),
+            license: "Apache-2.0".into(),
+            permissions: vec![],
+            size: bytes.len() as u64,
+            sha256: ring::digest::digest(&ring::digest::SHA256, bytes)
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        };
+        let signature = key
+            .sign(&signing_bytes(&release))
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        (
+            SignedRelease { release, signature },
+            key.public_key().as_ref().try_into().unwrap(),
+        )
+    }
+    struct BoundedReader<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+    }
+    impl Read for BoundedReader<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if buffer.len() > 64 * 1024 {
+                return Err(io::Error::other("oversized read buffer"));
+            }
+            let n = buffer.len().min(self.bytes.len()).min(self.chunk);
+            buffer[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+    #[test]
+    fn maximum_native_artifact_verifies_with_bounded_reads() {
+        // Program table straddles the read buffer boundary, far from ELF header.
+        let bytes = elf(MAX_ARTIFACT, 64 * 1024 - 11, 1024);
+        let (signed, key) = sign(&bytes);
+        assert_eq!(verify_bundle(&signed, "lab", &key, &bytes), Ok(()));
+        assert_eq!(
+            verify_static_bundle_reader(
+                &signed,
+                "lab",
+                &key,
+                BoundedReader {
+                    bytes: &bytes,
+                    chunk: usize::MAX
+                }
+            ),
+            Ok(())
+        );
+        let mut grew = bytes.clone();
+        grew.push(0);
+        assert_eq!(
+            verify_static_bundle_reader(&signed, "lab", &key, grew.as_slice()),
+            Err("oversized catalog file")
+        );
+        let mut interpreter = bytes;
+        let last = 64 * 1024 - 11 + 1023 * 56;
+        interpreter[last..last + 4].copy_from_slice(&3u32.to_le_bytes());
+        let (signed, key) = sign(&interpreter);
+        assert_eq!(
+            verify_bundle(&signed, "lab", &key, &interpreter),
+            Err("unsupported native module artifact")
+        );
+        assert_eq!(
+            verify_static_bundle_reader(&signed, "lab", &key, interpreter.as_slice()),
+            Err("unsupported native module artifact")
+        );
+    }
+    #[test]
+    fn streaming_native_verifier_preserves_shape_and_digest_failures() {
+        let valid = elf(4096, 129, 2);
+        let mut cases = vec![valid.clone()];
+        for (offset, replacement) in [
+            (0, vec![0]),
+            (129, 3u32.to_le_bytes().to_vec()),
+            (56, 0u16.to_le_bytes().to_vec()),
+            (32, u64::MAX.to_le_bytes().to_vec()),
+            (129 + 32, u64::MAX.to_le_bytes().to_vec()),
+            (129 + 8, u64::MAX.to_le_bytes().to_vec()),
+        ] {
+            let mut bytes = valid.clone();
+            bytes[offset..offset + replacement.len()].copy_from_slice(&replacement);
+            cases.push(bytes);
+        }
+        let truncated = elf(128, 64, 2);
+        cases.push(truncated);
+        for bytes in cases {
+            let (signed, key) = sign(&bytes);
+            assert_eq!(
+                verify_static_bundle_reader(
+                    &signed,
+                    "lab",
+                    &key,
+                    BoundedReader {
+                        bytes: &bytes,
+                        chunk: 7
+                    }
+                ),
+                verify_bundle(&signed, "lab", &key, &bytes)
+            );
+        }
+        let (signed, key) = sign(&valid);
+        let mut altered = valid.clone();
+        altered[4000] ^= 1;
+        assert_eq!(
+            verify_static_bundle_reader(&signed, "lab", &key, altered.as_slice()),
+            Err("module artifact digest mismatch")
+        );
+        assert_eq!(
+            verify_static_bundle_reader(&signed, "lab", &key, &valid[..valid.len() - 1]),
+            Err("module artifact size mismatch")
+        );
+        assert_eq!(
+            verify_static_bundle_reader(&signed, "wrong", &key, valid.as_slice()),
+            Err("unsupported module release")
+        );
     }
 }

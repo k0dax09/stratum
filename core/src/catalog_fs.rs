@@ -23,19 +23,29 @@ pub(crate) fn real_directory(path: &Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
-pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
+fn catalog_file_metadata(path: &Path, limit: usize) -> Result<fs::Metadata, &'static str> {
     let first = fs::symlink_metadata(path).map_err(|_| "catalog file unavailable")?;
     if !first.is_file() || first.permissions().mode() & 0o022 != 0 || first.len() > limit as u64 {
         return Err("unsafe or oversized catalog file");
     }
+    Ok(first)
+}
+
+pub(crate) fn safe_read(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
+    let first = catalog_file_metadata(path, limit)?;
     read_catalog_file(path, limit, &first)
 }
 
-fn read_catalog_file(
+pub(crate) fn safe_open(path: &Path, limit: usize) -> Result<fs::File, &'static str> {
+    let first = catalog_file_metadata(path, limit)?;
+    open_catalog_file(path, limit, &first)
+}
+
+fn open_catalog_file(
     path: &Path,
     limit: usize,
     first: &fs::Metadata,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<fs::File, &'static str> {
     // A catalog path may change after lstat: never follow a replacement
     // symlink or wait for a writer on a substituted FIFO.
     let file = fs::OpenOptions::new()
@@ -50,6 +60,15 @@ fn read_catalog_file(
     if metadata.permissions().mode() & 0o022 != 0 || metadata.len() > limit as u64 {
         return Err("unsafe or oversized catalog file");
     }
+    Ok(file)
+}
+
+fn read_catalog_file(
+    path: &Path,
+    limit: usize,
+    first: &fs::Metadata,
+) -> Result<Vec<u8>, &'static str> {
+    let file = open_catalog_file(path, limit, first)?;
     let mut bytes = Vec::new();
     file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
