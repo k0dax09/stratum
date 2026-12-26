@@ -51,6 +51,8 @@ A separate same-host Debian diagnostic with 32 agents compared three paired 60-s
 
 An optional `release-compact` profile reduced the executable by 48.8% on the measured same-source build. Separate paired Debian measurements found 13.8–17.5% lower median single-agent RSS and 22.7% lower server RSS with 32 agents; the normal deployment profile remains unchanged. [Method and exact binary fingerprints](tools/measure-agent/README.md).
 
+**Optional standalone agent candidate (26 December 2026, source `539ce57`):** same-source compact build, 16-agent Debian/HTTPS/SQLite test. Agent RSS 5.69 → **4.57 MiB** (−19.7%), ELF 8,316,840 → 5,456,904 bytes. 192 inventory tasks completed exactly once; first batch 3.060 → 3.057 s. Not part of published alpha.2. The alpha.3 source also passed native ALT p11/PostgreSQL lifecycle acceptance on three disposable QEMU guests; the native build is distinct from the Debian measurement binaries. [Measurement evidence](tools/measure-agent/README.md#отдельный-компактный-агент-кандидат-26-декабря-2026).
+
 ## Build and test
 
 Install a current stable Rust toolchain with Cargo, rustfmt and Clippy, and the native build toolchain appropriate to your Linux distribution. From the repository root:
@@ -72,6 +74,7 @@ Build the native deployment archive (Python 3.11+ is also required at build time
 
 ```sh
 bash deploy/build.sh
+bash deploy/build.sh --agent-only
 ```
 
 Use an isolated ALT p11 test system for installation. The archive includes server and agent service files and configuration templates. A fresh PostgreSQL server requires explicit database bootstrap; do not overwrite a working SQLite server configuration.

@@ -27,6 +27,11 @@ jobs:
       - name: Test the PostgreSQL-enabled release configuration
         run: cargo +stable test --locked --manifest-path core/Cargo.toml --workspace --features postgres-storage
       - run: cargo +stable clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets --features postgres-storage -- -D warnings
+      - name: Verify opt-in agent executable and combined CLI
+        run: |
+          cargo +stable test --locked --manifest-path core/Cargo.toml -p stratum-core --features agent-binary --test agent_role_contract --test command_contract
+          cargo +stable clippy --locked --manifest-path core/Cargo.toml -p stratum-core --all-targets --all-features -- -D warnings
+          python3 tests/integration/agent-reconnect.py --binary core/target/debug/stratum-core --agent-binary core/target/debug/stratum-agent
       - name: Verify isolated service-control experiment
         run: |
           cargo +stable fmt --manifest-path core/tests/service-helper-experiment/Cargo.toml --check
@@ -218,6 +223,7 @@ jobs:
           test -f "$DESTDIR/etc/systemd/system/stratum-agent.service"
           test "$(stat -c '%a' "$DESTDIR/etc/stratum/server.env")" = 600
           bash tests/deploy/staging-safety.sh "$work/$archive/install.sh"
+          bash tests/deploy/standalone-agent-staging.sh "$work/$archive/install.sh"
           bash tests/deploy/reproducible-archive.sh "$PWD/deploy/build.sh"
           # Shared exact installed-candidate suite, also available locally.
           bash tests/deploy/installed-release.sh "$work/$archive" "$DESTDIR" core/target/x86_64-unknown-linux-gnu/release
@@ -227,9 +233,53 @@ jobs:
           path: core/target/dist/stratum-linux-*
           if-no-files-found: error
 
+  agent-package:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash deploy/build.sh --agent-only
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - name: Verify separate agent archive and installed executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="stratum-agent-linux-$(uname -m)"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          (
+            cd core/target/dist
+            sha256sum -c "$archive.tar.gz.sha256"
+            tar -xzf "$archive.tar.gz" -C "$work"
+          )
+          package="$work/$archive"
+          cmp core/target/release-compact/stratum-agent "$package/stratum-agent"
+          cmp tools/first-run-check.py "$package/first-run-check.py"
+          python3 tools/dependency_inventory.py --agent-only --verify "$package/THIRD-PARTY"
+          test ! -e "$package/stratum-core"
+          test ! -e "$package/stratum-server.service"
+          test ! -e "$package/postgres"
+          mkdir "$work/root"
+          DESTDIR="$work/root" bash "$package/install.sh" agent --standalone-agent
+          cmp "$package/stratum-agent" "$work/root/usr/local/bin/stratum-agent"
+          test ! -e "$work/root/usr/local/bin/stratum-core"
+          grep -Fx 'ExecStart=/usr/local/bin/stratum-agent agent-run' "$work/root/etc/systemd/system/stratum-agent.service"
+          test "$(stat -c '%a' "$work/root/etc/stratum/agent.env")" = 600
+          if "$work/root/usr/local/bin/stratum-agent" server; then exit 1; fi
+          bash tests/deploy/standalone-agent-archive.sh "$PWD/deploy/build.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stratum-agent-linux-x86_64
+          path: core/target/dist/stratum-agent-linux-*
+          if-no-files-found: error
+
   # Keep the existing required build check and fail closed on skipped/failed jobs.
   build:
-    needs: [rust, sdk, api, package]
+    needs: [rust, sdk, api, package, agent-package]
     if: ${{ always() }}
     runs-on: ubuntu-22.04
     steps:
@@ -240,6 +290,7 @@ jobs:
           test "${{ needs.sdk.result }}" = success
           test "${{ needs.api.result }}" = success
           test "${{ needs.package.result }}" = success
+          test "${{ needs.agent-package.result }}" = success
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -250,14 +301,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: stratum-linux-x86_64
-      - name: Publish tagged archive
+          pattern: stratum-*linux-x86_64
+          merge-multiple: true
+      - name: Publish tagged archives
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 --clobber
+            gh release upload "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 stratum-agent-linux-*.tar.gz stratum-agent-linux-*.sha256 --clobber
           else
-            gh release create "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 --verify-tag --generate-notes
+            gh release create "$GITHUB_REF_NAME" stratum-linux-*.tar.gz stratum-linux-*.sha256 stratum-agent-linux-*.tar.gz stratum-agent-linux-*.sha256 --verify-tag --generate-notes
           fi

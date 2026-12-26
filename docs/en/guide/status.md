@@ -1,6 +1,6 @@
 # Current status
 
-Stratum v0.1.0-alpha is a preview release for Linux fleet management tests. Core scenarios were tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
+The Stratum v0.1.0-alpha series is intended for Linux fleet management testing. Alpha.3 provides the standard distribution and a separate compact agent archive; the standalone agent was verified locally and as a distinct native ALT p11 build with a PostgreSQL server and three disposable QEMU guests. Core scenarios were tested on stock ALT p11 in disk-based QEMU virtual machines. It has not yet been deployed at an actual educational institution.
 
 ## Implemented and verified
 
@@ -44,6 +44,10 @@ A separate diagnostic on one Linux host (Debian, HTTPS/SQLite) with 32 actual ag
 On the same local lab type, three 60-second runs for each of 32, 64 and 128 standard agents: server CPU 1.38/2.83/6.42% of one core, RSS 11.98/13.32/15.20 MiB. With 128 agents first batch completed in a median 3.53 s; reconnection of half in 0.854 s. All 1,344 tasks have a single audit event. [Methodology and tool](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent). This is not an actual fleet or ALT/PG acceptance.
 
 The optional Cargo `release-compact` profile reduced ELF from 15,671,664 to 8,024,328 bytes (−48.8%) on the same source version, compressed binary −38.3%. Paired local windows: median one-agent RSS 7660 → 6604 KiB at idle, 7684 → 6340 KiB under load; 24 exact tasks. Server with 32 unchanged agents: RSS 12312 → 9516 KiB (−22.7%), 384 exact tasks. CPU and latencies comparable within short windows; no speedup claim. The ordinary default release archive/RPM are unchanged. [Hashes and methodology](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
+
+**Optional standalone agent candidate (26 December 2026, source `539ce57`).** Same-source compact builds, 16 agents: RSS 5.69 → **4.57 MiB** (−19.7%), ELF 8,316,840 → 5,456,904 bytes. All 192 inventory tasks completed exactly once. Same-host Debian/HTTPS/SQLite, not published alpha.2 or the separate native ALT/PG acceptance below. [Measurement evidence](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#отдельный-компактный-агент-кандидат-26-декабря-2026).
+
+**Native standalone-agent acceptance, 26 December 2026:** three isolated ALT p11 guests with a PostgreSQL server and two native compact agents (Rust 1.97), signed import and tamper rejection, offline delivery, actual Bubblewrap module execution, static/Python update and rollback, removal/restore, scoped read reports and untouched RPM databases. Each guest exited 0; original fixture disk hashes match. Spot native agent RSS was 6.04–6.09 MiB, not the controlled Debian A/B median. [Native evidence](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/evidence/2026-12-26-standalone-agent/native-alt.md). No production-fleet claim.
 
 ## Experimental installation and recovery
 

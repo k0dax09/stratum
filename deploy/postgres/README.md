@@ -142,7 +142,7 @@ Build tests in the prepared official ALT p11 Rust image with the existing
 project-local offline caches (including the cached PostgreSQL dependencies):
 
 ```sh
-cargo test --locked --offline --features postgres-storage --bin stratum-core --no-run
+cargo test --locked --offline --features postgres-storage --lib --no-run
 ```
 
 Mount the printed test executable at `/opt/read-test` and the read-only

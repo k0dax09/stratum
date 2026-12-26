@@ -18,6 +18,38 @@ Given identical input bytes, the archive is reproducible: paths are sorted, owne
 
 For checks without installation, use the [local lab](/en/guide/core#local-verification) or [two QEMU VMs](/en/guide/core#two-virtual-machine-test).
 
+### Separate compact agent
+
+The opt-in candidate binary uses the same agent commands, HTTPS,
+credentials and SQLite but rejects server and administrative commands.
+Build a separate checksummed archive without the server PostgreSQL feature:
+
+```sh
+bash deploy/build.sh --agent-only
+```
+
+The archive `core/target/dist/stratum-agent-linux-<architecture>.tar.gz` and its SHA-256 do not replace the standard distribution. Alternatively build only the executable:
+
+```sh
+cargo build --locked --profile release-compact -p stratum-core --features agent-binary --bin stratum-agent
+```
+
+First verify installation in an isolated staging directory from the repository root:
+
+```sh
+stage=$(mktemp -d)
+DESTDIR="$stage" STRATUM_INSTALL_BINARY="$PWD/core/target/release-compact/stratum-agent" bash deploy/install.sh agent --standalone-agent
+```
+
+The option installs `stratum-agent` separately from `stratum-core`, changes
+only the agent service executable path, and retains existing configuration,
+database and service hardening; the server and CLI are not replaced.
+It is not part of the published standard alpha.2 archive. Before real
+migration, complete native acceptance on the target OS, back up state
+and stop the agent service; normal `install.sh agent` from the standard
+archive restores the former service command without migrating the agent
+database. Do not switch a production service before verification.
+
 ## Release archive
 
 GitHub Actions builds a Linux x86-64 archive and attaches it to successful runs. Pushing a `v*` tag publishes the archive and checksum to GitHub Releases. The build uses system Linux glibc. For other distributions or architectures, build from source on the appropriate system if necessary. [GitHub Actions builds](https://github.com/k0dax09/stratum/actions/workflows/core.yml) · [Releases](https://github.com/k0dax09/stratum/releases).
