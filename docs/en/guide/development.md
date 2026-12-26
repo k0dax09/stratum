@@ -5,7 +5,7 @@ Stratum develops through individually verifiable changes. The goal is predictabl
 ## Where to change code
 
 Begin with [core architecture (Russian)](/architecture/core), the
-[repository map](/en/architecture/repository) and [current status (Russian)](/guide/status).
+[repository map](/en/architecture/repository) and [current status](/en/guide/status).
 
 - The server determines permissions, assignment membership, leases and audit; the agent executes only its own typed tasks with local permissions. Rules are not duplicated in the CLI or future UI.
 - SQLite and PostgreSQL implement identical external semantics. Any new transactional operation needs checks for both stores; PostgreSQL feature compilation does not prove operation of a live database.

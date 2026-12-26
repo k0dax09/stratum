@@ -22,6 +22,7 @@ export default defineConfig({
         sidebar: [
           { text: 'Getting started', items: [
             { text: 'Overview', link: '/en/documentation/' },
+            { text: 'Current status', link: '/en/guide/status' },
             { text: 'First run', link: '/en/guide/first-run' },
             { text: 'Installation and agents', link: '/en/guide/installation' },
             { text: 'Alpha demo acceptance', link: '/en/guide/alpha-demo' },
@@ -40,6 +41,7 @@ export default defineConfig({
           ] },
           { text: 'Project and plans', items: [
             { text: 'Project', link: '/en/project' },
+            { text: 'Vision', link: '/en/vision' },
             { text: 'Rollout plan', link: '/en/rollout' },
             { text: 'Comparative experiment', link: '/en/experiment' },
             { text: 'Technical references', link: '/en/references' },
@@ -57,7 +59,8 @@ export default defineConfig({
   },
   markdown: {
     config(md) {
-      md.core.ruler.after('inline', 'task-checkboxes', ({ tokens, Token }) => {
+      md.core.ruler.after('inline', 'task-checkboxes', ({ tokens, Token, env }) => {
+        const english = env.relativePath?.startsWith('en/') || env.localeIndex === 'en'
         for (let i = 2; i < tokens.length; i++) {
           const inline = tokens[i]
           if (tokens[i - 2].type !== 'list_item_open' ||
@@ -69,8 +72,8 @@ export default defineConfig({
           const box = new Token('html_inline', '', 0)
           const checked = marker[1] !== ' '
           box.content = checked
-            ? '<input type="checkbox" aria-label="Готово" checked disabled> '
-            : '<input type="checkbox" aria-label="Не готово" disabled> '
+            ? `<input type="checkbox" aria-label="${english ? 'Complete' : 'Готово'}" checked disabled> `
+            : `<input type="checkbox" aria-label="${english ? 'Not complete' : 'Не готово'}" disabled> `
           first.content = first.content.slice(marker[0].length)
           inline.children?.unshift(box)
         }

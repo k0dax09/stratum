@@ -13,7 +13,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 ## Getting started
 
 - [Installation and agents](/en/guide/installation) – verified lab installation, PostgreSQL and SQLite migration.
-- [Current status (Russian)](/guide/status) – implementation, test results and limitations.
+- [Current status](/en/guide/status) – implementation, test results and limitations.
 - [First run](/en/guide/first-run) – a safe first-run rehearsal.
 - [Build and local verification (Russian)](/guide/core) – launch the core and test two devices.
 - [Alpha demo acceptance](/en/guide/alpha-demo) and [SQLite recovery rehearsal](/en/guide/sqlite-restore-stage).
@@ -37,7 +37,7 @@ The English edition is incomplete. The links below explicitly marked **(Russian)
 
 - [Project description](/en/project) – problem, goal and hypothesis.
 - [Rollout plan](/en/rollout).
-- [Vision (Russian)](/vision) and [roadmap (Russian)](/roadmap).
+- [Vision](/en/vision) and [roadmap (Russian)](/roadmap).
 
 ## History and tests
 

@@ -18,7 +18,7 @@ The first external module, `os_release`, receives only the OS ID and version, ru
 - External process resource limits and delivery of a helper for production snapshots.
 - Installation wizard, support for other distributions and a pilot on an actual fleet.
 
-ALT p11 module isolation, the Rust/Python/Go SDK, group `package_assess` and signed distribution of Stratum itself have already been tested in the lab. See [current status (Russian)](/guide/status) and [roadmap (Russian)](/roadmap).
+ALT p11 module isolation, the Rust/Python/Go SDK, group `package_assess` and signed distribution of Stratum itself have already been tested in the lab. See [current status](/en/guide/status) and [roadmap (Russian)](/roadmap).
 
 Isolation was tested on a supported profile, but is not a guarantee for arbitrary third-party code on all systems. Permission experiments and package updates are carried out on separate test clients. Lab criteria are available in the [prototype plan (Russian)](/prototype).
 
