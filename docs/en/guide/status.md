@@ -25,7 +25,19 @@ Stratum v0.1.0-alpha is a preview release for Linux fleet management tests. Core
 
 ## Resources
 
-Release unprivileged agent on dedicated ALT p11 QEMU: median 0.10% of one vCPU at idle and 0.15% under six Bash checks per minute. RSS 6.78–7.28 MiB at observation-window boundaries, lifetime peak 7.50 MiB. Isolated channel RX+TX: medians 190/269 B/s respectively. All 18 read-only tasks confirmed. [Measurement methodology](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
+**Published releases, 26 December 2026** — both official Linux x86-64 archives, tested on the same Debian 13 host, 16 agents, loopback HTTPS/SQLite, three 30-second idle windows per version. Runtime values are medians.
+
+| Metric | v0.1.0-alpha (before) | v0.1.0-alpha.2 (after) |
+| --- | ---: | ---: |
+| Agent process RSS | 7.22 MiB | 6.78 MiB (−6.2%) |
+| Server process RSS | 11.64 MiB | 11.52 MiB (−1.1%) |
+| Server CPU (one logical core) | 0.1667% | 0.1000% |
+| First 16 inventory tasks | 3.072 s | 3.045 s |
+| Published archive | 6,210,765 B | 6,193,308 B |
+
+All 96 inventory tasks per version were acknowledged exactly once. CPU and latency differences are descriptive, not proven speedups. Agent CPU and network traffic were not remeasured; the ALT baseline below remains separate. [Method, hashes and raw measurements](https://github.com/k0dax09/stratum/blob/main/tools/measure-agent/README.md#сравнение-опубликованных-релизов-26-декабря-2026).
+
+**Historical baseline, 22 December 2026 (pre-alpha build, binary SHA-256 prefix `87528ade1f18`).** Release unprivileged agent on dedicated ALT p11 QEMU: median 0.10% of one vCPU at idle and 0.15% under six Bash checks per minute. RSS 6.78–7.28 MiB at observation-window boundaries, lifetime peak 7.50 MiB. Isolated channel RX+TX: medians 190/269 B/s respectively. All 18 read-only tasks confirmed. [Measurement methodology](https://github.com/k0dax09/stratum/tree/main/tools/measure-agent).
 
 A separate diagnostic on one Linux host (Debian, HTTPS/SQLite) with 32 actual agents compared two optimized servers with the same agent binary. Grouped idle heartbeat writes once every 10 seconds reduced the median `/proc/PID/io:write_bytes` per minute from 5,193,728 to 1,212,416 bytes (−76.66%); SQLite WAL growth from 2,364,880 to 605,640 bytes. Median one-core usage 1.83% → 1.43%, server RSS 11.91 → 11.68 MiB, PSS virtually unchanged. Three pairs of 60-second windows, 384 inventory tasks with exact audit; half the agents were temporarily disconnected. These are OS write metrics, not direct measurements of SSD wear; not ALT p11 or PostgreSQL results.
 

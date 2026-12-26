@@ -34,7 +34,7 @@ A checkmark means verification occurred. A working prototype does not complete a
 - [x] **A3. Measure agent load.**
 
   - [x] Baseline CPU/RSS on ALT p11: QEMU TCG, 2 vCPU, 2 GiB, debug build, polls about every 3 seconds. Three 60-second windows per mode: idle median 0.30% of one vCPU and RSS 13.46 MiB; six read-only checks/minute 0.45%, RSS 13.46–13.96 MiB at window boundaries.
-  - [x] Release agent, separate ALT p11 QEMU (PG server and unprivileged agent), 2 vCPU, 1 GiB agent RAM. Six 60-second windows, 18 read-only Bash checks, both VMs exited 0. Idle median 0.10% of one vCPU, RSS 6.78 MiB, lifetime peak 6.97 MiB, 190 B/s RX+TX. Load: 0.15%, RSS 6.78–7.28 MiB, lifetime peak 7.50 MiB, 269 B/s. Process RSS and isolated-interface traffic, not PSS, entire OS or school PC measurements.
+  - [x] 22 December 2026, pre-alpha build (`87528ade1f18…`): release agent, separate ALT p11 QEMU (PG server and unprivileged agent), 2 vCPU, 1 GiB agent RAM. Six 60-second windows, 18 read-only Bash checks, both VMs exited 0. Idle median 0.10% of one vCPU, RSS 6.78 MiB, lifetime peak 6.97 MiB, 190 B/s RX+TX. Load: 0.15%, RSS 6.78–7.28 MiB, lifetime peak 7.50 MiB, 269 B/s. Process RSS and isolated-interface traffic, not PSS, entire OS or school PC measurements.
 
   - [x] Local Debian diagnostics: nine 32/64/128-agent runs, 1,344 exact tasks; 128 agents — server RSS 15.2 MiB and 6.42% of one core (medians). Separate heartbeat comparison with 32 agents: write_bytes counter decreased by 76.66%, not SSD wear measurement.
   - [x] Optional compact Cargo profile verified on one source revision and separate paired Debian windows: ELF −48.8%, one-agent RSS −13.8–17.5%, server with 32 agents −22.7%. Ordinary build unchanged; target ALT/PG acceptance of new builds remains open.

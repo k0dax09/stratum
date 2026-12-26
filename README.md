@@ -25,7 +25,19 @@ The current candidate adds a read-only group fence index, privacy-safe local sup
 
 ### Resource measurements
 
-A release agent was measured in two isolated QEMU guests with two vCPUs each. Three 60-second windows per workload; 18 read-only package checks completed.
+**Published releases, 26 December 2026** — both official Linux x86-64 archives, tested on the same Debian 13 host, 16 agents, loopback HTTPS/SQLite, three 30-second idle windows per version. Runtime values are medians.
+
+| Metric | v0.1.0-alpha (before) | v0.1.0-alpha.2 (after) |
+| --- | ---: | ---: |
+| Agent process RSS | 7.22 MiB | 6.78 MiB (−6.2%) |
+| Server process RSS | 11.64 MiB | 11.52 MiB (−1.1%) |
+| Server CPU (one logical core) | 0.1667% | 0.1000% |
+| First 16 inventory tasks | 3.072 s | 3.045 s |
+| Published archive | 6,210,765 B | 6,193,308 B |
+
+All 96 inventory tasks per version were acknowledged exactly once. CPU and latency differences are descriptive, not proven speedups. Agent CPU and network traffic were not remeasured; the ALT baseline below remains separate. [Method, hashes and raw measurements](tools/measure-agent/README.md#сравнение-опубликованных-релизов-26-декабря-2026).
+
+**Historical baseline (22 December 2026, pre-alpha release build, binary SHA-256 prefix `87528ade1f18`).** A release agent was measured in two isolated QEMU guests with two vCPUs each. Three 60-second windows per workload; 18 read-only package checks completed.
 
 | | Idle polling | 6 checks/min |
 | --- | ---: | ---: |
