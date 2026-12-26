@@ -46,6 +46,18 @@ tools/verify-local.sh --live --release --docs-build --sdk-starters
 This verifies both Rust configurations, SDKs and 13 starter variants, CLI, generated API specifications, protected local HTTPS, archive and private `DESTDIR`, and documentation. Logs and `summary.tsv` remain under `core/target/verify.*`. [Test index](https://github.com/k0dax09/stratum/blob/main/tests/README.md).
 Ordinary tests run unprivileged with synthetic keys and separate directories. Do not point lab tests at an actual fleet, real databases, actual keys or an active module catalog.
 
+## CI check selection
+
+For ordinary changes, CI compares the resulting Git tree with the base
+revision rather than only the last commit. README and measurement results
+do not rebuild the core; documentation is always validated, and the site
+is rebuilt when its content changes. License changes verify the relevant
+archives; measurement-tool changes run contract checks.
+Core, SDK, modules and tests still run together because they share
+dependencies. Unknown paths, unavailable comparison bases, manual runs
+and release tags run the full core verification suite. The final
+`build` check accepts only successful selected jobs and intentional skips.
+
 ## What counts as evidence
 
 - A unit or local HTTPS/SQLite check proves a specific scenario with stated inputs and expected results.
