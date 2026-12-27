@@ -296,8 +296,10 @@ mod bounded_io_tests {
     }
 
     #[test]
-    fn fallback_preserves_capture_exit_status_and_deadline() {
-        let deadline = Duration::from_secs(1);
+    fn fallback_preserves_capture_and_exit_status() {
+        // This tests output/status correctness, not startup latency. Busy CI
+        // runners can delay a child or its observer beyond a one-second budget.
+        let deadline = Duration::from_secs(10);
         let fallback = |_| None;
         assert_eq!(
             run_bounded_with_pidfd(Command::new("/usr/bin/true"), b"", deadline, fallback).unwrap(),
@@ -312,10 +314,14 @@ mod bounded_io_tests {
                 .unwrap_err(),
             "module sandbox or executable failed"
         );
+    }
+
+    #[test]
+    fn fallback_preserves_deadline_while_inherited_stdout_is_open() {
         let mut held = Command::new("/bin/sh");
         held.args(["-c", "sleep 0.4 & exit 0"]);
         assert_eq!(
-            run_bounded_with_pidfd(held, b"", Duration::from_millis(50), fallback).unwrap_err(),
+            run_bounded_with_pidfd(held, b"", Duration::from_millis(50), |_| None).unwrap_err(),
             "module timed out"
         );
     }
