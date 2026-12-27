@@ -2,7 +2,6 @@
 use crate::api::{
     catalog, event, require_group, storage, task_routes::TaskQuery, Actor, ApiError, GroupQuery,
 };
-use crate::contract::Action;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 pub(in crate::api) fn dispatch(
@@ -276,11 +275,12 @@ pub(in crate::api) fn list_tasks(
         },
     )?;
     let mut results = Vec::new();
+    let mut history = storage::HistoryActionCache::default();
     for row in rows {
         let (id, batch_id, device, stored_action, status, attempt, lease_until, detail) = row?;
-        let action: Action = serde_json::from_str(&stored_action).map_err(ApiError::internal)?;
-        let action = action
-            .for_device(&device)
+        let action = history
+            .project(batch_id, std::borrow::Cow::Owned(stored_action), &device)
+            .map_err(ApiError::internal)?
             .ok_or_else(|| ApiError::internal("missing snapshot target for task"))?;
         results.push(storage::TaskSummary {
             id,
