@@ -119,12 +119,15 @@ impl Registry {
         }
         Ok(state)
     }
-    fn view(&self, filters: &SearchFilters) -> Result<Json<Value>, ApiError> {
+    fn view(&self, filters: &SearchFilters) -> Result<Response, ApiError> {
         let state = self.snapshot()?;
         let now = registry_index::now().map_err(ApiError::internal)?;
-        Ok(Json(state.index.as_ref().map(|index| index.search_view(now, filters)).unwrap_or_else(|| json!({
-            "registry_id":self.id,"sequence":null,"generated_at":null,"expires_at":null,"status":"empty","releases":[]
-        }))))
+        Ok(match state.index.as_ref() {
+            Some(index) => Json(index.projection(now, filters)).into_response(),
+            None => Json(json!({
+                "registry_id":self.id,"sequence":null,"generated_at":null,"expires_at":null,"status":"empty","releases":[]
+            })).into_response(),
+        })
     }
     fn accept(&self, bytes: &[u8]) -> Result<Json<Value>, ApiError> {
         let next = VerifiedIndex::verify(bytes, &self.id, &self.key).map_err(|_| upstream())?;
@@ -186,7 +189,7 @@ pub(super) async fn list(
     actor: Actor,
     State(app): State<App>,
     filters: Result<Query<SearchFilters>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     actor.admin()?;
     let Query(filters) = filters.map_err(|_| ApiError::bad("invalid registry search query"))?;
     if !filters.valid() {
