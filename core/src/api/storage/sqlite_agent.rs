@@ -14,17 +14,17 @@ use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavio
 // each exact status without sorting every active task. Merge at most two
 // heads by ID; keep group checks in both branches and never skip a live lease.
 const CLAIM_HEAD_SQL: &str = "WITH queued AS (
-    SELECT tasks.id, attempt, lease_until, action
+    SELECT tasks.id, attempt, lease_until
     FROM tasks JOIN batches ON batches.id = tasks.batch_id
     WHERE tasks.device_id = ?1 AND batches.group_id = ?2
       AND tasks.status = 'queued' ORDER BY tasks.id LIMIT 1
 ), leased AS (
-    SELECT tasks.id, attempt, lease_until, action
+    SELECT tasks.id, attempt, lease_until
     FROM tasks JOIN batches ON batches.id = tasks.batch_id
     WHERE tasks.device_id = ?1 AND batches.group_id = ?2
       AND tasks.status = 'leased' ORDER BY tasks.id LIMIT 1
 )
-SELECT id, attempt, lease_until, action FROM (
+SELECT id, attempt, lease_until FROM (
     SELECT * FROM queued UNION ALL SELECT * FROM leased
 ) ORDER BY id LIMIT 1";
 
@@ -81,11 +81,10 @@ pub(in crate::api) fn claim_task_verified(
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, Option<i64>>(2)?,
-                row.get::<_, String>(3)?,
             ))
         })
         .optional()?;
-    let Some((id, previous_attempt, previous_lease, payload)) = next else {
+    let Some((id, previous_attempt, previous_lease)) = next else {
         return finish_idle_claim(tx, &agent, now);
     };
     if previous_lease.is_some_and(|until| until > now) {
@@ -98,6 +97,15 @@ pub(in crate::api) fn claim_task_verified(
         && tx.query_row("SELECT EXISTS(SELECT 1 FROM rollout_stages s JOIN rollout_plans p ON p.id=s.rollout_id JOIN tasks t ON t.batch_id=s.batch_id WHERE t.id=?1 AND p.phase='stopped')",[id],|r|r.get::<_,bool>(0))? {
         return finish_idle_claim(tx, &agent, now);
     }
+    // Avoid copying large signed task payloads on every idle poll. Only the
+    // selected, eligible head is materialized, in the same write transaction
+    // and with the same group/device scope.
+    let payload: String = tx
+        .prepare_cached(
+            "SELECT b.action FROM tasks t JOIN batches b ON b.id=t.batch_id
+         WHERE t.id=?1 AND t.device_id=?2 AND b.group_id=?3",
+        )?
+        .query_row(params![id, agent.device, agent.group], |row| row.get(0))?;
     let action: Action = serde_json::from_str(&payload)?;
     let prepared = match prepare_claim(
         id,
@@ -231,15 +239,40 @@ mod tests {
         group: &str,
     ) -> (Option<Vec<Value>>, i32) {
         let mut statement = db.prepare(sql).unwrap();
+        let columns = statement.column_count();
         let row = statement
             .query_row(params![device, group], |row| {
-                (0..4)
+                (0..columns)
                     .map(|i| row.get(i))
                     .collect::<rusqlite::Result<Vec<Value>>>()
             })
             .optional()
             .unwrap();
         (row, statement.get_status(StatementStatus::VmStep))
+    }
+
+    #[test]
+    fn recovery_optimization_fifo_head_only_projects_lease_metadata() {
+        let db = scoped_fixture();
+        db.execute_batch(
+            "INSERT INTO batches(actor,request_key,group_id,action)
+             VALUES ('fixture','large','lab',hex(zeroblob(16384)));
+             INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until)
+             VALUES (1,'pc','leased',1,9999999999);",
+        )
+        .unwrap();
+        let mut stmt = db.prepare(CLAIM_HEAD_SQL).unwrap();
+        assert_eq!(
+            stmt.column_count(),
+            3,
+            "idle FIFO head must not materialize the action payload"
+        );
+        let (id, attempt, expires): (i64, i64, Option<i64>) = stmt
+            .query_row(params!["pc", "lab"], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((id, attempt, expires), (1, 1, Some(9999999999)));
     }
 
     #[test]
@@ -268,7 +301,12 @@ mod tests {
             for group in ["lab", "other", "missing"] {
                 assert_eq!(
                     claim_head(&db, CLAIM_HEAD_SQL, device, group).0,
-                    claim_head(&db, BASELINE_CLAIM_HEAD, device, group).0,
+                    claim_head(&db, BASELINE_CLAIM_HEAD, device, group)
+                        .0
+                        .map(|mut row| {
+                            row.truncate(3);
+                            row
+                        }),
                     "{device}/{group}"
                 );
             }
