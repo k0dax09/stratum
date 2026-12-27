@@ -462,7 +462,7 @@ async fn recovery_registry_replaced_durable_index_fail_closes_http_refresh() {
     let path = dir.path().join("index.json");
     Cache::initialize(&path).unwrap();
     Arc::get_mut(&mut app.0).unwrap().module_registry = Some(
-        super::super::module_registry::Registry::open("test".into(), key, transport, &path, false)
+        super::super::module_registry::Registry::open("test".into(), key, transport, &path)
             .unwrap(),
     );
     assert_eq!(

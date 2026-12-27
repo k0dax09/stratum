@@ -105,11 +105,33 @@ pub(crate) fn write_private(
         .map_err(|_| "cannot persist module file")
 }
 
+/// Own exactly one independently opened lock description. Do not expose
+/// the descriptor or implement Clone: moving the guard transfers the entire
+/// critical section, including the shared verification-to-execution lifetime.
+pub(crate) struct ModuleLock {
+    file: std::fs::File,
+}
+
+impl Drop for ModuleLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain the same open-file description
+        // even with close-on-exec, so merely closing our File is not sufficient.
+        // Explicit unlock ends this guard's critical section without affecting
+        // other guards on independently opened descriptions.
+        loop {
+            match self.file.unlock() {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                _ => break,
+            }
+        }
+    }
+}
+
 pub(super) fn module_lock(
     root: &std::path::Path,
     uid: u32,
     exclusive: bool,
-) -> Result<std::fs::File, &'static str> {
+) -> Result<ModuleLock, &'static str> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let lock_path = root.join(".install.lock");
     // The 0700 agent-owned directory excludes other users. The installed
@@ -143,7 +165,7 @@ pub(super) fn module_lock(
         lock.try_lock_shared()
             .map_err(|_| "module installation busy")?;
     }
-    Ok(lock)
+    Ok(ModuleLock { file: lock })
 }
 
 pub(super) struct Stage(pub(super) std::path::PathBuf);
@@ -217,6 +239,247 @@ mod tests {
         fs,
         os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     };
+
+    const PROBE_ROOT: &str = "STRATUM_TEST_INTERNAL_MODULE_LOCK_PROBE_ROOT";
+    const PROBE_MODE: &str = "STRATUM_TEST_INTERNAL_MODULE_LOCK_PROBE_MODE";
+    const PROBE_ALLOWED: &str = "STRATUM_TEST_INTERNAL_MODULE_LOCK_PROBE_ALLOWED";
+
+    fn fixture_root() -> tempfile::TempDir {
+        let root = tempfile::Builder::new()
+            .prefix("stratum-module-lock-")
+            .tempdir()
+            .unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        root
+    }
+
+    // This entry is executed only as a controlled subprocess in the parent
+    // tests. It independently opens the actual lock inode, rather than
+    // inheriting the guarded descriptor.
+    #[test]
+    fn lock_probe_child() {
+        let Some(root) = std::env::var_os(PROBE_ROOT) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert!(root
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap()
+            .starts_with("stratum-module-lock-"));
+        let exclusive = std::env::var(PROBE_MODE).unwrap() == "exclusive";
+        let allowed = std::env::var(PROBE_ALLOWED).unwrap() == "yes";
+        let uid = private_root(&root).unwrap();
+        let result = module_lock(&root, uid, exclusive);
+        if allowed {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.err(), Some("module installation busy"));
+        }
+    }
+
+    fn independent_probe(root: &std::path::Path, exclusive: bool, allowed: bool) {
+        let name = concat!(module_path!(), "::lock_probe_child")
+            .split_once("::")
+            .unwrap()
+            .1;
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(PROBE_ROOT, root)
+            .env(PROBE_MODE, if exclusive { "exclusive" } else { "shared" })
+            .env(PROBE_ALLOWED, if allowed { "yes" } else { "no" })
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{:?}",
+            result
+        );
+    }
+
+    struct WaitingChild(std::process::Child);
+    impl Drop for WaitingChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // A child must never access module content under a parent's guard. This
+    // controlled cat only blocks on its private stdin. Clear CLOEXEC *only in
+    // the child* to hold the parent's open-file-description past parent drop.
+    fn inherited_waiter(fd: std::os::fd::RawFd, lock_path: &std::path::Path) -> WaitingChild {
+        use std::{
+            io,
+            os::unix::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let mut command = Command::new("/usr/bin/cat");
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: pre_exec touches only the inherited test descriptor with
+        // async-signal-safe fcntl; no allocation or filesystem operation here.
+        unsafe {
+            command.pre_exec(move || {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = WaitingChild(command.spawn().unwrap());
+        assert!(child.0.try_wait().unwrap().is_none());
+        assert_eq!(
+            fs::read_link(format!("/proc/{}/fd/{fd}", child.0.id())).unwrap(),
+            lock_path
+        );
+        child
+    }
+
+    fn inherited_lock_drop(exclusive: bool) {
+        use std::os::fd::AsRawFd;
+        let dir = fixture_root();
+        let root = dir.path();
+        let uid = private_root(root).unwrap();
+        let guard = module_lock(root, uid, exclusive).unwrap();
+        let fd = guard.file.as_raw_fd();
+        // Normal child execution is never supposed to inherit this fd.
+        assert_ne!(
+            unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
+        let mut child = inherited_waiter(fd, &root.join(".install.lock"));
+        independent_probe(root, true, false);
+        independent_probe(root, false, !exclusive);
+        drop(guard);
+        assert!(child.0.try_wait().unwrap().is_none());
+        independent_probe(root, true, true);
+        assert!(child.0.try_wait().unwrap().is_none());
+    }
+
+    #[test]
+    fn exclusive_lock_drop_releases_despite_inherited_description() {
+        inherited_lock_drop(true);
+    }
+
+    #[test]
+    fn shared_lock_drop_releases_despite_inherited_description() {
+        inherited_lock_drop(false);
+    }
+
+    #[test]
+    fn error_exit_releases_guard_even_with_inherited_description() {
+        use std::os::fd::AsRawFd;
+        let dir = fixture_root();
+        let root = dir.path();
+        let uid = private_root(root).unwrap();
+        let mut child = None;
+        let error = (|| -> Result<(), &'static str> {
+            let guard = module_lock(root, uid, true)?;
+            child = Some(inherited_waiter(
+                guard.file.as_raw_fd(),
+                &root.join(".install.lock"),
+            ));
+            independent_probe(root, true, false);
+            Err("intentional fixture early error")
+        })();
+        assert_eq!(error, Err("intentional fixture early error"));
+        assert!(child.as_mut().unwrap().0.try_wait().unwrap().is_none());
+        independent_probe(root, true, true);
+    }
+
+    #[test]
+    fn independent_shared_holders_and_failed_acquire_preserve_exclusion() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let uid = private_root(root).unwrap();
+        let a = module_lock(root, uid, false).unwrap();
+        let b = module_lock(root, uid, false).unwrap();
+        independent_probe(root, false, true);
+        independent_probe(root, true, false);
+        assert!(module_lock(root, uid, true).is_err());
+        drop(a);
+        independent_probe(root, true, false);
+        independent_probe(root, false, true);
+        drop(b);
+        independent_probe(root, true, true);
+    }
+
+    #[test]
+    fn verified_module_guard_move_keeps_execution_exclusion() {
+        use crate::module_bundle::{self, Release, SignedRelease};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let dir = fixture_root();
+        let root = dir.path();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[71; 32]).unwrap();
+        let public: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let artifact = b"print('only a fixture; never executed')\n";
+        let release = Release {
+            id: "probe".into(),
+            version: "1.0.0".into(),
+            protocol: 1,
+            schema: "ping".into(),
+            platform: "linux-x86_64-python3".into(),
+            publisher: "lab".into(),
+            author: "Lab".into(),
+            license: "Apache-2.0".into(),
+            permissions: vec![],
+            size: artifact.len() as u64,
+            sha256: module_bundle::encode_hex(
+                ring::digest::digest(&ring::digest::SHA256, artifact).as_ref(),
+            ),
+        };
+        let signature =
+            module_bundle::encode_hex(key.sign(&module_bundle::signing_bytes(&release)).as_ref());
+        let signed = SignedRelease { release, signature };
+        module_bundle::install_bundle(root, &signed, "lab", &public, artifact).unwrap();
+        let verified =
+            module_bundle::verify_installed_release(root, "probe", "ping", "lab", &public).unwrap();
+        independent_probe(root, true, false);
+        independent_probe(root, false, true);
+        // Runtime extracts path+kind+guard into TrustedExecutable. Moving the
+        // guard must not unlock when the other verified fields are dropped.
+        let carried = verified._lock;
+        assert_eq!(fs::read(verified.path).unwrap(), artifact);
+        independent_probe(root, true, false);
+        let mut child = inherited_waiter(
+            std::os::fd::AsRawFd::as_raw_fd(&carried.file),
+            &root.join(".install.lock"),
+        );
+        drop(carried);
+        assert!(child.0.try_wait().unwrap().is_none());
+        independent_probe(root, true, true);
+    }
+
+    #[test]
+    fn module_lock_inode_security_is_unchanged() {
+        let dir = fixture_root();
+        let root = dir.path();
+        let uid = private_root(root).unwrap();
+        let path = root.join(".install.lock");
+        let original = root.join("other");
+        write_private(&original, b"fixture", 0o600).unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(module_lock(root, uid, true).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&original, &path).unwrap();
+        assert!(module_lock(root, uid, true).is_err());
+        fs::remove_file(&path).unwrap();
+        write_private(&path, b"", 0o600).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(module_lock(root, uid, true).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(module_lock(root, uid.wrapping_add(1), true).is_err());
+        let inode = fs::metadata(&path).unwrap().ino();
+        drop(module_lock(root, uid, true).unwrap());
+        let next = module_lock(root, uid, true).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        drop(next);
+        assert_eq!(fs::read(&original).unwrap(), b"fixture");
+    }
 
     #[test]
     fn private_file_rejects_links_permissions_and_oversize() {

@@ -76,7 +76,7 @@ pub(crate) struct VerifiedModule {
     pub(crate) path: std::path::PathBuf,
     pub(crate) release: Release,
     pub(crate) signed: SignedRelease,
-    pub(crate) _lock: std::fs::File,
+    pub(crate) _lock: fs::ModuleLock,
 }
 #[allow(dead_code)] // fixed-key compatibility and standalone verification fixture
 pub(crate) fn verify_installed(
