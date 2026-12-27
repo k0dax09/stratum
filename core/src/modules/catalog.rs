@@ -173,12 +173,19 @@ impl Catalog {
     pub(crate) fn release_count(&self) -> usize {
         self.entries.len()
     }
-    pub(crate) fn list(&self) -> Vec<Release> {
+    /// Borrow the active, verified metadata in deterministic catalog order.
+    /// Keep policy exclusions at this boundary, before any caller filters.
+    #[allow(dead_code)] // the standalone bundle fixture only lists in tests
+    pub(crate) fn active_releases(&self) -> impl Iterator<Item = &Release> {
         self.entries
             .values()
             .filter(|entry| !entry.revoked)
-            .map(|entry| entry.signed.release.clone())
-            .collect()
+            .map(|entry| &entry.signed.release)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list(&self) -> Vec<Release> {
+        self.active_releases().cloned().collect()
     }
     #[allow(dead_code)] // the standalone bundle fixture only reads active releases
     pub(crate) fn revoked(&self) -> Vec<Release> {
