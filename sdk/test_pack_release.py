@@ -1,3 +1,4 @@
+import argparse
 import base64
 import hashlib
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import tracemalloc
 
 import pack_release as pack
 
@@ -27,6 +29,36 @@ def elf():
 
 
 class PackTests(unittest.TestCase):
+    def test_max_static_package_retains_exact_bytes_with_bounded_encoding_memory(self):
+        # Exact maximum-sized structural ELF; never execute the fixture.
+        data = elf().ljust(pack.MAX_ARTIFACT, b"x")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key, destination = root / "key.pem", root / "probe.stratummod"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key],
+                           check=True, capture_output=True, timeout=10)
+            args = argparse.Namespace(id="probe", version="1.0.0", schema="read_report",
+                                      publisher="test", author='Юникод \" /', license="Apache-2.0",
+                                      platform="linux-x86_64-static", permission=["inventory.read"],
+                                      key=key, package=destination)
+            tracemalloc.start()
+            try:
+                receipt = pack.pack_bytes(args, data)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            raw = destination.read_bytes()
+            signed = json.loads(raw)["signed_release"]
+            expected = (json.dumps(dict(signed_release=signed,
+                                        artifact_base64=base64.b64encode(data).decode("ascii")),
+                                   ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            self.assertEqual(raw, expected)
+            self.assertEqual(receipt["package_sha256"], hashlib.sha256(expected).hexdigest())
+            self.assertEqual(receipt["package_size"], len(expected))
+            # Payload was allocated before tracing. Allow two encoded buffers
+            # plus headroom, but not redundant full JSON text/UTF-8 copies.
+            self.assertLess(peak, 27 * 1024 * 1024)
+
     def test_package_receipt_contains_exact_digest_and_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
