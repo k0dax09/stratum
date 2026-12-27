@@ -334,7 +334,7 @@ impl AdmissionJournal {
             let mut nonce = [0u8; 16];
             rng.fill(&mut nonce)
                 .map_err(|_| "cannot allocate admission error staging name")?;
-            let hex: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+            let hex: String = crate::module_bundle::encode_hex(&nonce);
             let path = parent.join(format!(".stratum-admission-errors-{hex}"));
             match OpenOptions::new()
                 .create_new(true)

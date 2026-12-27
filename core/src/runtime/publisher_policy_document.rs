@@ -255,7 +255,7 @@ pub(crate) fn publish(
         let mut random = [0u8; 16];
         rng.fill(&mut random)
             .map_err(|_| "cannot generate policy staging nonce")?;
-        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let name: String = crate::module_bundle::encode_hex(&random);
         let temp = parent.join(format!(".stratum-policy-{name}"));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)

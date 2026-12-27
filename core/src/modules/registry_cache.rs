@@ -228,7 +228,7 @@ impl Cache {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| "cannot allocate registry cache staging file")?;
-        let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let nonce: String = crate::module_bundle::encode_hex(&nonce);
         let target = self.pinned_path()?;
         let parent = target.parent().ok_or("registry cache directory missing")?;
         let stage = parent.join(format!(".stratum-registry-{nonce}"));

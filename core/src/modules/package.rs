@@ -168,11 +168,8 @@ pub(crate) fn inspect(
     } else {
         "not_checked"
     };
-    let package_sha256 = ring::digest::digest(&ring::digest::SHA256, &bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let package_sha256 =
+        module_bundle::encode_hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref());
     Ok(Inspection {
         format: "stratummod-v1",
         package_size: bytes.len(),

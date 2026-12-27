@@ -159,7 +159,7 @@ pub(super) fn create_stage(root: &std::path::Path) -> Result<Stage, &'static str
     SystemRandom::new()
         .fill(&mut nonce)
         .map_err(|_| "cannot obtain module staging nonce")?;
-    let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let suffix: String = crate::module_bundle::encode_hex(&nonce);
     let stage = root.join(format!(".staging-{suffix}"));
     std::fs::DirBuilder::new()
         .mode(0o700)

@@ -106,7 +106,7 @@ pub(super) async fn activate(
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| ApiError::internal("service operation epoch generation failed"))?;
-    let epoch: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
+    let epoch: String = crate::module_bundle::encode_hex(&bytes);
     activate_storage(&app, epoch.clone()).await?;
     *state = Some(epoch.clone());
     Ok(Json(json!({"epoch":epoch})))
