@@ -104,17 +104,23 @@ pub(crate) struct StatusReceipt {
     pub(crate) state: ManagedState,
     pub(crate) release: Option<SignedRelease>,
 }
-pub(crate) fn valid_status_receipt(id: &str, detail: &str) -> bool {
-    serde_json::from_str::<StatusReceipt>(detail).is_ok_and(|r| {
-        r.module == id
-            && match (r.state, r.release) {
-                (ManagedState::Missing, None) => true,
-                (ManagedState::Installed | ManagedState::Removed, Some(s)) => {
-                    s.release.id == id && valid_signed_shape(&s)
-                }
-                _ => false,
+/// Decode and validate the receipt shape in one pass. Callers still need
+/// the current trusted catalog to authenticate any installed release.
+pub(crate) fn parse_status_receipt(id: &str, detail: &str) -> Option<StatusReceipt> {
+    let receipt: StatusReceipt = serde_json::from_str(detail).ok()?;
+    let valid = receipt.module == id
+        && match (receipt.state, receipt.release.as_ref()) {
+            (ManagedState::Missing, None) => true,
+            (ManagedState::Installed | ManagedState::Removed, Some(s)) => {
+                s.release.id == id && valid_signed_shape(s)
             }
-    })
+            _ => false,
+        };
+    valid.then_some(receipt)
+}
+
+pub(crate) fn valid_status_receipt(id: &str, detail: &str) -> bool {
+    parse_status_receipt(id, detail).is_some()
 }
 fn present_service_names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let names = Vec::<String>::deserialize(d)?;

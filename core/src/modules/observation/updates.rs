@@ -1,10 +1,9 @@
 //! Shared read-only update decision for both a single device and a group.
 use super::{
-    latest_task, observe, LatestModuleTask, LifecycleState, ModuleObservation,
+    latest_task, observe_evidence, LatestModuleTask, LifecycleState, ModuleObservation,
     ModuleObservationRow, MODULE_OVERVIEW_LIMIT,
 };
-use crate::contract::Action;
-use crate::module_bundle::{self, StatusReceipt};
+use crate::module_bundle;
 use serde::Serialize;
 
 const CATALOG_SCOPE: &str = "local_verified_catalog_only";
@@ -80,18 +79,6 @@ fn stable_version(text: &str) -> Option<[u64; 3]> {
         *value = part.parse().ok()?;
     }
     parts.next().is_none().then_some(values)
-}
-
-fn observed_signed(row: &ModuleObservationRow) -> Option<module_bundle::SignedRelease> {
-    match serde_json::from_str::<Action>(row.action.as_deref()?).ok()? {
-        Action::ModuleInstall { release } | Action::ModuleReplace { release, .. } => Some(release),
-        Action::ModuleStatus { .. } => {
-            serde_json::from_str::<StatusReceipt>(row.detail.as_deref()?)
-                .ok()?
-                .release
-        }
-        _ => None,
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -215,7 +202,10 @@ fn review_current(
     now: i64,
     catalog: &crate::module_catalog::Catalog,
 ) -> (UpdateResponse, Option<[u64; 3]>) {
-    let observation = observe(&row, &module);
+    let (observation, installed_signed) = match observe_evidence(&row, &module) {
+        Some(evidence) => (Some(evidence.view), evidence.installed_signed),
+        None => (None, None),
+    };
     let mut result = UpdateResponse {
         group,
         module,
@@ -259,7 +249,7 @@ fn review_current(
             return (result, None);
         }
     }
-    let Some(signed) = observed_signed(&row) else {
+    let Some(signed) = installed_signed else {
         result.status = UpdateStatus::CurrentReleaseUnverified;
         return (result, None);
     };
@@ -766,6 +756,38 @@ mod projection_contract_tests {
         assert_eq!(json["items"][1]["device"], "z");
         assert_eq!(json["items"][1]["status"], "stale");
         assert_eq!(json["roster_limit"], 64);
+    }
+
+    #[test]
+    fn stale_precedes_invalid_historical_receipt_in_update_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::module_catalog::Catalog::open(dir.path(), "lab".into(), [7; 32]).unwrap();
+        for (received, latest, status, expected) in [
+            (1000, 1, "applied", "invalid_report"),
+            (700, 1, "applied", "invalid_report"),
+            (699, 1, "applied", "stale"),
+            (1001, 1, "applied", "stale"),
+            (1000, 2, "applied", "stale"),
+            (1000, 1, "queued", "stale"),
+        ] {
+            let mut row = missing("pc", received, latest, status);
+            row.detail = Some("malformed historical receipt".into());
+            let response = serde_json::to_value(update_projection(
+                "lab".into(),
+                "probe".into(),
+                "pc".into(),
+                row,
+                1000,
+                &catalog,
+            ))
+            .unwrap();
+            assert_eq!(response["status"], expected);
+            assert_eq!(response["observation"]["source"], "module_status");
+            assert_eq!(response["observation"]["state"], "invalid_report");
+            assert!(response["installed"].is_null());
+            assert_eq!(response["candidates"], json!([]));
+        }
     }
 
     #[test]
