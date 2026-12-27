@@ -9,6 +9,7 @@ use std::{
     os::fd::AsRawFd,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 const EMPTY: &[u8] = b"null";
@@ -16,6 +17,7 @@ const EMPTY: &[u8] = b"null";
 pub(crate) struct Cache {
     directory: File,
     path: PathBuf,
+    expected: Mutex<Option<FileStamp>>,
 }
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -37,6 +39,35 @@ fn private_file(meta: &fs::Metadata) -> bool {
         && meta.uid() == uid()
         && meta.permissions().mode() & 0o777 == 0o600
         && meta.nlink() == 1
+}
+/// Identity of the exact cache observed under the cooperating directory lock.
+/// An out-of-band same-user replacement is a conflict, not a new baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    links: u64,
+}
+impl FileStamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            mode: meta.mode(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            links: meta.nlink(),
+        }
+    }
 }
 struct Stage(PathBuf);
 impl Drop for Stage {
@@ -83,6 +114,7 @@ impl Cache {
         Ok(Self {
             directory,
             path: path.into(),
+            expected: Mutex::new(None),
         })
     }
 
@@ -119,7 +151,7 @@ impl Cache {
 
     pub(crate) fn initialize(path: &Path) -> Result<(), &'static str> {
         let cache = Self::lock(path)?;
-        cache.write(EMPTY, true)
+        cache.write(EMPTY, None).map(|_| ())
     }
     pub(crate) fn open(
         path: &Path,
@@ -127,10 +159,18 @@ impl Cache {
         key: &[u8; 32],
     ) -> Result<(Self, Option<VerifiedIndex>), &'static str> {
         let cache = Self::lock(path)?;
-        let index = cache.read(id, key)?;
+        let (index, stamp) = cache.read(id, key)?;
+        *cache
+            .expected
+            .lock()
+            .map_err(|_| "registry cache lock poisoned")? = Some(stamp);
         Ok((cache, index))
     }
-    fn read(&self, id: &str, key: &[u8; 32]) -> Result<Option<VerifiedIndex>, &'static str> {
+    fn read(
+        &self,
+        id: &str,
+        key: &[u8; 32],
+    ) -> Result<(Option<VerifiedIndex>, FileStamp), &'static str> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -140,28 +180,50 @@ impl Cache {
         if !private_file(&meta) || meta.len() > MAX_INDEX as u64 {
             return Err("unsafe registry cache file");
         }
+        let stamp = FileStamp::of(&meta);
         let mut bytes = Vec::new();
-        file.take((MAX_INDEX + 1) as u64)
+        (&file)
+            .take((MAX_INDEX + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| "cannot read registry cache")?;
-        if bytes == EMPTY {
-            return Ok(None);
+        if FileStamp::of(&file.metadata().map_err(|_| "registry cache unavailable")?) != stamp
+            || self.current_stamp()? != stamp
+            || bytes.len() as u64 != stamp.len
+        {
+            return Err("registry cache changed while reading");
         }
-        VerifiedIndex::verify(&bytes, id, key).map(Some)
+        let index = if bytes == EMPTY {
+            None
+        } else {
+            Some(VerifiedIndex::verify(&bytes, id, key)?)
+        };
+        Ok((index, stamp))
     }
-    pub(crate) fn publish(&self, bytes: &[u8]) -> Result<(), &'static str> {
-        if bytes.is_empty() || bytes.len() > MAX_INDEX || bytes == EMPTY {
-            return Err("invalid registry cache publication size");
-        }
-        // Do not recreate a deleted cache during normal service operation.
+    fn current_stamp(&self) -> Result<FileStamp, &'static str> {
         let meta =
             fs::symlink_metadata(self.pinned_path()?).map_err(|_| "registry cache disappeared")?;
         if !private_file(&meta) {
             return Err("unsafe registry cache file");
         }
-        self.write(bytes, false)
+        Ok(FileStamp::of(&meta))
     }
-    fn write(&self, bytes: &[u8], create: bool) -> Result<(), &'static str> {
+    pub(crate) fn publish(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.is_empty() || bytes.len() > MAX_INDEX || bytes == EMPTY {
+            return Err("invalid registry cache publication size");
+        }
+        let mut guard = self
+            .expected
+            .lock()
+            .map_err(|_| "registry cache lock poisoned")?;
+        let expected = guard.ok_or("registry cache is not opened")?;
+        if self.current_stamp()? != expected {
+            return Err("registry cache changed since last verified publication");
+        }
+        let published = self.write(bytes, Some(expected))?;
+        *guard = Some(published);
+        Ok(())
+    }
+    fn write(&self, bytes: &[u8], expected: Option<FileStamp>) -> Result<FileStamp, &'static str> {
         let mut nonce = [0u8; 16];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -182,19 +244,37 @@ impl Cache {
         file.write_all(bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| "cannot sync registry cache")?;
-        drop(file);
-        if create {
+        let staged = FileStamp::of(&file.metadata().map_err(|_| "cannot inspect staging file")?);
+        if expected.is_none() {
             fs::hard_link(&stage.0, &target)
                 .map_err(|_| "cannot initialize registry cache without overwrite")?;
             fs::remove_file(&stage.0).map_err(|_| "registry cache initialization uncertain")?;
         } else {
+            // Recheck immediately before replacement, under the same directory lock.
+            if Some(self.current_stamp()?) != expected {
+                return Err("registry cache changed before publication");
+            }
             fs::rename(&stage.0, &target).map_err(|_| "cannot publish registry cache")?;
         }
         self.directory
             .sync_all()
             .map_err(|_| "registry cache durability uncertain")?;
-        self.pinned_path()?;
-        Ok(())
+        let published = FileStamp::of(
+            &file
+                .metadata()
+                .map_err(|_| "cannot inspect published cache")?,
+        );
+        // Renaming (and the initialize link+unlink) may change ctime but must
+        // preserve the exact staged inode, bytes and private mode.
+        if (FileStamp {
+            ctime: published.ctime,
+            ..staged
+        }) != published
+            || self.current_stamp()? != published
+        {
+            return Err("registry cache publication identity uncertain");
+        }
+        Ok(published)
     }
 }
 
@@ -245,6 +325,40 @@ mod tests {
         drop(next);
         assert!(Cache::open(&path, "test", &key).is_ok());
     }
+    #[test]
+    fn recovery_registry_never_overwrites_replaced_high_water() {
+        for replace_inode in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join("registry.json");
+            Cache::initialize(&path).unwrap();
+            let signer = fixture::signer();
+            let key = fixture::key(&signer);
+            let (cache, _) = Cache::open(&path, "test", &key).unwrap();
+            cache
+                .publish(&fixture::sign(&fixture::payload(4, 1, 2), &signer))
+                .unwrap();
+            let newer = fixture::sign(&fixture::payload(9, 1, 2), &signer);
+            if replace_inode {
+                let replacement = dir.path().join("new.json");
+                fs::write(&replacement, &newer).unwrap();
+                fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::rename(replacement, &path).unwrap();
+            } else {
+                fs::write(&path, &newer).unwrap();
+            }
+            let offered = fixture::sign(&fixture::payload(5, 1, 2), &signer);
+            assert!(
+                cache.publish(&offered).is_err(),
+                "a stale in-memory index may not overwrite externally replaced durable state"
+            );
+            assert_eq!(fs::read(&path).unwrap(), newer);
+            drop(cache);
+            let (_cache, index) = Cache::open(&path, "test", &key).unwrap();
+            assert_eq!(index.unwrap().sequence(), 9);
+        }
+    }
+
     #[test]
     fn restart_keeps_verified_high_water_and_never_reinitializes() {
         let dir = tempfile::tempdir().unwrap();

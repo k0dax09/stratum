@@ -443,6 +443,56 @@ async fn registry_https_exact_selection_publisher_policy_and_no_dispatch() {
     assert_eq!(index.unwrap().sequence(), 7);
 }
 
+#[tokio::test]
+async fn recovery_registry_replaced_durable_index_fail_closes_http_refresh() {
+    let mut app = App::open(":memory:", ADMIN).unwrap();
+    let signer = index_fixture::signer();
+    let key = index_fixture::key(&signer);
+    let now = registry_index::now().unwrap();
+    let bytes =
+        |seq| index_fixture::sign(&index_fixture::payload(seq, now - 1, now + 100), &signer);
+    let (transport, server) = serve_fixture(vec![
+        reply("/index-v1.json", &bytes(4)),
+        reply("/index-v1.json", &bytes(5)),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("index.json");
+    Cache::initialize(&path).unwrap();
+    Arc::get_mut(&mut app.0).unwrap().module_registry = Some(
+        super::super::module_registry::Registry::open("test".into(), key, transport, &path, false)
+            .unwrap(),
+    );
+    assert_eq!(
+        request(&app, "POST", REFRESH, ADMIN, Value::Null, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let replacement = dir.path().join("replacement.json");
+    let newer = bytes(9);
+    std::fs::write(&replacement, &newer).unwrap();
+    std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    assert_eq!(
+        request(&app, "POST", REFRESH, ADMIN, Value::Null, None)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(&app, "GET", LIST, ADMIN, Value::Null, None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), newer);
+    server.await.unwrap();
+    drop(app);
+    let (_cache, index) = Cache::open(&path, "test", &key).unwrap();
+    assert_eq!(index.unwrap().sequence(), 9);
+}
+
 /// Run after building the stock non-test stratum-core validator. This crosses
 /// the Python maintainer and Rust consumer implementations, with real TLS.
 #[tokio::test]
