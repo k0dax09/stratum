@@ -2,6 +2,7 @@
 //! envelope without executing or extracting any artifact. Publisher trust
 //! is decided by the existing catalog admission operation, not by this file.
 use std::{
+    borrow::Cow,
     ffi::CString,
     fs::{File, OpenOptions},
     io::Read,
@@ -19,9 +20,10 @@ pub(crate) const MAX_PACKAGE: usize = 12 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PackageEnvelope {
+struct PackageEnvelope<'a> {
     signed_release: SignedRelease,
-    artifact_base64: String,
+    #[serde(borrow)]
+    artifact_base64: Cow<'a, str>,
 }
 
 /// Captured artifact and signed metadata after bounded structural validation.
@@ -52,11 +54,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<ValidatedPackage, &'static str> {
         return Err("module artifact too large");
     }
     let artifact = STANDARD
-        .decode(&envelope.artifact_base64)
+        .decode(envelope.artifact_base64.as_bytes())
         .map_err(|_| "invalid package artifact encoding")?;
-    if STANDARD.encode(&artifact) != envelope.artifact_base64 {
-        return Err("noncanonical package artifact encoding");
-    }
+    // The locked base64 STANDARD engine requires canonical padding and
+    // rejects nonzero trailing bits. Do not allocate a second encoded copy.
     module_bundle::verify_artifact(&envelope.signed_release, &artifact)?;
     Ok(ValidatedPackage {
         signed_release: envelope.signed_release,
@@ -264,6 +265,45 @@ mod tests {
             "not_checked"
         );
         assert!(inspect(&path, Some(("lab", &key))).is_err());
+    }
+
+    #[test]
+    fn standard_decoder_canonical_padding_matches_reencoding() {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for &a in ALPHABET {
+            for &b in ALPHABET {
+                for tail in [b"==", b"A=", b"AA"] {
+                    let input = [a, b, tail[0], tail[1]];
+                    if let Ok(decoded) = STANDARD.decode(input) {
+                        assert_eq!(STANDARD.encode(decoded).as_bytes(), &input);
+                    }
+                }
+            }
+        }
+        for input in [
+            "Zg", "Zh==", "Zg=", "Zg===", "Zg==\n", "Zg==AA==", "Zm9=", "A===",
+        ] {
+            assert!(STANDARD.decode(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn recovery_optimization_package_borrows_unescaped_base64() {
+        let bytes = serde_json::to_vec(&envelope("linux-x86_64-python3", b"f")).unwrap();
+        let parsed: PackageEnvelope = serde_json::from_slice(&bytes).unwrap();
+        let start = bytes.as_ptr() as usize;
+        let encoded = parsed.artifact_base64.as_ptr() as usize;
+        assert!(
+            encoded >= start && encoded + parsed.artifact_base64.len() <= start + bytes.len(),
+            "normal base64 must not allocate a duplicate string"
+        );
+        assert_eq!(parsed.artifact_base64, "Zg==");
+
+        // Escaped JSON must keep its old semantic acceptance.
+        let escaped = std::str::from_utf8(&bytes)
+            .unwrap()
+            .replace("Zg==", r"\u005ag==");
+        assert_eq!(decode(escaped.as_bytes()).unwrap().into_parts().1, b"f");
     }
 
     #[test]
