@@ -42,6 +42,7 @@ with tarfile.open(sys.argv[1]) as archive:
     fresh = source / "fresh-schema.sql"
     deps = {"fresh-schema.sql", *(line.split()[1] for line in fresh.read_text().splitlines() if line.startswith("\\ir "))}
     assert len(deps) == 10
+    deps.update({"compact-profile.conf", "compact-profile-check.sql"})
     for name in deps:
         matches = [m for m in members if m.name.endswith("/postgres/" + name)]
         assert len(matches) == 1 and matches[0].isreg() and matches[0].mode == 0o644, name
@@ -95,6 +96,7 @@ assert checker.stat().st_mode & 0o777 == 0o644
 fresh = archive / "postgres/fresh-schema.sql"
 deps = {"fresh-schema.sql", *(line.split()[1] for line in fresh.read_text().splitlines() if line.startswith("\\ir "))}
 assert len(deps) == 10
+deps.update({"compact-profile.conf", "compact-profile-check.sql"})
 for name in deps:
     staged = root / "usr/share/stratum/postgres" / name
     assert staged.read_bytes() == (archive / "postgres" / name).read_bytes(), name

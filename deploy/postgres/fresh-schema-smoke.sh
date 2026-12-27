@@ -79,7 +79,7 @@ grep -q 'division by zero' "$work/refused"
 [[ $(pg -d failing -c "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace") == 0 ]]
 pg -d failing -q -f "$here/fresh-schema.sql"
 [[ $(pg -d failing -c 'SELECT array_agg(version ORDER BY version) FROM stratum_schema_migrations') == '{1,2,3,4,5,6,7}' ]]
-printf 'PASS: PG18 fresh schema 1..7, least-privilege app, validators, epoch writes, replay/occupied refusal, atomic rollback and clean retry\n' 
+printf 'PASS: PG18 fresh schema 1..7, least-privilege app, validators, epoch writes, replay/occupied refusal, atomic rollback and clean retry\n'
 
 # Optional exact already-built native stock executable: prove the feature stays
 # disabled by default, then explicit TLS opt-in activates V7 epoch under the

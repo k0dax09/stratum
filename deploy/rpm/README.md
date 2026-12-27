@@ -63,6 +63,12 @@ sudo bash /usr/share/stratum/postgres/bootstrap-alt.sh --fresh-local-alt-p11
 sudo systemctl enable --now stratum-server
 ```
 
+For a new dedicated PostgreSQL instance only, optionally append the explicit
+`--pg-profile=compact` flag. Vendor configuration remains the default. This
+experimental memory profile is not applied to existing databases; consult
+`deploy/postgres/README.md` for limits and deliberate operator rollback.
+
+
 Для агента выполните `sudo /usr/sbin/stratum-prepare agent`, настройте
 HTTPS и зарегистрируйте устройство через `/usr/bin/stratum-core agent-enroll`
 перед запуском службы. Инструкции по регистрации и настройке есть в

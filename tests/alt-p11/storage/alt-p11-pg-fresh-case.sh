@@ -16,7 +16,16 @@ tar -xzf /opt/stratum-release.tar.gz -C "$temp"
 cd "$temp"/stratum-linux-*
 bash install.sh server
 grep -Fxq 'STRATUM_CORE_BACKEND=postgres' /etc/stratum/server.env
-bash postgres/bootstrap-alt.sh --fresh-local-alt-p11
+profile_args=()
+if grep -qw 'stratum_pg_compact=1' /proc/cmdline; then profile_args=(--pg-profile=compact); fi
+bash postgres/bootstrap-alt.sh --fresh-local-alt-p11 "${profile_args[@]}"
+if (( ${#profile_args[@]} )); then
+  [[ $(stat -c '%U:%a' /etc/stratum/postgres-compact.conf) == root:644 ]]
+  [[ $(runuser -u postgres -- psql -X -At --host=/run/stratum-pg --username=postgres --dbname=postgres -c "SELECT count(*) FROM pg_settings WHERE sourcefile='/etc/stratum/postgres-compact.conf' AND name IN('shared_buffers','max_connections','work_mem','maintenance_work_mem')") == 4 ]]
+  echo 'PASS: installed compact PostgreSQL profile'
+else
+  [[ ! -e /etc/stratum/postgres-compact.conf ]]
+fi
 bash install.sh agent
 systemctl enable --now stratum-server
 for service in postgresql stratum-server; do systemctl is-active --quiet "$service"; done
