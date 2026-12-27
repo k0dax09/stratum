@@ -84,7 +84,7 @@ else
   python3 "$repo/tools/dependency_inventory.py" --output "$stage/$archive/THIRD-PARTY" "${offline[@]}"
   install -d "$stage/$archive/postgres"
   install -m 0755 "$deploy/postgres/bootstrap-alt.sh" "$stage/$archive/postgres/"
-  install -m 0644 "$deploy/postgres"/{0001_body,schema-apply,schema-check,schema-target,schema-upgrade,0002_rollout_body,rollout-schema-apply,rollout-schema-check,0003_rollout_stages_body,rollout-stage-schema-apply,0004_rollout_probes_body,rollout-probe-schema-apply,0005_recovery_body,recovery-schema-apply,0006_recovery_health_body,recovery-health-schema-apply,0007_service_operations_body,service-operations-schema-apply}.sql "$stage/$archive/postgres/"
+  install -m 0644 "$deploy/postgres"/{fresh-schema,0001_body,schema-apply,schema-check,schema-target,schema-upgrade,0002_rollout_body,rollout-schema-apply,rollout-schema-check,0003_rollout_stages_body,rollout-stage-schema-apply,0004_rollout_probes_body,rollout-probe-schema-apply,0005_recovery_body,recovery-schema-apply,0006_recovery_health_body,recovery-health-schema-apply,0007_service_operations_body,service-operations-schema-apply}.sql "$stage/$archive/postgres/"
 fi
 # Complete both artifacts in the destination filesystem before replacing
 # the preceding successful pair. Pipeline or checksum errors leave it intact.

@@ -38,6 +38,15 @@ with tarfile.open(sys.argv[1]) as archive:
     checker = [m for m in members if m.name.endswith("/first-run-check.py")]
     assert len(checker) == 1 and checker[0].isreg() and checker[0].mode == 0o755
     assert archive.extractfile(checker[0]).read() == Path(sys.argv[2]).read_bytes()
+    source = Path(sys.argv[2]).resolve().parents[1] / "deploy/postgres"
+    fresh = source / "fresh-schema.sql"
+    deps = {"fresh-schema.sql", *(line.split()[1] for line in fresh.read_text().splitlines() if line.startswith("\\ir "))}
+    assert len(deps) == 10
+    for name in deps:
+        matches = [m for m in members if m.name.endswith("/postgres/" + name)]
+        assert len(matches) == 1 and matches[0].isreg() and matches[0].mode == 0o644, name
+        assert archive.extractfile(matches[0]).read() == (source/name).read_bytes(), name
+
     assert all(member.mtime==1700000000 and member.uid==0 and member.gid==0 for member in members)
     for member in members:
         assert member.mode in (0o644,0o755), (member.name,member.mode)
@@ -83,6 +92,14 @@ checker = root / "usr/share/stratum/first-run-check.py"
 assert checker.is_file(), "RPM staging omitted the first-run checker"
 assert checker.read_bytes() == (archive / "first-run-check.py").read_bytes()
 assert checker.stat().st_mode & 0o777 == 0o644
+fresh = archive / "postgres/fresh-schema.sql"
+deps = {"fresh-schema.sql", *(line.split()[1] for line in fresh.read_text().splitlines() if line.startswith("\\ir "))}
+assert len(deps) == 10
+for name in deps:
+    staged = root / "usr/share/stratum/postgres" / name
+    assert staged.read_bytes() == (archive / "postgres" / name).read_bytes(), name
+    assert staged.stat().st_mode & 0o777 == 0o644
+
 for role, profile in (("server", "postgres-alt"), ("agent", "agent-enroll")):
     config = work / (role + ".env")
     config.write_bytes((root / ("usr/share/stratum/" + role + ".env.example")).read_bytes())

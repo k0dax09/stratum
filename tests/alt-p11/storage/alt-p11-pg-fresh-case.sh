@@ -30,7 +30,8 @@ psql_admin() {
 [[ $(psql_admin -c "SHOW listen_addresses") == '' ]]
 [[ $(psql_admin -c "SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname='stratum_app'") == 'f|f|f|f|f' ]]
 [[ $(psql_admin -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='stratum'") == postgres ]]
-[[ $(psql_admin -c "SELECT version FROM stratum_schema_migrations") == 1 ]]
+[[ $(psql_admin -c "SELECT array_agg(version ORDER BY version) FROM stratum_schema_migrations") == '{1,2,3,4,5,6,7}' ]]
+[[ $(psql_admin -c "SELECT has_table_privilege('stratum_app','service_operations','SELECT') AND has_table_privilege('stratum_app','service_operations','INSERT') AND NOT has_table_privilege('stratum_app','service_operations','UPDATE,DELETE') AND has_column_privilege('stratum_app','service_operation_epochs','closed_at','UPDATE') AND NOT has_column_privilege('stratum_app','service_operation_epochs','id','UPDATE')") == t ]]
 pg_password=$(sed -n 's/^STRATUM_CORE_PG_PASSWORD=//p' /etc/stratum/server.env)
 if PGPASSWORD="$pg_password" psql -X -v ON_ERROR_STOP=1 --host=/run/stratum-pg --username=stratum_app --dbname=stratum \
   -c 'BEGIN; CREATE TABLE forbidden_fixture (id integer); ROLLBACK;' >"$temp/ddl-rejected" 2>&1; then

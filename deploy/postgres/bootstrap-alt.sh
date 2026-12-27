@@ -15,6 +15,13 @@ data=/var/lib/pgsql/data
 dropin=/etc/systemd/system/postgresql.service.d/stratum-local.conf
 server_dropin=/etc/systemd/system/stratum-server.service.d/stratum-postgres.conf
 die() { printf '%s\n' "$1" >&2; exit 1; }
+# Verify the complete packaged fresh schema set before touching local services.
+schema_files=()
+for name in fresh-schema 0001_body 0002_rollout_body 0003_rollout_stages_body 0004_rollout_probes_body 0005_recovery_body 0006_recovery_health_body 0007_service_operations_body schema-check rollout-schema-check; do
+  path="$here/$name.sql"
+  [[ -f $path && ! -L $path && -r $path ]] || die 'Incomplete fresh PostgreSQL schema bundle; nothing changed.'
+  schema_files+=("$path")
+done
 if [[ -L $config || ! -f $config || $(stat -c '%u:%a' "$config") != 0:600 ]] ||
    ! cmp -s "$config" "$here/../server.env.example"; then
   die 'Expected the unmodified root-only fresh server template; existing installs must migrate explicitly.'
@@ -84,21 +91,12 @@ SQL
 password=$(openssl rand -hex 32)
 # psql hashes the password for SCRAM before sending the ALTER ROLE statement.
 printf '%s\n%s\n' "$password" "$password" | pg --dbname=postgres -c '\password stratum_app'
-pg --dbname=stratum -c 'REVOKE CREATE ON SCHEMA public FROM PUBLIC;'
-# psql's \ir needs a readable bundle path; archive schema files are public SQL,
-# staged here without credentials behind a short-lived, traversable directory.
+# psql's \ir needs a readable bundle path; stage only exact public SQL files.
+# The fresh-only runner installs v1 through v7 and grants in one transaction.
 install -d -m 0755 "$tmp/schema"
 chmod 0711 "$tmp"
-install -m 0644 "$here"/{0001_body,schema-apply,schema-check,schema-target,schema-upgrade}.sql "$tmp/schema/"
-pg --dbname=stratum -f "$tmp/schema/schema-apply.sql"
-pg --dbname=stratum <<'SQL'
-GRANT USAGE ON SCHEMA public TO stratum_app;
-GRANT SELECT ON stratum_schema_migrations TO stratum_app;
-GRANT SELECT, INSERT ON groups, identities, revoked_agent_keys, batches, events TO stratum_app;
-GRANT SELECT, INSERT, UPDATE ON devices, invitations, key_reissue_invitations, tasks TO stratum_app;
-GRANT SELECT, INSERT, DELETE ON group_packages TO stratum_app;
-GRANT USAGE, SELECT ON batches_id_seq, tasks_id_seq, events_id_seq TO stratum_app;
-SQL
+install -m 0644 "${schema_files[@]}" "$tmp/schema/"
+pg --dbname=stratum -f "$tmp/schema/fresh-schema.sql"
 openssl req -x509 -newkey rsa:2048 -noenc -days 365 -subj '/CN=Stratum local CA' \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
   -keyout "$tmp/ca.key" -out "$tmp/ca.pem" 2>/dev/null

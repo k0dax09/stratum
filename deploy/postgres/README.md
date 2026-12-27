@@ -326,7 +326,8 @@ sudo systemctl enable --now stratum-server
 ```
 
 The bootstrap is deliberately one-shot and does not install system packages.
-It initializes a socket-only SCRAM cluster, applies v1 as the database owner,
+It initializes a socket-only SCRAM cluster, applies schema versions 1–7 in a single
+fresh-only transaction as the database owner,
 and grants an unprivileged app identity only required table actions and
 sequence usage. PostgreSQL comes up before Stratum via a local service drop-in.
 The protected root-only service environment holds the admin credential and
