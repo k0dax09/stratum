@@ -125,10 +125,9 @@ fn candidate_list(
     let trust = catalog.trust_store();
     let mut candidates = Vec::new();
     let (mut uncomparable, mut policy) = (0, 0);
-    for release in catalog
-        .all_releases()
-        .into_iter()
-        .filter(|r| r.id == current.id && r.version != current.version)
+    for (release, revoked) in catalog
+        .releases_for(&current.id)
+        .filter(|(r, _)| r.version != current.version)
     {
         let Some(version) = stable_version(&release.version) else {
             uncomparable += 1;
@@ -138,7 +137,7 @@ fn candidate_list(
             continue;
         }
         if release.publisher != current.publisher
-            || catalog.get(&release.id, &release.version).is_none()
+            || revoked
             || trust.is_historical_version(&release.id, &release.version)
             || trust.select(&release.id, Some(&release.publisher)).is_err()
         {
@@ -160,7 +159,7 @@ fn candidate_list(
         candidates.push((
             version,
             UpdateCandidate {
-                release,
+                release: release.clone(),
                 permission_added,
                 permission_removed,
             },
@@ -281,8 +280,9 @@ fn review_current(
         result.status = UpdateStatus::CurrentReleaseUnverified;
         return (result, None);
     }
-    result.installed = Some(signed.release.clone());
-    let Some(version) = stable_version(&signed.release.version) else {
+    let version = stable_version(&signed.release.version);
+    result.installed = Some(signed.release);
+    let Some(version) = version else {
         result.status = UpdateStatus::UnsupportedVersion;
         return (result, None);
     };
@@ -451,6 +451,244 @@ mod projection_contract_tests {
             action: Some(json!({"type":"module_status","id":"probe"}).to_string()),
             detail: Some(json!({"module":"probe","state":"missing","release":null}).to_string()),
         }
+    }
+
+    // Paired reference implementation: the old owned-metadata/policy route.
+    fn legacy_candidate_list(
+        current: &module_bundle::Release,
+        catalog: &crate::module_catalog::Catalog,
+        current_version: [u64; 3],
+    ) -> (Vec<UpdateCandidate>, usize, usize) {
+        let trust: crate::publisher_trust::TrustStore = catalog.trust_store().clone();
+        let mut candidates = Vec::new();
+        let (mut uncomparable, mut policy) = (0, 0);
+        for release in catalog
+            .all_releases()
+            .into_iter()
+            .filter(|r| r.id == current.id && r.version != current.version)
+        {
+            let Some(version) = stable_version(&release.version) else {
+                uncomparable += 1;
+                continue;
+            };
+            if version <= current_version {
+                continue;
+            }
+            if release.publisher != current.publisher
+                || catalog.get(&release.id, &release.version).is_none()
+                || trust.is_historical_version(&release.id, &release.version)
+                || trust.select(&release.id, Some(&release.publisher)).is_err()
+            {
+                policy += 1;
+                continue;
+            }
+            let permission_added = release
+                .permissions
+                .iter()
+                .filter(|p| !current.permissions.contains(p))
+                .cloned()
+                .collect();
+            let permission_removed = current
+                .permissions
+                .iter()
+                .filter(|p| !release.permissions.contains(p))
+                .cloned()
+                .collect();
+            candidates.push((
+                version,
+                UpdateCandidate {
+                    release,
+                    permission_added,
+                    permission_removed,
+                },
+            ));
+        }
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+        (
+            candidates
+                .into_iter()
+                .map(|(_, candidate)| candidate)
+                .collect(),
+            uncomparable,
+            policy,
+        )
+    }
+
+    fn full_catalog_fixture() -> (
+        tempfile::TempDir,
+        crate::module_catalog::Catalog,
+        module_bundle::SignedRelease,
+    ) {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let temp = tempfile::tempdir().unwrap();
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+        let retired_signer = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let write_release = |id: &str, version: &str, signer: &Ed25519KeyPair, permission: &str| {
+            let artifact = format!("# {id} {version}\n");
+            let release = module_bundle::Release {
+                id: id.into(),
+                version: version.into(),
+                protocol: 1,
+                schema: "read_report".into(),
+                platform: "linux-x86_64-python3".into(),
+                publisher: "lab".into(),
+                author: "Lab".into(),
+                license: "Apache-2.0".into(),
+                permissions: vec![permission.into()],
+                size: artifact.len() as u64,
+                sha256: module_bundle::encode_hex(
+                    ring::digest::digest(&ring::digest::SHA256, artifact.as_bytes()).as_ref(),
+                ),
+            };
+            let signature = module_bundle::encode_hex(
+                signer
+                    .sign(&module_bundle::signing_bytes(&release))
+                    .as_ref(),
+            );
+            let signed = module_bundle::SignedRelease { release, signature };
+            let dir = temp.path().join(id).join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("release.json"),
+                serde_json::to_vec(&signed).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(dir.join("module"), artifact).unwrap();
+            signed
+        };
+        let current = write_release("probe", "1.0.0", &signer, "inventory.read");
+        let retired = write_release("probe", "7.0.0", &retired_signer, "inventory.read");
+        for version in ["0.9.0", "2.0.0", "3.0.0-rc1", "10.0.0"] {
+            write_release("probe", version, &signer, "service.read");
+        }
+        for i in 0..58 {
+            write_release(&format!("other{i:03}"), "9.0.0", &signer, "inventory.read");
+        }
+        let mut ids = vec!["probe".to_owned()];
+        ids.extend((0..255).map(|i| format!("other{i:03}")));
+        let trust = crate::publisher_trust::TrustStore::parse(&serde_json::to_vec(&json!({
+            "publishers": [{"id":"lab", "public_key": module_bundle::encode_hex(signer.public_key().as_ref()), "ids": ids}],
+            "revoked_module_ids": ["other000"],
+            "retired_module_keys": [{
+                "publisher": "lab", "public_key": module_bundle::encode_hex(retired_signer.public_key().as_ref()),
+                "pins": [{"id":"probe", "version":"7.0.0", "signed_sha256": module_bundle::signed_fingerprint(&retired).unwrap()}]
+            }]
+        })).unwrap()).unwrap();
+        let catalog = crate::module_catalog::Catalog::open_with_trust(temp.path(), trust).unwrap();
+        (temp, catalog, current)
+    }
+
+    #[test]
+    fn catalog_borrows_policy_and_metadata_and_preserves_candidate_wire_output() {
+        let (_temp, catalog, current) = full_catalog_fixture();
+        assert_eq!(catalog.release_count(), 64);
+        assert!(std::ptr::eq(catalog.trust_store(), catalog.trust_store()));
+        let releases: Vec<_> = catalog.releases_for("probe").collect();
+        assert_eq!(releases.len(), 6);
+        for (release, revoked) in releases {
+            assert_eq!(release.id, "probe");
+            assert!(!revoked);
+            assert!(std::ptr::eq(
+                release,
+                &catalog.get("probe", &release.version).unwrap().release
+            ));
+        }
+        let mut revoked = catalog.releases_for("other000");
+        let (release, is_revoked) = revoked.next().unwrap();
+        assert!(is_revoked);
+        assert!(std::ptr::eq(
+            release,
+            &catalog
+                .get_for_verification("other000", "9.0.0")
+                .unwrap()
+                .release
+        ));
+        assert!(revoked.next().is_none());
+        assert!(catalog.get("other000", "9.0.0").is_none());
+
+        let old = legacy_candidate_list(&current.release, &catalog, [1, 0, 0]);
+        let new = candidate_list(&current.release, &catalog, [1, 0, 0]);
+        assert_eq!(
+            serde_json::to_vec(&old).unwrap(),
+            serde_json::to_vec(&new).unwrap()
+        );
+        assert_eq!((new.0.len(), new.1, new.2), (2, 1, 1));
+        assert_eq!(new.0[0].release.version, "10.0.0");
+        assert_eq!(new.0[1].release.version, "2.0.0");
+        assert_eq!(new.0[0].permission_added, ["service.read"]);
+        assert_eq!(new.0[0].permission_removed, ["inventory.read"]);
+
+        // Exercise policy-exclusion parity even on a revoked catalog subject.
+        // Normal review_current rejects it before candidate_list is called.
+        let mut revoked_current = release.clone();
+        revoked_current.version = "1.0.0".to_owned();
+        let old = legacy_candidate_list(&revoked_current, &catalog, [1, 0, 0]);
+        let new = candidate_list(&revoked_current, &catalog, [1, 0, 0]);
+        assert_eq!(
+            serde_json::to_vec(&old).unwrap(),
+            serde_json::to_vec(&new).unwrap()
+        );
+        assert_eq!((new.0.len(), new.1, new.2), (0, 0, 1));
+    }
+
+    #[test]
+    #[ignore = "paired synthetic catalog projection benchmark"]
+    fn benchmark_borrowed_catalog_projection() {
+        use std::{hint::black_box, time::Instant};
+        let (_temp, catalog, current) = full_catalog_fixture();
+        // Exactly 64 independently reviewed devices and one distinct version:
+        // the group overview already caches only candidate summaries.
+        let old = || {
+            let mut allowed = 0;
+            for _ in 0..64 {
+                let trust: crate::publisher_trust::TrustStore = catalog.trust_store().clone();
+                allowed += usize::from(
+                    trust
+                        .select(&current.release.id, Some(&current.release.publisher))
+                        .is_ok(),
+                );
+            }
+            (
+                allowed,
+                legacy_candidate_list(&current.release, &catalog, [1, 0, 0]),
+            )
+        };
+        let new = || {
+            let mut allowed = 0;
+            for _ in 0..64 {
+                allowed += usize::from(
+                    catalog
+                        .trust_store()
+                        .select(&current.release.id, Some(&current.release.publisher))
+                        .is_ok(),
+                );
+            }
+            (
+                allowed,
+                candidate_list(&current.release, &catalog, [1, 0, 0]),
+            )
+        };
+        assert_eq!(
+            serde_json::to_vec(&old()).unwrap(),
+            serde_json::to_vec(&new()).unwrap()
+        );
+        let mut timings = [Vec::new(), Vec::new()];
+        for round in 0..8 {
+            for index in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let start = Instant::now();
+                for _ in 0..200 {
+                    black_box(if index == 0 { old() } else { new() });
+                }
+                timings[index].push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        for values in &mut timings {
+            values.sort_by(f64::total_cmp);
+        }
+        let median = |values: &[f64]| (values[3] + values[4]) / 2.0;
+        let before = median(&timings[0]);
+        let after = median(&timings[1]);
+        println!("paired 200x catalog review: owned={before:.3} ms borrowed={after:.3} ms speedup={:.2}x", before/after);
     }
 
     #[test]

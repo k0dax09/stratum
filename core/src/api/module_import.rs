@@ -195,7 +195,7 @@ fn import_release(
     let (signed_release, artifact) = input.into_parts()?;
     let catalog = app.module_catalog()?;
     let root = catalog.root().to_path_buf();
-    let trust = catalog.trust_store();
+    let trust = catalog.trust_store().clone();
     let mut receipt = crate::modules::admission::admit_signed(
         &root,
         trust.clone(),

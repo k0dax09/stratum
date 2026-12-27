@@ -152,8 +152,26 @@ impl Catalog {
         &self.root
     }
     #[allow(dead_code)]
-    pub(crate) fn trust_store(&self) -> TrustStore {
-        self.trust.clone()
+    pub(crate) fn trust_store(&self) -> &TrustStore {
+        &self.trust
+    }
+    /// A read-only view of all verified releases for one module, including
+    /// revoked entries for policy-exclusion counts. The flag is this entry's
+    /// catalog revocation state; active-use policy must still be checked.
+    #[allow(dead_code)] // the standalone verification fixture only uses list/get
+    pub(crate) fn releases_for<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = (&'a Release, bool)> + 'a {
+        self.entries
+            .values()
+            .filter(move |entry| entry.signed.release.id == id)
+            .map(|entry| (&entry.signed.release, entry.revoked))
+    }
+
+    #[allow(dead_code)] // admission capacity counts all active and revoked releases
+    pub(crate) fn release_count(&self) -> usize {
+        self.entries.len()
     }
     pub(crate) fn list(&self) -> Vec<Release> {
         self.entries

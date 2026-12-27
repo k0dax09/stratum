@@ -317,7 +317,7 @@ pub(crate) fn admit_signed(
         .map_err(AdmissionFailure::rejected)?;
     module_bundle::verify_bundle(&signed, &publisher, &key, &artifact)
         .map_err(AdmissionFailure::rejected)?;
-    if catalog.all_releases().len() >= MAX_RELEASES {
+    if catalog.release_count() >= MAX_RELEASES {
         return Err(AdmissionFailure::rejected("catalog capacity reached"));
     }
     let id = root.join(&release.id);
