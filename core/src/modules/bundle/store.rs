@@ -9,9 +9,9 @@ use super::receipts::{
 
 mod fs;
 
-#[allow(unused_imports)] // Standalone module fixtures do not use the sandbox identity helper.
-pub(crate) use fs::local_uid;
 use fs::{create_stage, exchange_dirs, module_lock, open_private, prepare_stage, read_private};
+#[allow(unused_imports)] // Standalone module fixtures do not use the sandbox identity helper.
+pub(crate) use fs::{local_uid, ModuleLock};
 pub(crate) use fs::{private_root, write_private};
 
 fn local_manifest(r: &Release) -> Vec<u8> {
