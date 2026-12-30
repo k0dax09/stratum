@@ -43,7 +43,7 @@ fn regular_file(path: &Path) -> bool {
 struct TrustedExecutable {
     path: PathBuf,
     kind: crate::module_bundle::RuntimeKind,
-    _lock: Option<File>,
+    _lock: Option<crate::module_bundle::ModuleLock>,
 }
 fn trusted_executable(id: &str, schema: &str) -> ModuleResult<TrustedExecutable> {
     if !(1..=64).contains(&id.len())

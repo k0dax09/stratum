@@ -128,7 +128,7 @@ pub(super) fn generate_invitation_token() -> Result<String, ApiError> {
     SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| ApiError::internal("failed to generate an invitation"))?;
-    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(crate::module_bundle::encode_hex(&random))
 }
 
 fn issue_invitation(

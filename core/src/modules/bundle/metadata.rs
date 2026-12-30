@@ -75,19 +75,34 @@ pub(crate) struct SignedRelease {
     pub(crate) signature: String,
 }
 
+/// Strict canonical lowercase hexadecimal. Validate and decode in one pass.
 pub(crate) fn decode_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
-    if raw.len() != N * 2
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    {
+    if raw.len() != N.checked_mul(2)? {
         return None;
     }
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }
+    }
     let mut bytes = [0; N];
-    for (i, value) in bytes.iter_mut().enumerate() {
-        *value = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).ok()?;
+    for (out, pair) in bytes.iter_mut().zip(raw.as_bytes().as_chunks::<2>().0) {
+        *out = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     Some(bytes)
+}
+
+/// Format a digest/credential in canonical lowercase hex, with one allocation.
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        out.push(char::from(HEX[(byte >> 4) as usize]));
+        out.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    out
 }
 
 pub(crate) fn signing_bytes(release: &Release) -> Vec<u8> {
@@ -111,12 +126,7 @@ pub(crate) fn signed_fingerprint(signed: &SignedRelease) -> Result<String, &'sta
     digest.update(&(bytes.len() as u64).to_be_bytes());
     digest.update(&bytes);
     digest.update(&signature);
-    Ok(digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(encode_hex(digest.finish().as_ref()))
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -529,5 +539,39 @@ mod streaming_tests {
                 "unsupported module release"
             ))
         );
+    }
+}
+
+#[cfg(test)]
+mod canonical_hex_tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_all_byte_values_and_preserve_strict_lowercase_wire_format() {
+        let bytes: [u8; 256] = std::array::from_fn(|i| i as u8);
+        let canonical: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(encode_hex(&bytes), canonical);
+        assert_eq!(decode_hex::<256>(&canonical), Some(bytes));
+        assert_eq!(decode_hex::<0>(""), Some([]));
+        assert_eq!(encode_hex(&[]), "");
+        for a in 0u8..=255 {
+            for b in 0u8..=255 {
+                let pair = [a, b];
+                if let Ok(text) = std::str::from_utf8(&pair) {
+                    let expected = if pair
+                        .iter()
+                        .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                    {
+                        Some([u8::from_str_radix(text, 16).unwrap()])
+                    } else {
+                        None
+                    };
+                    assert_eq!(decode_hex::<1>(text), expected, "{pair:?}");
+                }
+            }
+        }
+        for malformed in ["1", "000", "0X", "+1", "-1", "é", "💡", "AA"] {
+            assert_eq!(decode_hex::<1>(malformed), None);
+        }
     }
 }

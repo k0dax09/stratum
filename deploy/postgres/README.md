@@ -326,7 +326,8 @@ sudo systemctl enable --now stratum-server
 ```
 
 The bootstrap is deliberately one-shot and does not install system packages.
-It initializes a socket-only SCRAM cluster, applies v1 as the database owner,
+It initializes a socket-only SCRAM cluster, applies schema versions 1–7 in a single
+fresh-only transaction as the database owner,
 and grants an unprivileged app identity only required table actions and
 sequence usage. PostgreSQL comes up before Stratum via a local service drop-in.
 The protected root-only service environment holds the admin credential and
@@ -334,6 +335,41 @@ database password; the TLS key is readable only by root and the Stratum
 server group. The generated certificates are for a local HTTPS pilot only.
 No role, password, config or file from an existing PostgreSQL deployment is
 changed; a nonempty/partial install needs operator review rather than a retry.
+
+### Optional compact settings (new dedicated ALT p11 only)
+
+The default invocation uses the vendor PostgreSQL settings. A second explicit
+flag (`--pg-profile=compact`) selects an experimental small-instance profile
+when the bootstrap creates a genuinely new dedicated cluster. Do not run it against
+existing or externally administered PostgreSQL, and do not rerun a partial setup.
+It sets `shared_buffers=32MB`, `max_connections=20`, `work_mem=2MB`,
+`maintenance_work_mem=32MB` only. It requires effective values from the protected
+root-owned strict include `/etc/stratum/postgres-compact.conf`, socket-only access,
+`fsync`, `synchronous_commit`, `full_page_writes`, and `autovacuum` on. Failure
+stops the newly started dedicated service and retains partial data/configuration
+for operator recovery; it never silently falls back to default values.
+
+Do not interpret settings as actual memory consumption or a RAM limit. A native
+PG18.7 offline 16-agent ABBA experiment on 2026-12-27 (Stratum `5818ff3`)
+against the prepared image's unusual defaults
+(4 GiB shared buffers, 800 connections) measured about 461 → 66 MiB PG process-tree
+PSS, not an upstream-default or large-fleet benchmark. The unprivileged
+`compact-profile-smoke.sh --isolated-alt-p11` checks config and rollback on a
+private synthetic cluster; `alt-p11-pg-fresh-qemu.sh --pg-profile=compact` is a
+separate actual installation acceptance path and must be run on a disposable
+VM with the exact archive before release claims.
+
+An operator who explicitly wants to revert **their own dedicated instance**
+should arrange maintenance, backup the database and configuration (including the
+compact include), verify the original vendor values fit available RAM/connections,
+stop `stratum-server` then the dedicated PostgreSQL service, and replace the
+root-owned include atomically with a comment-only file (mode 0644, root-owned).
+Keep the strict include in `postgresql.conf`. Restart PostgreSQL, verify its
+actual restored settings, local socket and durability/authentication, then start
+Stratum. If verification fails, stop PostgreSQL, atomically restore the saved
+compact file, restart and recheck; do not start Stratum on failed verification.
+No database files are deleted, no automatic rebootstrap, no restart/update of
+someone else's database, and upgrades leave this explicit local configuration intact.
 
 The packaged read-only pilot was designed for a single machine. Both server
 and agent may run in one guest via loopback; this does not provide a networked

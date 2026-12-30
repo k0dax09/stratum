@@ -22,6 +22,14 @@ pub(in crate::api) async fn verify(db: &mut Client) {
     db.batch_execute(
             "UPDATE devices SET last_seen_at=NULL WHERE id='z-pc';
              INSERT INTO batches(actor,request_key,group_id,action) VALUES
+               ('op','foreign-queue-first','A-other','{\"type\":\"package_check\",\"package\":\"bash\"}'),
+               ('op','foreign-lease-first','A-other','{\"type\":\"package_check\",\"package\":\"bash\"}');
+             INSERT INTO tasks(batch_id,device_id,status,attempt,lease_until)
+               SELECT id,'z-pc',CASE WHEN request_key='foreign-lease-first' THEN 'leased' ELSE 'queued' END,
+                      CASE WHEN request_key='foreign-lease-first' THEN 1 ELSE 0 END,
+                      CASE WHEN request_key='foreign-lease-first' THEN 4000000000 ELSE NULL END
+                FROM batches WHERE request_key IN ('foreign-queue-first','foreign-lease-first') ORDER BY id;
+             INSERT INTO batches(actor,request_key,group_id,action) VALUES
                ('op','queue','z-lab','{\"type\":\"package_list_check\",\"packages\":[\"bash\"]}'),
                ('op','queue2','z-lab','{\"type\":\"package_check\",\"package\":\"bash\"}');
              INSERT INTO tasks(batch_id,device_id) SELECT id,'z-pc' FROM batches WHERE request_key LIKE 'queue%' ORDER BY id;"
@@ -56,7 +64,7 @@ pub(in crate::api) async fn verify(db: &mut Client) {
         .is_none());
     assert_eq!(
         db.query_one(
-            "SELECT count(*) FROM tasks WHERE status='queued' AND attempt=0",
+            "SELECT count(*) FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.group_id='z-lab' AND t.status='queued' AND t.attempt=0",
             &[]
         )
         .await
@@ -136,7 +144,39 @@ pub(in crate::api) async fn verify(db: &mut Client) {
     )
     .await
     .unwrap();
+    // Even though the schema permits malformed task/batch group bindings,
+    // neither queued nor leased foreign candidate may hide valid work or
+    // be returned when this device's authorized queue is empty.
     assert!(claim_task(db, agent()).await.unwrap().is_none());
+    let foreign_rows = db.query("SELECT t.id,t.status,t.attempt,t.lease_until FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.request_key IN('foreign-queue-first','foreign-lease-first') ORDER BY b.request_key", &[]).await.unwrap();
+    assert_eq!(foreign_rows.len(), 2);
+    assert_eq!(
+        foreign_rows
+            .iter()
+            .map(|r| (
+                r.get::<_, String>(1),
+                r.get::<_, i64>(2),
+                r.get::<_, Option<i64>>(3)
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("leased".into(), 1, Some(4000000000)),
+            ("queued".into(), 0, None)
+        ]
+    );
+    for row in foreign_rows {
+        assert!(matches!(
+            report_task(
+                db,
+                agent(),
+                row.get(0),
+                report(1, Outcome::Applied, "foreign")
+            )
+            .await,
+            Err(TaskError::Missing)
+        ));
+    }
+    db.batch_execute("DELETE FROM tasks WHERE batch_id IN (SELECT id FROM batches WHERE request_key IN('foreign-queue-first','foreign-lease-first')); DELETE FROM batches WHERE request_key IN('foreign-queue-first','foreign-lease-first');").await.unwrap();
     let recent: i64 = db
         .query_one(
             "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint-1",

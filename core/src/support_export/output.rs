@@ -97,7 +97,7 @@ impl Destination {
         SystemRandom::new()
             .fill(&mut random)
             .map_err(|_| "support staging random failed")?;
-        let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let nonce: String = crate::module_bundle::encode_hex(&random);
         let temp = CString::new(format!(".support-{nonce}"))
             .map_err(|_| "invalid support staging name")?;
         let directory = self.directory.as_raw_fd();

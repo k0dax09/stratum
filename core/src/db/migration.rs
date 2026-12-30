@@ -6,7 +6,7 @@ use std::{fmt, path::Path};
 
 pub(crate) use crate::db::BASE_FIELDS as TABLES;
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    crate::module_bundle::encode_hex(bytes)
 }
 
 const PAYLOAD_LIMIT: usize = 32 * 1024 * 1024;

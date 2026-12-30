@@ -100,12 +100,23 @@ pub(in crate::api) async fn claim_task_capable(
 ) -> Result<Option<Assignment>, TaskError> {
     let tx = begin_task(db, &agent).await?;
     let now: i64 = tx.query_one(DB_TIME, &[]).await?.try_get(0)?;
+    // The existing (device_id,status,id) index supports each ordered status
+    // branch. Filter the batch group INSIDE each branch, before its limit:
+    // the global oldest authorized queued/leased row is the oldest of those
+    // two candidates. A live older lease still blocks newer queued work.
     let next = tx
         .query_opt(
-            "SELECT t.id,t.attempt,t.lease_until,b.action
-         FROM tasks t JOIN batches b ON b.id=t.batch_id
-         WHERE t.device_id=$1 AND b.group_id=$2 AND t.status IN ('queued','leased')
-         ORDER BY t.id LIMIT 1",
+            "SELECT id,attempt,lease_until,action FROM (
+                (SELECT t.id,t.attempt,t.lease_until,b.action
+                 FROM tasks t JOIN batches b ON b.id=t.batch_id
+                 WHERE t.device_id=$1 AND b.group_id=$2 AND t.status='queued'
+                 ORDER BY t.id LIMIT 1)
+                UNION ALL
+                (SELECT t.id,t.attempt,t.lease_until,b.action
+                 FROM tasks t JOIN batches b ON b.id=t.batch_id
+                 WHERE t.device_id=$1 AND b.group_id=$2 AND t.status='leased'
+                 ORDER BY t.id LIMIT 1)
+            ) AS candidates ORDER BY id LIMIT 1",
             &[&agent.device, &agent.group],
         )
         .await?;

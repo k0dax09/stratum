@@ -93,14 +93,19 @@ pub(super) async fn list(
     actor.admin()?;
     let Query(filters) = filters.map_err(|_| ApiError::bad("invalid module catalog query"))?;
     filters.validate()?;
-    let q = filters.q.as_ref().map(|q| q.to_lowercase());
     let catalog = app.module_catalog()?;
+    Ok(Json(project(&catalog, &filters)))
+}
+
+fn project(catalog: &crate::module_catalog::Catalog, filters: &CatalogFilters) -> Value {
+    let q = filters.q.as_ref().map(|q| q.to_lowercase());
+    // The immutable snapshot outlives this projection. Filter borrowed
+    // metadata before materializing the existing JSON response value.
     let items: Vec<_> = catalog
-        .list()
-        .into_iter()
+        .active_releases()
         .filter(|r| filters.matches(r, q.as_deref()))
         .collect();
-    Ok(Json(json!({"items":items})))
+    json!({"items":items})
 }
 
 pub(super) async fn revoked(actor: Actor, State(app): State<App>) -> Result<Json<Value>, ApiError> {
@@ -160,4 +165,167 @@ pub(super) async fn admission_errors(
     .await
     .map_err(ApiError::internal)??;
     Ok(Json(history))
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use crate::module_bundle::{self, Release, SignedRelease};
+    use crate::module_catalog::Catalog;
+    use crate::publisher_trust::TrustStore;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn signed_catalog() -> (tempfile::TempDir, Catalog) {
+        let root = tempfile::tempdir().unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[69; 32]).unwrap();
+        let payload = b"print('synthetic catalog metadata fixture')\n";
+        let ids: Vec<_> = (0..32).map(|i| format!("probe-{i:02}")).collect();
+        let trust = TrustStore::parse(&serde_json::to_vec(&json!({
+            "publishers":[{"id":"lab","public_key":module_bundle::encode_hex(key.public_key().as_ref()),"ids":ids}],
+            "revoked_module_ids":["probe-00"]
+        })).unwrap()).unwrap();
+        for i in 0..32 {
+            for version in ["1.0.0", "2.0.0"] {
+                let release = Release {
+                    id: format!("probe-{i:02}"),
+                    version: version.into(),
+                    protocol: 1,
+                    schema: "read_report".into(),
+                    platform: "linux-x86_64-python3".into(),
+                    publisher: "lab".into(),
+                    author: format!("Автор {i:02}"),
+                    license: "Apache-2.0".into(),
+                    permissions: vec!["inventory.read".into(), "package.read".into()],
+                    size: payload.len() as u64,
+                    sha256: module_bundle::encode_hex(
+                        ring::digest::digest(&ring::digest::SHA256, payload).as_ref(),
+                    ),
+                };
+                let dir = root.path().join(&release.id).join(version);
+                std::fs::create_dir_all(&dir).unwrap();
+                let signature = module_bundle::encode_hex(
+                    key.sign(&module_bundle::signing_bytes(&release)).as_ref(),
+                );
+                std::fs::write(
+                    dir.join("release.json"),
+                    serde_json::to_vec(&SignedRelease { release, signature }).unwrap(),
+                )
+                .unwrap();
+                std::fs::write(dir.join("module"), payload).unwrap();
+            }
+        }
+        let catalog = Catalog::open_with_trust(root.path(), trust).unwrap();
+        assert_eq!(catalog.release_count(), 64);
+        (root, catalog)
+    }
+
+    // Historical projection, intentionally retained only in tests to compare
+    // the exact JSON bytes and identity order of the production serializer.
+    fn owned_projection(catalog: &Catalog, filters: &CatalogFilters) -> Value {
+        let q = filters.q.as_ref().map(|q| q.to_lowercase());
+        let items: Vec<_> = catalog
+            .list()
+            .into_iter()
+            .filter(|r| filters.matches(r, q.as_deref()))
+            .collect();
+        json!({"items":items})
+    }
+    fn cases() -> Vec<(&'static str, CatalogFilters, usize)> {
+        vec![
+            ("all", CatalogFilters::default(), 62),
+            (
+                "exact",
+                CatalogFilters {
+                    id: Some("probe-12".into()),
+                    ..Default::default()
+                },
+                2,
+            ),
+            (
+                "exact-version",
+                CatalogFilters {
+                    id: Some("probe-12".into()),
+                    version: Some("2.0.0".into()),
+                    ..Default::default()
+                },
+                1,
+            ),
+            (
+                "revoked",
+                CatalogFilters {
+                    id: Some("probe-00".into()),
+                    ..Default::default()
+                },
+                0,
+            ),
+            (
+                "unicode",
+                CatalogFilters {
+                    q: Some("АВТОР 12".into()),
+                    ..Default::default()
+                },
+                2,
+            ),
+            (
+                "all-query",
+                CatalogFilters {
+                    q: Some("inventory.read".into()),
+                    ..Default::default()
+                },
+                62,
+            ),
+            (
+                "miss",
+                CatalogFilters {
+                    q: Some("not-in-catalog".into()),
+                    ..Default::default()
+                },
+                0,
+            ),
+            (
+                "combined",
+                CatalogFilters {
+                    q: Some("PROBE-12".into()),
+                    publisher: Some("lab".into()),
+                    schema: Some("read_report".into()),
+                    platform: Some("linux-x86_64-python3".into()),
+                    capability: Some("package.read".into()),
+                    ..Default::default()
+                },
+                2,
+            ),
+        ]
+    }
+    #[test]
+    fn active_catalog_projection_retains_exact_bytes_order_and_policy_exclusions() {
+        let (_root, catalog) = signed_catalog();
+        assert_eq!(catalog.active_releases().count(), 62);
+        for release in catalog.active_releases() {
+            let signed = catalog.get(&release.id, &release.version).unwrap();
+            assert!(std::ptr::eq(release, &signed.release));
+        }
+        for (name, filters, count) in cases() {
+            filters.validate().unwrap();
+            let actual = project(&catalog, &filters);
+            let baseline = owned_projection(&catalog, &filters);
+            let rows = actual["items"].as_array().unwrap();
+            assert_eq!(rows.len(), count, "{name}");
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&baseline).unwrap(),
+                "{name}"
+            );
+            let identities: Vec<_> = rows
+                .iter()
+                .map(|r| (r["id"].as_str().unwrap(), r["version"].as_str().unwrap()))
+                .collect();
+            assert!(identities.windows(2).all(|w| w[0] < w[1]), "{name}");
+            assert!(identities.iter().all(|(id, _)| *id != "probe-00"), "{name}");
+            assert!(
+                rows.iter()
+                    .all(|r| r["sha256"].as_str().is_some_and(|v| v.len() == 64)),
+                "{name}"
+            );
+        }
+    }
 }

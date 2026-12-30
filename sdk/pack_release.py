@@ -177,9 +177,14 @@ def pack_bytes(args, data):
     signed = dict(release=release, signature=signature.hex())
     receipt = {"publisher": args.publisher, "public_key": public_key}
     if args.package is not None:
-        envelope = dict(signed_release=signed,
-                        artifact_base64=base64.b64encode(data).decode("ascii"))
-        record = (json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        # Only metadata needs JSON escaping/UTF-8; the RFC 4648 alphabet
+        # cannot contain JSON escapes or quotes. Keep the large payload in
+        # bytes and preserve the envelope's exact field order and line ending.
+        # This avoids full-sized Unicode text copies (and wide-character
+        # storage for an otherwise ASCII artifact when the author is Unicode).
+        record = b"".join((b'{"signed_release":',
+                           json.dumps(signed, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                           b',"artifact_base64":"', base64.b64encode(data), b'"}\n'))
         if len(record) > MAX_PACKAGE:
             raise ValueError("package exceeds 12 MiB")
         destination = write_package(args.package, record)

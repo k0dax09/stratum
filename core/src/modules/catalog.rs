@@ -152,15 +152,40 @@ impl Catalog {
         &self.root
     }
     #[allow(dead_code)]
-    pub(crate) fn trust_store(&self) -> TrustStore {
-        self.trust.clone()
+    pub(crate) fn trust_store(&self) -> &TrustStore {
+        &self.trust
     }
-    pub(crate) fn list(&self) -> Vec<Release> {
+    /// A read-only view of all verified releases for one module, including
+    /// revoked entries for policy-exclusion counts. The flag is this entry's
+    /// catalog revocation state; active-use policy must still be checked.
+    #[allow(dead_code)] // the standalone verification fixture only uses list/get
+    pub(crate) fn releases_for<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = (&'a Release, bool)> + 'a {
+        self.entries
+            .values()
+            .filter(move |entry| entry.signed.release.id == id)
+            .map(|entry| (&entry.signed.release, entry.revoked))
+    }
+
+    #[allow(dead_code)] // admission capacity counts all active and revoked releases
+    pub(crate) fn release_count(&self) -> usize {
+        self.entries.len()
+    }
+    /// Borrow the active, verified metadata in deterministic catalog order.
+    /// Keep policy exclusions at this boundary, before any caller filters.
+    #[allow(dead_code)] // the standalone bundle fixture only lists in tests
+    pub(crate) fn active_releases(&self) -> impl Iterator<Item = &Release> {
         self.entries
             .values()
             .filter(|entry| !entry.revoked)
-            .map(|entry| entry.signed.release.clone())
-            .collect()
+            .map(|entry| &entry.signed.release)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list(&self) -> Vec<Release> {
+        self.active_releases().cloned().collect()
     }
     #[allow(dead_code)] // the standalone bundle fixture only reads active releases
     pub(crate) fn revoked(&self) -> Vec<Release> {

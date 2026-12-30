@@ -94,6 +94,7 @@ mv /etc/stratum /var/lib/stratum-server /var/lib/stratum-agent "$tmp/legacy/"
 /usr/sbin/stratum-prepare agent
 grep -Fxq 'STRATUM_CORE_BACKEND=postgres' /etc/stratum/server.env
 bash /usr/share/stratum/postgres/bootstrap-alt.sh --fresh-local-alt-p11
+[[ $(runuser -u postgres -- psql -X -At --host=/run/stratum-pg --username=postgres --dbname=stratum -c 'SELECT array_agg(version ORDER BY version) FROM stratum_schema_migrations') == '{1,2,3,4,5,6,7}' ]]
 systemctl enable --now stratum-server
 systemctl is-active --quiet stratum-server
 export STRATUM_CORE_URL=https://127.0.0.1:8092 STRATUM_CORE_CA_CERT=/etc/stratum/ca.pem

@@ -57,7 +57,7 @@ pub(in crate::api) fn prior(
     Ok(Prior {
         proof,
         receipt,
-        credential: row.credential.iter().map(|b| format!("{b:02x}")).collect(),
+        credential: crate::module_bundle::encode_hex(&row.credential),
         key: crate::recovery_proof::decode_hex::<32>(&row.key)
             .ok_or_else(|| ApiError::internal("invalid stored provider key"))?,
     })
@@ -142,7 +142,7 @@ pub(in crate::api) fn create(
         .map_err(|_| ApiError::internal("health nonce generation failed"))?;
     let challenge = expected(
         prior,
-        nonce.iter().map(|b| format!("{b:02x}")).collect(),
+        crate::module_bundle::encode_hex(&nonce),
         now,
         now.checked_add(120)
             .ok_or_else(|| ApiError::internal("challenge time overflow"))?,

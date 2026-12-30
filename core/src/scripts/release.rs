@@ -45,7 +45,7 @@ fn scratch(root: &Path) -> Result<Scratch, &'static str> {
     SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| "cannot create script scratch name")?;
-    let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let name: String = crate::module_bundle::encode_hex(&random);
     let path = root.join(format!("run-{name}"));
     fs::DirBuilder::new()
         .mode(0o700)

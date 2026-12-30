@@ -2,6 +2,9 @@
 # Disposable genuine disk-backed ALT p11 fresh-install package test.
 set -euo pipefail
 umask 077
+[[ $# == 0 || ($# == 1 && $1 == --pg-profile=compact) ]] || exit 2
+compact_arg=
+if [[ $# == 1 ]]; then compact_arg=' stratum_pg_compact=1'; fi
 repo=$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/../../.." && pwd -P)
 target="$repo/core/target"
 kernel=$(realpath -e -- "${STRATUM_ALT_QEMU_KERNEL:?existing packaged ALT p11 kernel}")
@@ -75,11 +78,12 @@ fakeroot -- bash -euc '
 timeout 540 qemu-system-x86_64 -machine accel=tcg -cpu max -m 2048 -smp 2 \
   -display none -serial stdio -monitor none -nic none -no-reboot \
   -kernel "$kernel" -initrd "$early" -drive "file=$work/root.ext4,if=virtio,format=raw" \
-  -append 'console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet' | tee "$work/serial.log"
+  -append "console=ttyS0 root=/dev/vda rw rdinit=/init panic=1 quiet$compact_arg" | tee "$work/serial.log"
 serial=$(tr -d '\r' < "$work/serial.log")
 grep -Fxq 'STRATUM_DISK_ROOT=/dev/vda:ext4' <<<"$serial"
 grep -Eq 'STRATUM_PG_FRESH_ENV=ALT-p11:.*:ext4:systemd$' <<<"$serial"
 grep -Eq 'STRATUM_PG_FRESH_EXIT=0$' <<<"$serial"
 grep -Fq 'PASS: fresh PostgreSQL server service and read-only agent' <<<"$serial"
+if [[ -n $compact_arg ]]; then grep -Fq 'PASS: installed compact PostgreSQL profile' <<<"$serial"; fi
 ! grep -Fq 'Kernel panic' <<<"$serial"
 printf 'Verified QEMU fresh PostgreSQL install: %s\n' "$work/serial.log"

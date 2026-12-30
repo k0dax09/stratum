@@ -238,8 +238,12 @@ impl Action {
 }
 
 pub fn valid_pin(pin: &PackagePin) -> bool {
-    let name = pin.name.as_bytes();
-    let version = pin.version.as_bytes();
+    valid_pin_fields(&pin.name, &pin.version)
+}
+
+fn valid_pin_fields(name: &str, version: &str) -> bool {
+    let name = name.as_bytes();
+    let version = version.as_bytes();
     name.len() <= 128
         && name.first().is_some_and(u8::is_ascii_alphanumeric)
         && name.last().is_some_and(u8::is_ascii_alphanumeric)
@@ -253,27 +257,31 @@ pub fn valid_pin(pin: &PackagePin) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-:~".contains(b))
 }
 
-pub fn valid_update_pin(pin: &PackageUpdatePin) -> bool {
-    pin.from_version != pin.version
-        && valid_pin(&PackagePin {
-            name: pin.name.clone(),
-            version: pin.from_version.clone(),
-        })
-        && valid_pin(&PackagePin {
-            name: pin.name.clone(),
-            version: pin.version.clone(),
-        })
-        && pin.snapshot_id.len() == 32
-        && pin.snapshot_id.bytes().all(|b| b.is_ascii_hexdigit())
+fn valid_update_fields(name: &str, from_version: &str, version: &str) -> bool {
+    from_version != version
+        && valid_pin_fields(name, from_version)
+        && valid_pin_fields(name, version)
 }
 
-fn valid_group_update_pin(pin: &PackageGroupUpdatePin) -> bool {
+fn valid_snapshot_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn valid_update_pin(pin: &PackageUpdatePin) -> bool {
+    valid_update_fields(&pin.name, &pin.from_version, &pin.version)
+        && valid_snapshot_id(&pin.snapshot_id)
+}
+
+pub(crate) fn valid_group_update_pin(pin: &PackageGroupUpdatePin) -> bool {
     use std::collections::HashSet;
-    if pin.targets.is_empty() || pin.targets.len() > 200 {
+    if pin.targets.is_empty()
+        || pin.targets.len() > 200
+        || !valid_update_fields(&pin.name, &pin.from_version, &pin.version)
+    {
         return false;
     }
-    let mut devices = HashSet::new();
-    let mut receipts = HashSet::new();
+    let mut devices = HashSet::with_capacity(pin.targets.len());
+    let mut receipts = HashSet::with_capacity(pin.targets.len());
     pin.targets.iter().all(|target| {
         !target.device_id.is_empty()
             && target.device_id.len() <= 64
@@ -282,13 +290,8 @@ fn valid_group_update_pin(pin: &PackageGroupUpdatePin) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             && devices.insert(&target.device_id)
+            && valid_snapshot_id(&target.snapshot_id)
             && receipts.insert(target.snapshot_id.to_ascii_lowercase())
-            && valid_update_pin(&PackageUpdatePin {
-                name: pin.name.clone(),
-                from_version: pin.from_version.clone(),
-                version: pin.version.clone(),
-                snapshot_id: target.snapshot_id.clone(),
-            })
     })
 }
 

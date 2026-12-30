@@ -59,20 +59,7 @@ fn signing_bytes(challenge: &Challenge, observation: &Observation) -> Vec<u8> {
     out.extend(serde_json::to_vec(&(challenge, observation)).unwrap());
     out
 }
-pub(crate) fn decode_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
-    if raw.len() != N * 2
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    {
-        return None;
-    }
-    let mut bytes = [0; N];
-    for (i, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
-}
+pub(crate) use crate::module_bundle::decode_hex;
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64

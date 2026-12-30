@@ -1,10 +1,9 @@
 //! Bounded, networkless subprocess execution shared by signed modules and scripts.
 use std::{
     io::{ErrorKind, Read, Write},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     process::{Command, Stdio},
-    thread,
     time::{Duration, Instant},
 };
 use stratum_module_sdk::os_release::MESSAGE_LIMIT;
@@ -92,10 +91,34 @@ pub(crate) fn run_sandbox_kind(
     run_bounded(command, input, wall_timeout)
 }
 
+// pidfd tracks this exact child and becomes readable on exit. An older
+// kernel or a restrictive environment may reject pidfd_open; in that case
+// poll stdout and check the child periodically instead.
+fn open_pidfd(pid: u32) -> Option<OwnedFd> {
+    // SAFETY: pid is from a live Child, flags are zero, and the syscall takes
+    // no pointer arguments. A successful result uniquely owns the returned fd.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        None
+    } else {
+        // SAFETY: the syscall returned a fresh, valid descriptor.
+        Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+    }
+}
+
 fn run_bounded(
+    command: Command,
+    input: &[u8],
+    wall_timeout: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    run_bounded_with_pidfd(command, input, wall_timeout, open_pidfd)
+}
+
+fn run_bounded_with_pidfd(
     mut command: Command,
     input: &[u8],
     wall_timeout: Duration,
+    pidfd_open: impl FnOnce(u32) -> Option<OwnedFd>,
 ) -> Result<Vec<u8>, &'static str> {
     if input.len() > INPUT_LIMIT {
         return Err("module input exceeds size limit");
@@ -108,6 +131,7 @@ fn run_bounded(
         .map_err(|_| "could not start module sandbox")?;
     let result = (|| {
         let deadline = Instant::now() + wall_timeout;
+        let pidfd = pidfd_open(child.id());
         let mut output = child.stdout.take().ok_or("could not read module output")?;
         let fd = output.as_raw_fd();
         // SAFETY: fd belongs to the live ChildStdout. Only its status flags
@@ -152,7 +176,7 @@ fn run_bounded(
                     Err(_) => return Err("could not read module output"),
                 }
             }
-            match child
+            let exited = match child
                 .try_wait()
                 .map_err(|_| "could not wait for module sandbox")?
             {
@@ -160,15 +184,51 @@ fn run_bounded(
                     return Err("module sandbox or executable failed")
                 }
                 Some(_) if eof => return Ok(bytes[..length].to_vec()),
-                _ => {}
-            }
+                Some(_) => true,
+                None => false,
+            };
             // Even a successful process exit cannot trigger a blocking read
             // if a descendant inherited stdout. Both EOF and exit are required.
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err("module timed out");
             }
-            thread::sleep(remaining.min(Duration::from_millis(10)));
+            // Disable each ready descriptor once its condition is consumed:
+            // a reaped pidfd or EOF pipe would otherwise wake poll continuously.
+            let mut fds = [
+                libc::pollfd {
+                    fd: if eof { -1 } else { fd },
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: if exited {
+                        -1
+                    } else {
+                        pidfd.as_ref().map_or(-1, AsRawFd::as_raw_fd)
+                    },
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let wait = if pidfd.is_none() && !exited {
+                remaining.min(Duration::from_millis(10))
+            } else {
+                remaining
+            };
+            // Round up rather than spin on sub-millisecond remaining time.
+            // Recheck the absolute deadline on every wake, including EINTR.
+            let timeout = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            // SAFETY: fds is a valid fixed-size pollfd array; descriptors
+            // remain alive across the call and -1 entries are ignored.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+                    return Err("could not wait for module sandbox");
+                }
+            } else if fds.iter().any(|entry| entry.revents & libc::POLLNVAL != 0) {
+                return Err("could not wait for module sandbox");
+            }
         }
     })();
     if result.is_err() {
@@ -181,6 +241,7 @@ fn run_bounded(
 #[cfg(test)]
 mod bounded_io_tests {
     use super::*;
+    use std::thread;
 
     fn head(count: &str) -> Command {
         let mut command = Command::new("/usr/bin/head");
@@ -232,6 +293,49 @@ mod bounded_io_tests {
             run_bounded(read_large, &[0; INPUT_LIMIT], Duration::from_secs(1)).unwrap(),
             b"ok"
         );
+    }
+
+    #[test]
+    fn fallback_preserves_capture_and_exit_status() {
+        // This tests output/status correctness, not startup latency. Busy CI
+        // runners can delay a child or its observer beyond a one-second budget.
+        let deadline = Duration::from_secs(10);
+        let fallback = |_| None;
+        assert_eq!(
+            run_bounded_with_pidfd(Command::new("/usr/bin/true"), b"", deadline, fallback).unwrap(),
+            b""
+        );
+        assert_eq!(
+            run_bounded_with_pidfd(head("16"), b"", deadline, fallback).unwrap(),
+            vec![0; 16]
+        );
+        assert_eq!(
+            run_bounded_with_pidfd(Command::new("/usr/bin/false"), b"", deadline, fallback)
+                .unwrap_err(),
+            "module sandbox or executable failed"
+        );
+    }
+
+    #[test]
+    fn fallback_preserves_deadline_while_inherited_stdout_is_open() {
+        let mut held = Command::new("/bin/sh");
+        held.args(["-c", "sleep 0.4 & exit 0"]);
+        assert_eq!(
+            run_bounded_with_pidfd(held, b"", Duration::from_millis(50), |_| None).unwrap_err(),
+            "module timed out"
+        );
+    }
+
+    #[test]
+    fn eof_does_not_allow_return_before_child_exit() {
+        for open in [open_pidfd as fn(u32) -> Option<OwnedFd>, |_| None] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exec 1>&-; sleep 1"]);
+            assert_eq!(
+                run_bounded_with_pidfd(command, b"", Duration::from_millis(50), open).unwrap_err(),
+                "module timed out"
+            );
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::*;
 use crate::api::{
     fingerprint,
     registry::{DeviceInput, GroupInput, GroupQuery, OperatorInput},
-    storage::{AuditRecord, TaskSummary},
+    storage::{AuditRecord, HistoryActionCache, TaskSummary},
     task_routes::TaskQuery,
     valid_id, valid_token,
 };
@@ -169,6 +169,7 @@ pub(in crate::api) async fn list_tasks(
     } else {
         "ASC LIMIT 200"
     };
+    let mut history = HistoryActionCache::default();
     db.query(
         &format!(
             "SELECT t.id,t.batch_id,t.device_id,b.action,t.status,t.attempt,t.lease_until,t.detail
@@ -183,14 +184,13 @@ pub(in crate::api) async fn list_tasks(
     .map(|row| {
         let stored: &str = row.try_get(3)?;
         let device: String = row.try_get(2)?;
-        let action: Action =
-            serde_json::from_str(stored).map_err(AdminStorageError::InvalidAction)?;
-        let action = action
-            .for_device(&device)
+        let batch_id: i64 = row.try_get(1)?;
+        let action=history.project(batch_id,std::borrow::Cow::Borrowed(stored),&device)
+            .map_err(AdminStorageError::InvalidAction)?
             .ok_or(AdminStorageError::MissingSnapshotTarget)?;
         Ok(TaskSummary {
             id: row.try_get(0)?,
-            batch_id: row.try_get(1)?,
+            batch_id,
             device,
             action,
             status: row.try_get(4)?,

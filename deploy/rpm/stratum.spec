@@ -44,6 +44,7 @@ install -m 0644 *.env.example %{buildroot}%{_datadir}/stratum/
 # Optional read-only operator preflight; run explicitly with Python 3.
 install -m 0644 first-run-check.py %{buildroot}%{_datadir}/stratum/
 install -m 0644 postgres/*.sql %{buildroot}%{_datadir}/stratum/postgres/
+install -m 0644 postgres/compact-profile.conf %{buildroot}%{_datadir}/stratum/postgres/
 install -m 0755 postgres/bootstrap-alt.sh %{buildroot}%{_datadir}/stratum/postgres/
 
 %files

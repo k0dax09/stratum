@@ -132,7 +132,7 @@ fn staging(parent: &Path) -> Result<Staging, &'static str> {
         let mut random = [0u8; 16];
         rng.fill(&mut random)
             .map_err(|_| "could not generate staging name")?;
-        let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let nonce: String = crate::module_bundle::encode_hex(&random);
         let path = parent.join(format!(".stratum-catalog-import-{nonce}"));
         match fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(Staging(path)),
@@ -317,7 +317,7 @@ pub(crate) fn admit_signed(
         .map_err(AdmissionFailure::rejected)?;
     module_bundle::verify_bundle(&signed, &publisher, &key, &artifact)
         .map_err(AdmissionFailure::rejected)?;
-    if catalog.all_releases().len() >= MAX_RELEASES {
+    if catalog.release_count() >= MAX_RELEASES {
         return Err(AdmissionFailure::rejected("catalog capacity reached"));
     }
     let id = root.join(&release.id);

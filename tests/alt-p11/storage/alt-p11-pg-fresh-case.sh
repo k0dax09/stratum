@@ -16,7 +16,16 @@ tar -xzf /opt/stratum-release.tar.gz -C "$temp"
 cd "$temp"/stratum-linux-*
 bash install.sh server
 grep -Fxq 'STRATUM_CORE_BACKEND=postgres' /etc/stratum/server.env
-bash postgres/bootstrap-alt.sh --fresh-local-alt-p11
+profile_args=()
+if grep -qw 'stratum_pg_compact=1' /proc/cmdline; then profile_args=(--pg-profile=compact); fi
+bash postgres/bootstrap-alt.sh --fresh-local-alt-p11 "${profile_args[@]}"
+if (( ${#profile_args[@]} )); then
+  [[ $(stat -c '%U:%a' /etc/stratum/postgres-compact.conf) == root:644 ]]
+  [[ $(runuser -u postgres -- psql -X -At --host=/run/stratum-pg --username=postgres --dbname=postgres -c "SELECT count(*) FROM pg_settings WHERE sourcefile='/etc/stratum/postgres-compact.conf' AND name IN('shared_buffers','max_connections','work_mem','maintenance_work_mem')") == 4 ]]
+  echo 'PASS: installed compact PostgreSQL profile'
+else
+  [[ ! -e /etc/stratum/postgres-compact.conf ]]
+fi
 bash install.sh agent
 systemctl enable --now stratum-server
 for service in postgresql stratum-server; do systemctl is-active --quiet "$service"; done
@@ -30,7 +39,8 @@ psql_admin() {
 [[ $(psql_admin -c "SHOW listen_addresses") == '' ]]
 [[ $(psql_admin -c "SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname='stratum_app'") == 'f|f|f|f|f' ]]
 [[ $(psql_admin -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='stratum'") == postgres ]]
-[[ $(psql_admin -c "SELECT version FROM stratum_schema_migrations") == 1 ]]
+[[ $(psql_admin -c "SELECT array_agg(version ORDER BY version) FROM stratum_schema_migrations") == '{1,2,3,4,5,6,7}' ]]
+[[ $(psql_admin -c "SELECT has_table_privilege('stratum_app','service_operations','SELECT') AND has_table_privilege('stratum_app','service_operations','INSERT') AND NOT has_table_privilege('stratum_app','service_operations','UPDATE,DELETE') AND has_column_privilege('stratum_app','service_operation_epochs','closed_at','UPDATE') AND NOT has_column_privilege('stratum_app','service_operation_epochs','id','UPDATE')") == t ]]
 pg_password=$(sed -n 's/^STRATUM_CORE_PG_PASSWORD=//p' /etc/stratum/server.env)
 if PGPASSWORD="$pg_password" psql -X -v ON_ERROR_STOP=1 --host=/run/stratum-pg --username=stratum_app --dbname=stratum \
   -c 'BEGIN; CREATE TABLE forbidden_fixture (id integer); ROLLBACK;' >"$temp/ddl-rejected" 2>&1; then

@@ -1,7 +1,7 @@
 //! Signed discovery metadata. A registry key cannot authorize a publisher.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use crate::module_bundle::{decode_hex, valid_id, valid_version};
 
@@ -41,9 +41,23 @@ struct Payload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
-    payload_base64: String,
-    signature: String,
+struct Envelope<'a> {
+    #[serde(borrow)]
+    payload_base64: Cow<'a, str>,
+    #[serde(borrow)]
+    signature: Cow<'a, str>,
+}
+
+/// Borrowed HTTP projection avoids cloning every signed metadata field
+/// into an intermediate serde_json::Value on repeated catalog reads.
+#[derive(Serialize)]
+pub(crate) struct RegistryView<'a> {
+    registry_id: &'a str,
+    sequence: u64,
+    generated_at: u64,
+    expires_at: u64,
+    status: &'static str,
+    releases: Vec<&'a Entry>,
 }
 
 #[derive(Debug)]
@@ -168,22 +182,23 @@ impl VerifiedIndex {
         }
         let envelope: Envelope =
             serde_json::from_slice(bytes).map_err(|_| "invalid registry index envelope")?;
-        let payload_bytes = STANDARD
-            .decode(&envelope.payload_base64)
+        // Decode directly into the signed domain-prefixed buffer. STANDARD
+        // requires canonical padding and rejects nonzero trailing bits.
+        let mut signed = Vec::with_capacity(
+            DOMAIN.len() + base64::decoded_len_estimate(envelope.payload_base64.len()),
+        );
+        signed.extend_from_slice(DOMAIN);
+        STANDARD
+            .decode_vec(envelope.payload_base64.as_bytes(), &mut signed)
             .map_err(|_| "invalid registry payload encoding")?;
-        if STANDARD.encode(&payload_bytes) != envelope.payload_base64 {
-            return Err("noncanonical registry payload encoding");
-        }
         let signature =
             decode_hex::<64>(&envelope.signature).ok_or("invalid registry signature encoding")?;
-        let mut signed = Vec::with_capacity(DOMAIN.len() + payload_bytes.len());
-        signed.extend_from_slice(DOMAIN);
-        signed.extend_from_slice(&payload_bytes);
+        let payload_bytes = &signed[DOMAIN.len()..];
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
             .verify(&signed, &signature)
             .map_err(|_| "invalid registry index signature")?;
         let payload: Payload =
-            serde_json::from_slice(&payload_bytes).map_err(|_| "invalid registry payload")?;
+            serde_json::from_slice(payload_bytes).map_err(|_| "invalid registry payload")?;
         if payload.schema != 1
             || payload.registry_id != registry
             || !valid_id(registry)
@@ -205,7 +220,7 @@ impl VerifiedIndex {
         }
         Ok(Self {
             payload,
-            digest: hash(&payload_bytes),
+            digest: hash(payload_bytes),
         })
     }
     pub(crate) fn sequence(&self) -> u64 {
@@ -232,16 +247,24 @@ impl VerifiedIndex {
         self.search_view(now, &SearchFilters::default())
     }
     pub(crate) fn search_view(&self, now: u64, filters: &SearchFilters) -> serde_json::Value {
+        serde_json::to_value(self.projection(now, filters)).expect("serializable registry view")
+    }
+    pub(crate) fn projection(&self, now: u64, filters: &SearchFilters) -> RegistryView<'_> {
         let q = filters.q.as_ref().map(|q| q.to_lowercase());
-        let releases: Vec<_> = self
+        let releases = self
             .payload
             .releases
             .iter()
             .filter(|entry| filters.matches(entry, q.as_deref()))
             .collect();
-        serde_json::json!({"registry_id":self.payload.registry_id,"sequence":self.sequence(),
-            "generated_at":self.payload.generated_at,"expires_at":self.payload.expires_at,
-            "status":if self.fresh(now) {"fresh"} else {"expired"},"releases":releases})
+        RegistryView {
+            registry_id: &self.payload.registry_id,
+            sequence: self.sequence(),
+            generated_at: self.payload.generated_at,
+            expires_at: self.payload.expires_at,
+            status: if self.fresh(now) { "fresh" } else { "expired" },
+            releases,
+        }
     }
 }
 
@@ -282,6 +305,31 @@ pub(crate) mod tests {
             "releases":[{"id":"probe","version":"1.0","publisher":"lab","artifact_sha256":"ab".repeat(32),
             "package_sha256":"cd".repeat(32),"package_size":42}]})
     }
+    #[test]
+    fn recovery_registry_envelope_borrows_plain_fields_and_accepts_escapes() {
+        let signer = signer();
+        let key = key(&signer);
+        let bytes = sign(&payload(3, 100, 200), &signer);
+        let parsed: Envelope = serde_json::from_slice(&bytes).unwrap();
+        let lo = bytes.as_ptr() as usize;
+        let hi = lo + bytes.len();
+        for field in [&parsed.payload_base64, &parsed.signature] {
+            let ptr = field.as_ptr() as usize;
+            assert!(
+                ptr >= lo && ptr + field.len() <= hi,
+                "plain strings must borrow the envelope"
+            );
+        }
+        let raw = std::str::from_utf8(&bytes).unwrap();
+        let first = parsed.payload_base64.as_bytes()[0];
+        let escaped = format!("\\u{:04x}{}", first, &parsed.payload_base64[1..]);
+        let changed = raw.replacen(&parsed.payload_base64[..], &escaped, 1);
+        let a = VerifiedIndex::verify(&bytes, "test", &key).unwrap();
+        let b = VerifiedIndex::verify(changed.as_bytes(), "test", &key).unwrap();
+        assert_eq!(a.digest, b.digest);
+        assert_eq!(a.sequence(), b.sequence());
+    }
+
     #[test]
     fn search_retains_expired_snapshot_pins_and_signed_order() {
         let signer = signer();
