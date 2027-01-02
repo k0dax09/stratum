@@ -1,8 +1,8 @@
 # Stratum
 
-[English](README.md) · [Документация](https://k0dax09.github.io/stratum/) · [Дорожная карта](docs/roadmap.md)
+[English](README.md) · [Документация](https://stratum-infra.github.io/core/) · [Дорожная карта](docs/roadmap.md)
 
-[![Core CI](https://github.com/k0dax09/stratum/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/k0dax09/stratum/actions/workflows/core.yml)
+[![Core CI](https://github.com/stratum-infra/core/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/stratum-infra/core/actions/workflows/core.yml)
 
 Stratum — открытая модульная платформа управления парком Linux-компьютеров. Администратор назначает типизированные задания группам устройств, а агент получает своё задание при восстановлении связи. Результаты фиксируются по каждому устройству, включая ошибки и отложенное выполнение.
 

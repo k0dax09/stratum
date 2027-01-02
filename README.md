@@ -1,8 +1,8 @@
 # Stratum
 
-[Русский](README.ru.md) · [Documentation](https://k0dax09.github.io/stratum/en/) · [Roadmap](docs/en/roadmap.md)
+[Русский](README.ru.md) · [Documentation](https://stratum-infra.github.io/core/en/) · [Roadmap](docs/en/roadmap.md)
 
-[![Core CI](https://github.com/k0dax09/stratum/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/k0dax09/stratum/actions/workflows/core.yml)
+[![Core CI](https://github.com/stratum-infra/core/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/stratum-infra/core/actions/workflows/core.yml)
 
 Stratum is an open-source platform for managing Linux computer fleets. An administrator assigns typed tasks to groups of devices, and each agent retrieves its own work when it reconnects. Results are recorded per device, including failures and delayed delivery.
 
